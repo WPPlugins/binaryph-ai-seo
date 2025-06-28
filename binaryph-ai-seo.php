@@ -1,6 +1,6 @@
 <?php
 /**
- * Plugin Name: BinaryPH AI SEO
+ * Plugin Name: BinaryPH AI SEO - Focus Keywords
  * Plugin URI: https://binary.ph/binaryph-ai-seo
  * Description: Automatically adds focus keywords to posts, pages, and products using AI for SEO optimization. Compatible with Yoast, Rank Math and WooCommerce
  * Version: 1.0.0

@@ -1,4 +1,4 @@
-=== BinaryPH AI SEO ===
+=== BinaryPH AI SEO - Focus Keywords ===
 Contributors: BinaryPH
 Requires at least: 6.8
 Tested up to: 6.8
