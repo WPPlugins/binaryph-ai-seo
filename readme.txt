@@ -2,10 +2,10 @@
 Contributors: BinaryPH
 Requires at least: 6.8
 Tested up to: 6.8
-Stable tag: 1.0.2
+Stable tag: 1.0.3
 License: GPL2
 
-Boost SEO with AI-generated focus keywords for posts, pages & products. Works with Yoast, Rank Math & WooCommerce.
+Boost SEO with AI-generated focus keywords for posts, pages & products. Works with Yoast, Rank Math & WooCommerce. Full instructions: https://binary.ph/binaryph-ai-seo/
 
 == External Services ==
 This plugin connects to third-party APIs to fetch AI-generated focus keyword suggestions based on post, page or product titles. Requests may be sent to one of the following services depending on user configuration:

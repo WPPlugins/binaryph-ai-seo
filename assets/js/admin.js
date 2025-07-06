@@ -12,7 +12,7 @@ jQuery(document).ready(function($) {
         var type = $(this).attr('id').replace('fetch-keywords-', '');
         var $tableBody = $('#' + type + '-table-body');
         var rows = $tableBody.find('tr').toArray();
-        var delay = 15000; // 15 seconds delay between requests to the AI provider
+        var delay = 5000; // 5 seconds delay between requests to the AI provider
 
         function processRow(index) {
             if (index >= rows.length) {

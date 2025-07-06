@@ -10,7 +10,7 @@ function binaryph_ai_seo_get_focus_keywords($title, $ai_platform) {
     }
     $ai_model = get_option('binaryph_ai_seo_ai_model', '');
 
-    $prompt = "Generate focus keywords for Search Engine Optimization (SEO) based on this title: $title. Provide only 1 focus keyword, without any additional text.";
+    $prompt = "Analyze the title: $title, and extract from it a single contiguous phrase, using the words in their ORIGINAL ORDER, that will serve as the most effective SEO focus keyword. Make sure that the output should be an exact phrase with words in the same order in the title: $title. Provide only 1 focus keyword, without any additional text and quotes.";
 
     $endpoint = '';
     $headers = [
