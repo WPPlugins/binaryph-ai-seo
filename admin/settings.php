@@ -93,6 +93,7 @@ This powerful tool leverages AI models to suggest relevant keywords, seamlessly 
             <li>OpenRouter: Select a model from <a href="https://openrouter.ai/models?q=free&order=newest" target="_blank">https://openrouter.ai/models?q=free&order=newest</a></li>
             <li>Grok: Refer to <a href="https://docs.x.ai/docs/models" target="_blank">https://docs.x.ai/docs/models</a> for available models.</li>
             <li>OpenWebUI: See <a href="https://openwebui.com/models" target="_blank">https://openwebui.com/models</a> for compatible models.</li>
+            <li>Pollinations: See <a href="https://gen.pollinations.ai/text/models" target="_blank">https://gen.pollinations.ai/text/models</a> for compatible text models.</li>
         </ul>
     </li>
     <li>Rate Limit Protection: Includes a built-in 5-second pause between suggestions to prevent overwhelming AI models, especially useful when using "Thinking/Reasoning" models. If you encounter an error due to many posts, pages, or products to set keywords when applying the suggestion by the AI, try checking only the checkboxes by 10 items. This usually depends on your hosting capacity to perform the task, or probably because of a timeout set within your WordPress environment.</li>

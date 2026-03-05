@@ -75,17 +75,25 @@ function binaryph_ai_seo_sync_products() {
         wp_die('Unauthorized');
     }
 
-    // Sanitize posted product IDs
-    $product_ids = isset($_POST['product_ids']) ? array_map('intval', $_POST['product_ids']) : [];
-    $ai_platform = get_option('binaryph_ai_seo_default_ai', 'openrouter');
+    $keywords_data = [];
 
-    foreach ($product_ids as $product_id) {
-        $title = get_the_title($product_id);
-        // Fetch keywords from the AI service
-        $keywords = binaryph_ai_seo_get_focus_keywords($title, $ai_platform);
-        if (!empty($keywords)) {
+    // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Safely fetching array to sanitize values within the loop below.
+    $raw_keywords = isset($_POST['keywords']) ? wp_unslash($_POST['keywords']) : [];
+
+    if (is_array($raw_keywords)) {
+        foreach ($raw_keywords as $product_id => $keyword) {
+            $keywords_data[intval($product_id)] = sanitize_text_field($keyword);
+        }
+    }
+
+    if (empty($keywords_data)) {
+        wp_send_json_error('No keywords received to update.');
+    }
+
+    foreach ($keywords_data as $product_id => $keyword) {
+        if ($product_id > 0 && !empty($keyword)) {
             // Set the focus keyword if found
-            binaryph_ai_seo_set_focus_keywords($product_id, $keywords[0]);
+            binaryph_ai_seo_set_focus_keywords($product_id, $keyword);
         }
     }
     
@@ -93,3 +101,4 @@ function binaryph_ai_seo_sync_products() {
     update_option('binaryph_ai_seo_products_last_synced', current_time('F j, Y g:i:s a'));
     wp_send_json_success('Products updated successfully');
 }
+?>

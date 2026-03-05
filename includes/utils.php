@@ -9,20 +9,38 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
         'post_status' => 'publish',
         'posts_per_page' => -1,
     ];
+    
     if (!$include_existing) {
         // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
         $args['meta_query'] = [
             'relation' => 'AND',
             [
-                'key' => '_yoast_wpseo_focuskw',
-                'compare' => 'NOT EXISTS'
+                'relation' => 'OR',
+                [
+                    'key' => '_yoast_wpseo_focuskw',
+                    'compare' => 'NOT EXISTS'
+                ],
+                [
+                    'key' => '_yoast_wpseo_focuskw',
+                    'value' => '',
+                    'compare' => '='
+                ]
             ],
             [
-                'key' => 'rank_math_focus_keyword',
-                'compare' => 'NOT EXISTS'
+                'relation' => 'OR',
+                [
+                    'key' => 'rank_math_focus_keyword',
+                    'compare' => 'NOT EXISTS'
+                ],
+                [
+                    'key' => 'rank_math_focus_keyword',
+                    'value' => '',
+                    'compare' => '='
+                ]
             ]
         ];
     }
+    
     $query = new WP_Query($args);
     return $query->posts;
 }
@@ -42,3 +60,4 @@ function binaryph_ai_seo_set_focus_keywords($post_id, $keyword) {
         // Optionally update Rank Math settings
     }
 }
+?>

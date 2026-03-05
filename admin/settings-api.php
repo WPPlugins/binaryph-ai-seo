@@ -10,6 +10,7 @@ function binaryph_ai_seo_api_settings_init() {
     register_setting('binaryph_ai_seo_api_group', 'binaryph_ai_seo_openrouter_api_key', ['sanitize_callback' => 'sanitize_text_field']);
     register_setting('binaryph_ai_seo_api_group', 'binaryph_ai_seo_ollama_api_key', ['sanitize_callback' => 'sanitize_text_field']);
     register_setting('binaryph_ai_seo_api_group', 'binaryph_ai_seo_openwebui_api_key', ['sanitize_callback' => 'sanitize_text_field']);
+    register_setting('binaryph_ai_seo_api_group', 'binaryph_ai_seo_pollinations_api_key', ['sanitize_callback' => 'sanitize_text_field']);
     register_setting('binaryph_ai_seo_api_group', 'binaryph_ai_seo_openwebui_instance_url', ['sanitize_callback' => 'esc_url_raw']);
     register_setting('binaryph_ai_seo_api_group', 'binaryph_ai_seo_default_ai', ['sanitize_callback' => 'binaryph_ai_seo_sanitize_default_ai']);
     register_setting('binaryph_ai_seo_api_group', 'binaryph_ai_seo_ai_model', ['sanitize_callback' => 'sanitize_text_field']);
@@ -57,6 +58,13 @@ function binaryph_ai_seo_api_settings_init() {
         'binaryph_ai_seo_api_section'
     );
     add_settings_field(
+        'pollinations_api_key',
+        'Pollinations API Key',
+        'binaryph_ai_seo_pollinations_api_key_callback',
+        'binaryph-ai-seo-api',
+        'binaryph_ai_seo_api_section'
+    );
+    add_settings_field(
         'openwebui_instance_url',
         'OpenWebUI Instance URL',
         'binaryph_ai_seo_openwebui_instance_url_callback',
@@ -80,7 +88,7 @@ function binaryph_ai_seo_api_settings_init() {
 }
 
 function binaryph_ai_seo_sanitize_default_ai($input) {
-    $valid = ['grok', 'gemini', 'openrouter', 'ollama', 'openwebui'];
+    $valid = ['grok', 'gemini', 'openrouter', 'ollama', 'openwebui', 'pollinations'];
     if (in_array($input, $valid, true)) {
         return $input;
     }
@@ -112,6 +120,11 @@ function binaryph_ai_seo_openwebui_api_key_callback() {
     echo '<input type="text" name="binaryph_ai_seo_openwebui_api_key" value="' . esc_attr($value) . '" size="50" />';
 }
 
+function binaryph_ai_seo_pollinations_api_key_callback() {
+    $value = get_option('binaryph_ai_seo_pollinations_api_key', '');
+    echo '<input type="text" name="binaryph_ai_seo_pollinations_api_key" value="' . esc_attr($value) . '" size="50" />';
+}
+
 function binaryph_ai_seo_openwebui_instance_url_callback() {
     $value = get_option('binaryph_ai_seo_openwebui_instance_url', '');
     echo '<input type="text" name="binaryph_ai_seo_openwebui_instance_url" value="' . esc_attr($value) . '" size="50" />';
@@ -125,7 +138,8 @@ function binaryph_ai_seo_default_ai_callback() {
         'gemini' => 'Gemini',
         'openrouter' => 'OpenRouter',
         'ollama' => 'Ollama',
-        'openwebui' => 'Open WebUI'
+        'openwebui' => 'Open WebUI',
+        'pollinations' => 'Pollinations'
     ];
     echo '<select name="binaryph_ai_seo_default_ai">';
     foreach ($options as $key => $label) {
@@ -137,7 +151,7 @@ function binaryph_ai_seo_default_ai_callback() {
 function binaryph_ai_seo_ai_model_callback() {
     $value = get_option('binaryph_ai_seo_ai_model', '');
     echo '<input type="text" name="binaryph_ai_seo_ai_model" value="' . esc_attr($value) . '" size="50" />';
-    echo '<p class="description">Enter the AI model name for the selected platform (https://ai.google.dev/gemini-api/docs/models for Gemini, https://openrouter.ai/models?q=free&order=newest for OpenRouter, https://docs.x.ai/docs/models for Grok, https://openwebui.com/models for OpenWebUI).</p>';
+    echo '<p class="description">Enter the AI model name for the selected platform (https://ai.google.dev/gemini-api/docs/models for Gemini, https://openrouter.ai/models?q=free&order=newest for OpenRouter, https://docs.x.ai/docs/models for Grok, https://openwebui.com/models for OpenWebUI, https://gen.pollinations.ai/text/models for Pollinations).</p>';
 }
 
 function binaryph_ai_seo_api_settings_page() {

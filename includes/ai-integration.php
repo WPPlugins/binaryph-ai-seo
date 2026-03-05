@@ -5,18 +5,26 @@ if (!defined('ABSPATH')) {
 
 function binaryph_ai_seo_get_focus_keywords($title, $ai_platform) {
     $api_key = get_option("binaryph_ai_seo_{$ai_platform}_api_key", '');
-    if (empty($api_key)) {
+    
+    // We allow Ollama to bypass API key check since it often runs locally without one.
+    if (empty($api_key) && !in_array($ai_platform, ['ollama'])) {
         return [];
     }
+    
     $ai_model = get_option('binaryph_ai_seo_ai_model', '');
 
     $prompt = "Analyze the title: $title, and extract from it a single contiguous phrase, using the words in their ORIGINAL ORDER, that will serve as the most effective SEO focus keyword. Make sure that the output should be an exact phrase with words in the same order in the title: $title. Provide only 1 focus keyword, without any additional text and quotes.";
 
     $endpoint = '';
     $headers = [
-        'Content-Type' => 'application/json',
-        'Authorization' => "Bearer $api_key"
+        'Content-Type' => 'application/json'
     ];
+    
+    // Assign authorization if the key is available
+    if (!empty($api_key)) {
+        $headers['Authorization'] = "Bearer $api_key";
+    }
+
     $body = '';
 
     switch ($ai_platform) {
@@ -46,6 +54,16 @@ function binaryph_ai_seo_get_focus_keywords($title, $ai_platform) {
         case 'openrouter':
             $model = $ai_model ?: 'deepseek/deepseek-r1-0528-qwen3-8b:free';
             $endpoint = 'https://openrouter.ai/api/v1/chat/completions';
+            $body = json_encode([
+                'model' => $model,
+                'messages' => [
+                    ['role' => 'user', 'content' => $prompt]
+                ]
+            ]);
+            break;
+        case 'pollinations':
+            $model = $ai_model ?: 'openai';
+            $endpoint = 'https://gen.pollinations.ai/v1/chat/completions';
             $body = json_encode([
                 'model' => $model,
                 'messages' => [
@@ -97,6 +115,7 @@ function binaryph_ai_seo_get_focus_keywords($title, $ai_platform) {
         case 'grok':
         case 'openwebui':
         case 'openrouter':
+        case 'pollinations':
             $text = $data['choices'][0]['message']['content'] ?? '';
             return [$text];
         case 'gemini':

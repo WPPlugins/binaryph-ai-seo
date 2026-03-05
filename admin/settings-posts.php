@@ -62,16 +62,27 @@ function binaryph_ai_seo_sync_posts() {
         wp_die('Unauthorized');
     }
 
-    $post_ids = isset($_POST['post_ids']) ? array_map('intval', $_POST['post_ids']) : [];
-    $ai_platform = get_option('binaryph_ai_seo_default_ai', 'openrouter');
+    $keywords_data = [];
+    
+    // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Safely fetching array to sanitize values within the loop below.
+    $raw_keywords = isset($_POST['keywords']) ? wp_unslash($_POST['keywords']) : [];
 
-    foreach ($post_ids as $post_id) {
-        $title = get_the_title($post_id);
-        $keywords = binaryph_ai_seo_get_focus_keywords($title, $ai_platform);
-        if (!empty($keywords)) {
-            binaryph_ai_seo_set_focus_keywords($post_id, $keywords[0]);
+    if (is_array($raw_keywords)) {
+        foreach ($raw_keywords as $post_id => $keyword) {
+            $keywords_data[intval($post_id)] = sanitize_text_field($keyword);
         }
     }
+
+    if (empty($keywords_data)) {
+        wp_send_json_error('No keywords received to update.');
+    }
+
+    foreach ($keywords_data as $post_id => $keyword) {
+        if ($post_id > 0 && !empty($keyword)) {
+            binaryph_ai_seo_set_focus_keywords($post_id, $keyword);
+        }
+    }
+    
     update_option('binaryph_ai_seo_posts_last_synced', current_time('F j, Y g:i:s a'));
     wp_send_json_success('Posts updated successfully');
 }

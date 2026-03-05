@@ -62,16 +62,27 @@ function binaryph_ai_seo_sync_pages() {
         wp_die('Unauthorized');
     }
 
-    $page_ids = isset($_POST['page_ids']) ? array_map('intval', $_POST['page_ids']) : [];
-    $ai_platform = get_option('binaryph_ai_seo_default_ai', 'openrouter');
+    $keywords_data = [];
 
-    foreach ($page_ids as $page_id) {
-        $title = get_the_title($page_id);
-        $keywords = binaryph_ai_seo_get_focus_keywords($title, $ai_platform);
-        if (!empty($keywords)) {
-            binaryph_ai_seo_set_focus_keywords($page_id, $keywords[0]);
+    // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Safely fetching array to sanitize values within the loop below.
+    $raw_keywords = isset($_POST['keywords']) ? wp_unslash($_POST['keywords']) : [];
+
+    if (is_array($raw_keywords)) {
+        foreach ($raw_keywords as $page_id => $keyword) {
+            $keywords_data[intval($page_id)] = sanitize_text_field($keyword);
         }
     }
+
+    if (empty($keywords_data)) {
+        wp_send_json_error('No keywords received to update.');
+    }
+
+    foreach ($keywords_data as $page_id => $keyword) {
+        if ($page_id > 0 && !empty($keyword)) {
+            binaryph_ai_seo_set_focus_keywords($page_id, $keyword);
+        }
+    }
+    
     update_option('binaryph_ai_seo_pages_last_synced', current_time('F j, Y g:i:s a'));
     wp_send_json_success('Pages updated successfully');
 }
