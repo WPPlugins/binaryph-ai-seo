@@ -79,7 +79,8 @@ function binaryph_ai_seo_schedule_time_callback() {
 function binaryph_ai_seo_schedule_page() {
     if (isset($_POST['run_now']) && isset($_POST['binaryph_ai_seo_run_now_nonce']) && wp_verify_nonce(sanitize_key($_POST['binaryph_ai_seo_run_now_nonce']), 'binaryph_ai_seo_run_now_action')) {
         binaryph_ai_seo_automate_focus_keywords();
-        echo '<div class="notice notice-success"><p>Automation task triggered successfully. It will process up to 5 items to prevent server timeouts.</p></div>';
+        // Updated text to reflect the new API call limit logic
+        echo '<div class="notice notice-success"><p>Automation task triggered successfully. It will perform up to 4 API calls per run to strictly prevent server timeouts while updating keywords and descriptions.</p></div>';
     }
     ?>
     <div class="wrap">
@@ -99,7 +100,7 @@ function binaryph_ai_seo_schedule_page() {
 
 <p>Even if you run it manually, the next scheduled run will still proceed as configured.</p>
 
-<p><strong>Note:</strong> Whether you schedule this task or click <strong>Run Now</strong>, the plugin will automatically process your posts, pages, and products in small batches to protect your server limits and avoid API timeout errors.</p>
+<p><strong>Note:</strong> Whether you schedule this task or click <strong>Run Now</strong>, the plugin will automatically process your posts, pages, and products in small batches (capped at 4 API requests) to protect your server limits and avoid timeout errors.</p>
         </form>
     </div>
     <?php

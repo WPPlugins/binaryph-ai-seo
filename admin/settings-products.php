@@ -3,17 +3,12 @@ if (!defined('ABSPATH')) {
     exit; // Exit if accessed directly.
 }
 
-/**
- * Renders the products settings page.
- */
 function binaryph_ai_seo_products_page() {
     $last_synced = get_option('binaryph_ai_seo_products_last_synced', 'Never');
     
-    // Verify nonce before processing POST data
     $nonce_verified = isset($_POST['load_items_nonce']) && wp_verify_nonce(sanitize_key($_POST['load_items_nonce']), 'binaryph_ai_seo_load_products');
     $include_existing = $nonce_verified && isset($_POST['include_existing']) && $_POST['include_existing'] == '1';
 
-    // Get products based on whether to include existing keywords
     $products = binaryph_ai_seo_get_posts_without_keywords('product', $include_existing);
     $count = count($products);
     ?>
@@ -63,14 +58,9 @@ function binaryph_ai_seo_products_page() {
     <?php
 }
 
-/**
- * AJAX handler for syncing product keywords.
- */
 add_action('wp_ajax_binaryph_ai_seo_sync_products', 'binaryph_ai_seo_sync_products');
 function binaryph_ai_seo_sync_products() {
-    // Verify nonce for security
     check_ajax_referer('binaryph_ai_seo_sync_products', 'sync_products_nonce');
-    // Check user capabilities
     if (!current_user_can('manage_options')) {
         wp_die('Unauthorized');
     }
@@ -92,13 +82,19 @@ function binaryph_ai_seo_sync_products() {
 
     foreach ($keywords_data as $product_id => $keyword) {
         if ($product_id > 0 && !empty($keyword)) {
-            // Set the focus keyword if found
             binaryph_ai_seo_set_focus_keywords($product_id, $keyword);
+            
+            $thumbnail_id = get_post_thumbnail_id($product_id);
+            if ($thumbnail_id) {
+                $alt_text = get_post_meta($thumbnail_id, '_wp_attachment_image_alt', true);
+                if (empty($alt_text)) {
+                    update_post_meta($thumbnail_id, '_wp_attachment_image_alt', sanitize_text_field($keyword));
+                }
+            }
         }
     }
     
-    // Update the last synced time
     update_option('binaryph_ai_seo_products_last_synced', current_time('F j, Y g:i:s a'));
-    wp_send_json_success('Products updated successfully');
+    wp_send_json_success('Products updated successfully. Meta Descriptions will generate automatically in the background via Schedule.');
 }
 ?>

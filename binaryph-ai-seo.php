@@ -2,8 +2,8 @@
 /**
  * Plugin Name: BinaryPH AI SEO - Focus Keywords
  * Plugin URI: https://binary.ph/binaryph-ai-seo
- * Description: Automatically adds focus keywords to posts, pages, and products using AI for SEO optimization. Compatible with Yoast, Rank Math and WooCommerce
- * Version: 1.0.4
+ * Description: Automatically add focus keywords to posts, pages, and products using AI. Compatible with Yoast, Rank Math, and WooCommerce.
+ * Version: 1.0.5
  * Author: BinaryPH
  * Author URI: https://binary.ph
  * Text Domain: binaryph-ai-seo
@@ -50,8 +50,8 @@ function binaryph_ai_seo_enqueue_assets($hook) {
     if (strpos($hook, 'binaryph-ai-seo') === false) {
         return;
     }
-    wp_enqueue_style('binaryph-ai-seo-admin-css', BINARYPH_AI_SEO_URL . 'assets/css/admin-1.0.4.css', [], '1.0.0');
-    wp_enqueue_script('binaryph-ai-seo-admin-js', BINARYPH_AI_SEO_URL . 'assets/js/admin-1.0.4.js', ['jquery'], '1.0.0', true);
+    wp_enqueue_style('binaryph-ai-seo-admin-css', BINARYPH_AI_SEO_URL . 'assets/css/admin-1.0.5.css', [], '1.0.0');
+    wp_enqueue_script('binaryph-ai-seo-admin-js', BINARYPH_AI_SEO_URL . 'assets/js/admin-1.0.5.js', ['jquery'], '1.0.0', true);
     wp_localize_script('binaryph-ai-seo-admin-js', 'binaryphAiSeo', [
         'ajax_url' => admin_url('admin-ajax.php'),
         'nonce' => wp_create_nonce('binaryph_ai_seo_nonce')

@@ -3,7 +3,7 @@ Contributors: BinaryPH
 Requires at least: 6.9
 Tested up to: 6.9
 Requires PHP: 8.3
-Stable tag: 1.0.4
+Stable tag: 1.0.5
 License: GPL2
 
 Boost SEO with AI-generated focus keywords for posts, pages & products. Works with Yoast, Rank Math & WooCommerce.
@@ -61,6 +61,11 @@ Models: https://ollama.com/library
 Yes, you will need an API key from one of the supported providers (like OpenRouter, Gemini, Grok, or Pollinations.AI). Local models like Ollama or OpenWebUI do not require a standard external API key but must be accessible from your WordPress server.
 
 == Changelog ==
+
+= 1.0.5 =
+* Implemented AI-generated Meta Descriptions.
+* Implemented Automated Featured Image Alt Text injection.
+* Advanced database query to accurately detect missing SEO components.
 
 = 1.0.4 =
 * Updated WP compatibility to 6.9.1.

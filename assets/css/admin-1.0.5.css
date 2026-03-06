@@ -1,0 +1,37 @@
+.wrap {
+    max-width: 1200px;
+}
+.wp-list-table {
+    margin-top: 20px;
+}
+.button {
+    margin-right: 10px;
+}
+.suggested-keyword {
+    font-style: italic;
+    color: #555;
+}
+
+/* Loading Spinner Styles */
+.binaryph-ai-spinner {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    border: 2px solid rgba(0, 0, 0, 0.1);
+    border-radius: 50%;
+    border-top-color: #2271b1; /* WordPress Admin Blue */
+    animation: binaryph-ai-spin 1s ease-in-out infinite;
+    vertical-align: middle;
+    margin-right: 6px;
+}
+
+.binaryph-apply-spinner {
+    margin-left: 10px;
+    margin-right: 0;
+}
+
+@keyframes binaryph-ai-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}

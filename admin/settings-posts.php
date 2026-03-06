@@ -6,7 +6,6 @@ if (!defined('ABSPATH')) {
 function binaryph_ai_seo_posts_page() {
     $last_synced = get_option('binaryph_ai_seo_posts_last_synced', 'Never');
 
-    // Verify nonce before processing POST data
     $nonce_verified = isset($_POST['load_items_nonce']) && wp_verify_nonce(sanitize_key($_POST['load_items_nonce']), 'binaryph_ai_seo_load_posts');
     $include_existing = $nonce_verified && isset($_POST['include_existing']) && $_POST['include_existing'] == '1';
 
@@ -80,10 +79,18 @@ function binaryph_ai_seo_sync_posts() {
     foreach ($keywords_data as $post_id => $keyword) {
         if ($post_id > 0 && !empty($keyword)) {
             binaryph_ai_seo_set_focus_keywords($post_id, $keyword);
+            
+            $thumbnail_id = get_post_thumbnail_id($post_id);
+            if ($thumbnail_id) {
+                $alt_text = get_post_meta($thumbnail_id, '_wp_attachment_image_alt', true);
+                if (empty($alt_text)) {
+                    update_post_meta($thumbnail_id, '_wp_attachment_image_alt', sanitize_text_field($keyword));
+                }
+            }
         }
     }
     
     update_option('binaryph_ai_seo_posts_last_synced', current_time('F j, Y g:i:s a'));
-    wp_send_json_success('Posts updated successfully');
+    wp_send_json_success('Posts updated successfully. Meta Descriptions will generate automatically in the background via Schedule.');
 }
 ?>
