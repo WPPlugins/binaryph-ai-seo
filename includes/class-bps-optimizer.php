@@ -1,0 +1,620 @@
+<?php
+if (!defined('ABSPATH')) exit;
+
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+
+/**
+ * "Optimize Everything" — chunked, resumable, REST-driven.
+ * The frontend calls /bps/v1/optimize/start to seed a queue, then polls /optimize/step.
+ */
+class BPS_Optimizer {
+    const QUEUE_OPT = 'bps_optimize_queue';
+    const STATE_OPT = 'bps_optimize_state';
+
+    public static function init() {}
+
+    const FEATURES = ['focus_kw', 'meta_desc', 'seo_title', 'image_alt', 'orphans'];
+
+    /**
+     * Resolves the AI mode for an optimizer run. Per-run override takes priority over the
+     * stored option. Defaults to 'heuristic' so a fresh install never burns provider credits
+     * unless the user explicitly opts in.
+     */
+    public static function resolve_mode($override = null) {
+        $valid = ['heuristic', 'ai'];
+        if (in_array($override, $valid, true)) return $override;
+        $stored = get_option('bps_optimizer_ai_mode', 'heuristic');
+        return in_array($stored, $valid, true) ? $stored : 'heuristic';
+    }
+
+    /**
+     * Returns a normalised features map: every key in self::FEATURES present, every value
+     * one of 'heuristic'|'ai'|'off'. Falls back to 'heuristic' for unknown values so a
+     * mangled option can't make the optimizer skip everything.
+     *
+     * @param  array|null $override Per-call override (e.g. from REST request body).
+     * @return array<string, string>
+     */
+    public static function resolve_features($override = null) {
+        $valid = ['heuristic', 'ai', 'off'];
+        $stored = get_option('bps_opt_features', []);
+        if (!is_array($stored)) $stored = [];
+        if (!is_array($override)) $override = [];
+        $out = [];
+        foreach (self::FEATURES as $f) {
+            $candidate = $override[$f] ?? $stored[$f] ?? 'heuristic';
+            if (!in_array($candidate, $valid, true)) $candidate = 'heuristic';
+            $out[$f] = $candidate;
+        }
+        return $out;
+    }
+
+    /**
+     * True if any feature is set to 'ai' — used to decide whether the run needs a provider
+     * configured and whether to register the daily cron.
+     */
+    public static function has_ai_feature(array $features) {
+        foreach (self::FEATURES as $f) {
+            if (($features[$f] ?? '') === 'ai') return true;
+        }
+        return false;
+    }
+
+    /**
+     * Splits the features map into two: which features run inline now (heuristic) and
+     * which need the cron (ai). 'off' is dropped on both sides.
+     */
+    public static function split_features(array $features) {
+        $now = []; $sched = [];
+        foreach (self::FEATURES as $f) {
+            $m = $features[$f] ?? 'heuristic';
+            if ($m === 'heuristic') $now[] = $f;
+            elseif ($m === 'ai')    $sched[] = $f;
+        }
+        return ['inline' => $now, 'scheduled' => $sched];
+    }
+
+    /**
+     * Starts an inline run. Only HEURISTIC features end up in the queue here — AI features
+     * are routed to the cron via schedule_features(). The legacy single-mode signature is
+     * preserved so old JS still works; new callers should pass a features map.
+     *
+     * @param string $scope        'all' for now (reserved)
+     * @param string|null $mode    Legacy. If 'ai' or 'heuristic', applied to every feature.
+     * @param int|null $limit      Per-run hard cap.
+     * @param array|null $features Per-feature mode map. Wins over $mode.
+     */
+    public static function start($scope = 'all', $mode = null, $limit = null, $features = null) {
+        // Translate legacy single-mode into a uniform features map when the caller didn't
+        // pass features. Keeps existing tests + 3rd-party callers working.
+        if (!is_array($features)) {
+            $legacy_mode = self::resolve_mode($mode);
+            $features = array_fill_keys(self::FEATURES, $legacy_mode);
+        }
+        $features = self::resolve_features($features);
+
+        if (self::has_ai_feature($features) && !bps_has_any_provider_configured()) {
+            return [
+                'error' => 'no_provider',
+                'message' => __('AI mode needs an API key. Add one in Settings → AI Providers, or run without AI to use heuristics.', 'binaryph-ai-seo'),
+                'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=providers'),
+            ];
+        }
+
+        // Persist the map so the cron + future inline runs read the same thing.
+        update_option('bps_opt_features', $features);
+
+        $split = self::split_features($features);
+        // The inline queue only contains heuristic features (AI is cron-only — slow + tokens).
+        $inline_features = array_fill_keys($split['inline'], 'heuristic');
+        $queue = self::build_queue($inline_features, $limit);
+
+        // Stored as autoload=no — these are only read during an active run, never on
+        // front-end pageviews. Storing them autoload=yes (the update_option default)
+        // would bloat alloptions with up to 500 post records on every request.
+        delete_option(self::QUEUE_OPT);
+        delete_option(self::STATE_OPT);
+        add_option(self::QUEUE_OPT, $queue, '', 'no');
+        add_option(self::STATE_OPT, [
+            'started'      => current_time('mysql'),
+            'total'        => count($queue),
+            'done'         => 0,
+            'failed'       => 0,
+            'paused'       => false,
+            'cancelled'    => false,
+            'mode'         => 'heuristic',                // inline runs are always heuristic now
+            'features'     => $features,                  // full map for the dashboard summary
+            'inline'       => $split['inline'],
+            'scheduled'    => $split['scheduled'],
+            'score_before' => BPS_Score::compute(),
+        ], '', 'no');
+
+        // If any feature is AI, register the daily cron and prime an immediate first run
+        // (within ~60s) so the user sees progress without waiting until 03:00. The cron
+        // itself reads `bps_opt_features` and processes only the AI-marked features.
+        if (!empty($split['scheduled'])) {
+            self::ensure_daily_cron();
+            self::trigger_first_ai_run();
+        }
+
+        return self::status();
+    }
+
+    /**
+     * Caller wants AI features queued without an inline run (e.g. user only ticked AI for
+     * one feature and skipped the rest). Saves the map, ensures the cron is registered,
+     * and pings an immediate first run.
+     */
+    public static function schedule_features(array $features) {
+        $features = self::resolve_features($features);
+        if (self::has_ai_feature($features) && !bps_has_any_provider_configured()) {
+            return [
+                'error' => 'no_provider',
+                'message' => __('AI mode needs an API key. Add one in Settings → AI Providers.', 'binaryph-ai-seo'),
+                'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=providers'),
+            ];
+        }
+        update_option('bps_opt_features', $features);
+
+        $split = self::split_features($features);
+        if (!empty($split['scheduled'])) {
+            self::ensure_daily_cron();
+            self::trigger_first_ai_run();
+        }
+        return [
+            'ok'        => true,
+            'features'  => $features,
+            'scheduled' => $split['scheduled'],
+            'inline'    => $split['inline'],
+            'next_run'  => wp_next_scheduled('binaryph_ai_seo_cron_hook'),
+        ];
+    }
+
+    /**
+     * Ensures the recurring daily cron event is registered. Idempotent.
+     */
+    private static function ensure_daily_cron() {
+        update_option('bps_schedule_enabled', '1');
+        if (get_option('bps_schedule_frequency', 'daily') === '') {
+            update_option('bps_schedule_frequency', 'daily');
+        }
+        if (!wp_next_scheduled('binaryph_ai_seo_cron_hook')) {
+            BPS_Installer::schedule_cron();
+        }
+    }
+
+    /**
+     * Schedules a one-shot run for ~60 seconds from now so the user gets fast feedback when
+     * they enable AI features. The handler is `bps_cron_first_run_handler` (which calls
+     * `bps_run_automation`), so this is just an extra firing — not a parallel code path.
+     *
+     * Idempotent against rapid clicks: if a one-shot is already pending, do nothing.
+     * Idempotent against in-flight runs: the cron lock (5-min) serialises overlapping work.
+     */
+    private static function trigger_first_ai_run() {
+        if (wp_next_scheduled('bps_optimize_first_run')) return;
+        wp_schedule_single_event(time() + 60, 'bps_optimize_first_run');
+    }
+
+    public static function status() {
+        $q = get_option(self::QUEUE_OPT, []);
+        $s = get_option(self::STATE_OPT, []);
+        $s['remaining'] = count($q);
+        // Throttle: every meta write inside the run busts the score cache, so
+        // BPS_Score::compute() runs full COUNT(*) queries on every poll. The user
+        // doesn't need a fresher number than ~3s during a run.
+        $cache_key = 'bps_optimize_status_score';
+        $cached = get_transient($cache_key);
+        if ($cached === false) {
+            $cached = BPS_Score::compute();
+            set_transient($cache_key, $cached, 3);
+        }
+        $s['score'] = $cached;
+        return $s;
+    }
+
+    public static function pause()  { $s = get_option(self::STATE_OPT, []); $s['paused'] = true;  update_option(self::STATE_OPT, $s); return self::status(); }
+    public static function resume() { $s = get_option(self::STATE_OPT, []); $s['paused'] = false; update_option(self::STATE_OPT, $s); return self::status(); }
+    public static function cancel() {
+        // Mark state cancelled briefly so the JS can read it once, then clean up — leaving
+        // these options in wp_options after a run wastes a row per run forever.
+        $state = array_merge(get_option(self::STATE_OPT, []), ['cancelled' => true]);
+        update_option(self::STATE_OPT, $state);
+        update_option(self::QUEUE_OPT, []);
+        return self::status();
+    }
+
+    /**
+     * Removes the queue+state options after a run terminates. Called by JS once it has
+     * shown the final toast/score so we don't leave per-site rows in wp_options.
+     */
+    public static function cleanup() {
+        delete_option(self::QUEUE_OPT);
+        delete_option(self::STATE_OPT);
+        return ['ok' => true];
+    }
+
+    /**
+     * Process up to $count items in one request. Batching cuts WP-bootstrap overhead by
+     * processing several queue entries per /step request — important on shared hosting
+     * where each request opens a fresh MySQL connection.
+     *
+     * Returns:
+     *   - 'items' => array of processed items (for the live ticker)
+     *   - 'item'  => the LAST processed item (kept for backward-compat with older JS)
+     *   - 'state' => current run status
+     */
+    public static function step($count = 1) {
+        $count = max(1, min(10, (int) $count));
+        $state = get_option(self::STATE_OPT, []);
+        if (!empty($state['paused']) || !empty($state['cancelled'])) {
+            return ['item' => null, 'items' => [], 'state' => self::status()];
+        }
+
+        $queue = get_option(self::QUEUE_OPT, []);
+        if (empty($queue)) return ['item' => null, 'items' => [], 'state' => self::status()];
+
+        // Slice the batch off the queue and persist the advanced queue BEFORE processing. If
+        // a fatal hits during process_item, those items count as attempted (not retried infinitely).
+        // Trade: at-most-once attempt per item rather than at-least-once retry. Strongly preferred —
+        // an item that crashes the optimizer once will likely crash it again, so retrying is worse.
+        $batch = array_slice($queue, 0, $count);
+        $remaining_queue = array_slice($queue, $count);
+        update_option(self::QUEUE_OPT, $remaining_queue);
+
+        // Suspend orphan-list cache busts for the duration of this batch — each
+        // ensure_targets call would otherwise force a full orphan-list rebuild,
+        // turning a 5-item batch into ~15 rebuilds. Bust ONCE at end of batch.
+        $autolink_active = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
+        if ($autolink_active) BPS_Orphan_Autolink::suspend_cache_bust(true);
+
+        $processed = [];
+        foreach ($batch as $item) {
+            $result = self::process_item($item);
+            $processed[] = array_merge($item, $result);
+            $state['done'] = ($state['done'] ?? 0) + 1;
+            if (!$result['ok']) $state['failed'] = ($state['failed'] ?? 0) + 1;
+        }
+
+        if ($autolink_active) {
+            BPS_Orphan_Autolink::suspend_cache_bust(false);
+            if (class_exists('BPS_Orphan_Detector')) BPS_Orphan_Detector::invalidate();
+        }
+
+        if (count($remaining_queue) === 0) {
+            $state['finished'] = current_time('mysql');
+            $state['score_after'] = BPS_Score::compute();
+        }
+        update_option(self::STATE_OPT, $state);
+
+        return [
+            'item'  => end($processed) ?: null,
+            'items' => $processed,
+            'state' => self::status(),
+        ];
+    }
+
+    public static function retry($item) {
+        $result = self::process_item($item);
+        return ['item' => array_merge($item, $result), 'state' => self::status()];
+    }
+
+    /**
+     * Builds a queue from a feature mode map. Each queue item is one of:
+     *   - ['type' => 'post',   'post_id' => N, 'title' => …, 'fields' => [focus_kw, meta_desc, …], 'modes' => [field => 'heuristic'|'ai']]
+     *   - ['type' => 'orphan', 'post_id' => N, 'title' => …, 'mode' => 'heuristic'|'ai']
+     *
+     * Features set to 'off' are skipped. Orphans get one item per orphan post.
+     *
+     * @param array<string,string>|string $features_map Map or legacy mode string.
+     */
+    private static function build_queue($features_map, $limit = null) {
+        // Legacy: string $scope was 'all'; we accept that and treat it as all-heuristic.
+        if (!is_array($features_map)) {
+            $features_map = array_fill_keys(self::FEATURES, 'heuristic');
+        }
+
+        $queue = [];
+
+        // Per-run cap. Same precedence as before.
+        if (is_int($limit) && $limit > 0) {
+            $hard_cap = $limit;
+        } else {
+            $stored = (int) get_option('bps_optimizer_click_max', 0);
+            $hard_cap = $stored > 0 ? $stored : (int) apply_filters('bps_optimizer_max_queue', 500);
+        }
+        $hard_cap = max(1, min(2000, $hard_cap));
+
+        // ---- Post items (kw / desc / seo_title / alt) ----
+        $post_features = ['focus_kw', 'meta_desc', 'seo_title', 'image_alt'];
+        $any_post_feature_active = false;
+        foreach ($post_features as $f) {
+            if (($features_map[$f] ?? 'off') !== 'off') { $any_post_feature_active = true; break; }
+        }
+
+        if ($any_post_feature_active) {
+            $types = ['post', 'page'];
+            if (class_exists('WooCommerce')) $types[] = 'product';
+
+            foreach ($types as $t) {
+                foreach (binaryph_ai_seo_get_posts_without_keywords($t, false, true) as $p) {
+                    if (count($queue) >= $hard_cap) return $queue;
+                    $missing = self::missing_fields($p->ID);
+                    // Filter to fields the user actually opted into.
+                    $missing = array_values(array_filter($missing, function ($field) use ($features_map) {
+                        return ($features_map[$field] ?? 'off') !== 'off';
+                    }));
+                    if (empty($missing)) continue;
+                    $modes = [];
+                    foreach ($missing as $field) {
+                        $modes[$field] = $features_map[$field];
+                    }
+                    $queue[] = [
+                        'type'    => 'post',
+                        'post_id' => $p->ID,
+                        'title'   => $p->post_title,
+                        'fields'  => $missing,
+                        'modes'   => $modes,
+                    ];
+                }
+            }
+        }
+
+        // ---- Orphan items ----
+        $orphan_mode = $features_map['orphans'] ?? 'off';
+        if ($orphan_mode !== 'off') {
+            // Reuse the cached detector list — it already excludes already-linked pages.
+            $orphans = BPS_Orphan_Detector::find(2000);
+            $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
+            foreach ($orphans as $o) {
+                if (count($queue) >= $hard_cap) return $queue;
+                // Don't reprocess an orphan whose suggestions were cached recently in this mode —
+                // EXCEPT when autolink is on, because we need to (re)wire `_bps_autolink_targets`
+                // even when the suggestions themselves are already cached. process_orphan_item
+                // detects fresh cache and skips the AI call but still writes targets.
+                $cached = get_post_meta((int) $o['id'], '_bps_orphan_suggestions', true);
+                if (is_array($cached) && ($cached['mode'] ?? '') === $orphan_mode
+                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS
+                    && !$autolink_on) {
+                    continue;
+                }
+                $queue[] = [
+                    'type'    => 'orphan',
+                    'post_id' => (int) $o['id'],
+                    'title'   => $o['title'],
+                    'mode'    => $orphan_mode,
+                ];
+            }
+        }
+
+        return $queue;
+    }
+
+    private static function missing_fields($post_id) {
+        $missing = [];
+        $a = BPS_Adapter_Factory::primary();
+        if ($a->get_focus_kw($post_id) === '')   $missing[] = 'focus_kw';
+        if ($a->get_meta_desc($post_id) === '')  $missing[] = 'meta_desc';
+        if ($a->get_seo_title($post_id) === '')  $missing[] = 'seo_title';
+        $thumb = get_post_thumbnail_id($post_id);
+        if ($thumb && empty(get_post_meta($thumb, '_wp_attachment_image_alt', true))) $missing[] = 'image_alt';
+        return $missing;
+    }
+
+    private static function process_item($item) {
+        $type = $item['type'] ?? 'post';
+        if ($type === 'orphan') return self::process_orphan_item($item);
+
+        $post_id = (int) ($item['post_id'] ?? 0);
+        $fields = $item['fields'] ?? [];
+        if (!$post_id) return ['ok' => false, 'error' => 'invalid post_id'];
+
+        // Per-post capability check — the route gate (bps_manage_seo) is plugin-wide; this prevents
+        // an authenticated user with the cap from rewriting posts they cannot otherwise edit.
+        if (!current_user_can('edit_post', $post_id)) return ['ok' => false, 'error' => 'no permission for this post'];
+
+        $title = get_the_title($post_id);
+        if (!$title) return ['ok' => false, 'error' => 'post not found'];
+
+        // Per-field mode (new). Falls back to the run-wide mode for legacy queue items
+        // that don't carry a per-field map.
+        $state = get_option(self::STATE_OPT, []);
+        $legacy_mode = self::resolve_mode($state['mode'] ?? null);
+        $modes = is_array($item['modes'] ?? null) ? $item['modes'] : [];
+        $mode_for = function ($field) use ($modes, $legacy_mode) {
+            return $modes[$field] ?? $legacy_mode;
+        };
+        $platform = get_option('bps_default_ai', 'pollinations');
+        $changed = [];
+
+        $kw = bps_get_field($post_id, 'focus_kw');
+        if (in_array('focus_kw', $fields, true) && $kw === '') {
+            $kw = ($mode_for('focus_kw') === 'ai')
+                ? binaryph_ai_seo_get_focus_keywords($title, $platform)
+                : self::heuristic_focus_kw($title);
+            if ($kw !== '') { bps_set_field($post_id, 'focus_kw', $kw, 'optimizer'); $changed[] = 'keyword'; }
+        }
+
+        if (in_array('meta_desc', $fields, true) && bps_get_field($post_id, 'meta_desc') === '') {
+            if ($mode_for('meta_desc') === 'ai' && $kw !== '') {
+                $desc = binaryph_ai_seo_get_meta_description($title, $kw, $platform);
+            } else {
+                $desc = self::heuristic_meta_desc($post_id);
+            }
+            if ($desc !== '') { bps_set_field($post_id, 'meta_desc', $desc, 'optimizer'); $changed[] = 'description'; }
+        }
+
+        if (in_array('seo_title', $fields, true) && bps_get_field($post_id, 'seo_title') === '') {
+            $stmode = $mode_for('seo_title');
+            if ($stmode === 'ai' && $kw !== '') {
+                $st = bps_get_seo_title($title, $kw, $platform);
+            } else {
+                $st = self::heuristic_seo_title($post_id, $title);
+            }
+            if ($st !== '') { bps_set_field($post_id, 'seo_title', $st, 'optimizer'); $changed[] = 'title'; }
+        }
+
+        if (in_array('image_alt', $fields, true)) {
+            $thumb = get_post_thumbnail_id($post_id);
+            if ($thumb && empty(get_post_meta($thumb, '_wp_attachment_image_alt', true))) {
+                $alt = $kw ?: $title;
+                $alt_clean = sanitize_text_field($alt);
+                // Honor dry-run mode: stage the change in shadow meta instead of writing
+                // the real alt-text key. Earlier versions wrote `_wp_attachment_image_alt`
+                // unconditionally, leaving the dry-run setting half-respected.
+                if (get_option('bps_dry_run_mode', '0') === '1') {
+                    update_post_meta($thumb, '_bps_proposed_image_alt', $alt_clean);
+                } else {
+                    update_post_meta($thumb, '_wp_attachment_image_alt', $alt_clean);
+                    BPS_Audit_Logger::log($thumb, 'image_alt', '', $alt_clean, 'optimizer');
+                }
+                $changed[] = 'alt text';
+            }
+        }
+
+        return ['ok' => true, 'changed' => $changed];
+    }
+
+    /**
+     * Orphan "fix" = compute and cache internal-link suggestions in post meta. When
+     * `bps_orphan_autolink_enabled` is on, also writes the reverse map onto the top-N
+     * source-post candidates (`_bps_autolink_targets`) so the front-end `the_content`
+     * filter can render a small "Related:" block — turning the cache into an actual
+     * orphan fix at render time, not just a manual-placement hint.
+     */
+    private static function process_orphan_item($item) {
+        $post_id = (int) ($item['post_id'] ?? 0);
+        $mode    = ($item['mode'] ?? 'heuristic') === 'ai' ? 'ai' : 'heuristic';
+        if (!$post_id) return ['ok' => false, 'error' => 'invalid post_id'];
+
+        // Reuse fresh cached suggestions when present — when autolink was toggled on after the
+        // last run, build_queue keeps the orphan in the queue (because the autolink targets
+        // aren't wired yet) and we'd otherwise burn a redundant AI call rebuilding the same list.
+        $sugs = null;
+        $cached = get_post_meta($post_id, '_bps_orphan_suggestions', true);
+        if (is_array($cached) && ($cached['mode'] ?? '') === $mode
+            && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS
+            && is_array($cached['suggestions'] ?? null)) {
+            $sugs = array_values($cached['suggestions']);
+        }
+        if ($sugs === null) {
+            // When autolink is on, fetch a larger heuristic pool so ensure_targets has
+            // fallback candidates if popular sources are at cap. AI mode keeps its native
+            // 3-5 picks (the AI's own ranking is meant to be authoritative).
+            $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
+            $sugs = ($mode === 'ai' && class_exists('BPS_AI_Helpers'))
+                ? BPS_AI_Helpers::internal_link_suggestions($post_id)
+                : BPS_Orphan_Detector::similar_pages($post_id, $autolink_on ? 50 : 5);
+            $sugs = is_array($sugs) ? array_values($sugs) : [];
+            update_post_meta($post_id, '_bps_orphan_suggestions', [
+                'ts'          => time(),
+                'mode'        => $mode,
+                'suggestions' => array_slice($sugs, 0, 5),
+            ]);
+        }
+
+        $autolinked = class_exists('BPS_Orphan_Autolink')
+            ? BPS_Orphan_Autolink::ensure_targets($post_id, $sugs)
+            : 0;
+
+        $count = count($sugs);
+        $changed = [];
+        if ($autolinked > 0) {
+            $changed[] = $autolinked === 1 ? 'auto-linked from 1 post' : ('auto-linked from ' . $autolinked . ' posts');
+        } elseif ($count > 0) {
+            $changed[] = $count . ' suggestion' . ($count === 1 ? '' : 's');
+        } else {
+            $changed[] = 'no matches';
+        }
+        return ['ok' => true, 'changed' => $changed];
+    }
+
+    /**
+     * Keyword from title — strip stopwords + punctuation, take up to 3 meaningful words.
+     * Cheap, no external calls, locale-naive but works well for English/Latin scripts.
+     */
+    public static function heuristic_focus_kw($title) {
+        $title = wp_strip_all_tags((string) $title);
+        $title = trim($title);
+        if ($title === '') return '';
+        $words = preg_split('/[\s\-_:|,.\/]+/u', $title) ?: [];
+        $stop = ['the','a','an','and','or','of','to','in','on','for','with','by','at','from','as','is','are','be','this','that','your','our','my','how','what','when','why','vs','via'];
+        $picked = [];
+        foreach ($words as $w) {
+            $w = trim($w);
+            if ($w === '') continue;
+            $lc = function_exists('mb_strtolower') ? mb_strtolower($w) : strtolower($w);
+            if (in_array($lc, $stop, true)) continue;
+            $picked[] = $w;
+            if (count($picked) >= 3) break;
+        }
+        // Stopword-only titles return empty so the caller treats the post as "no keyword
+        // could be derived" instead of writing a useless all-stopword keyword.
+        if (empty($picked)) return '';
+        $kw = implode(' ', $picked);
+        return function_exists('mb_strtolower') ? mb_strtolower($kw) : strtolower($kw);
+    }
+
+    /**
+     * Smart-format an SEO title. Strategy:
+     *  - Use the post title verbatim when it's a sensible length (≤ 60 chars).
+     *  - Append " | Site Name" when there's room and the title doesn't already end with the brand.
+     *  - Trim at a word boundary to fit Google's ~60-char display window when the title is too long.
+     * No external calls; safe locale-naive output.
+     */
+    public static function heuristic_seo_title($post_id, $title = '') {
+        if ($title === '') $title = (string) get_the_title($post_id);
+        $title = trim(wp_strip_all_tags((string) $title));
+        if ($title === '') return '';
+
+        $site_name = trim((string) get_bloginfo('name'));
+        $sep = ' | ';
+        $max = 60;
+
+        // Already includes the brand or there's no brand to append.
+        $brand_already = $site_name !== '' && stripos($title, $site_name) !== false;
+        if (!$brand_already && $site_name !== '') {
+            $combined = $title . $sep . $site_name;
+            if (function_exists('mb_strlen') ? (mb_strlen($combined) <= $max) : (strlen($combined) <= $max)) {
+                return $combined;
+            }
+        }
+
+        // Title too long for the display window — trim at a word boundary near the limit.
+        $len = function_exists('mb_strlen') ? mb_strlen($title) : strlen($title);
+        if ($len > $max) {
+            $trimmed = function_exists('mb_substr') ? mb_substr($title, 0, $max) : substr($title, 0, $max);
+            $last_space = function_exists('mb_strrpos') ? mb_strrpos($trimmed, ' ') : strrpos($trimmed, ' ');
+            if ($last_space !== false && $last_space > ($max / 2)) {
+                $trimmed = function_exists('mb_substr') ? mb_substr($trimmed, 0, $last_space) : substr($trimmed, 0, $last_space);
+            }
+            return rtrim($trimmed, " .,;:-—");
+        }
+
+        return $title;
+    }
+
+    /**
+     * Meta description from post excerpt, falling back to first ~155 chars of stripped content.
+     */
+    public static function heuristic_meta_desc($post_id) {
+        $post = get_post($post_id);
+        if (!$post) return '';
+        $excerpt = has_excerpt($post_id) ? wp_strip_all_tags((string) get_the_excerpt($post)) : '';
+        if ($excerpt === '') {
+            $content = wp_strip_all_tags(strip_shortcodes((string) $post->post_content));
+            $content = preg_replace('/\s+/u', ' ', $content);
+            $excerpt = trim((string) $content);
+        }
+        $excerpt = preg_replace('/\s+/u', ' ', $excerpt);
+        $excerpt = trim((string) $excerpt);
+        if ($excerpt === '') return '';
+        if (function_exists('mb_substr')) return mb_substr($excerpt, 0, 155);
+        return substr($excerpt, 0, 155);
+    }
+
+    public static function preview($scope = 'all') {
+        $queue = self::build_queue($scope);
+        return $queue;
+    }
+}

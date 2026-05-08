@@ -1,77 +1,177 @@
 <?php
-if (!defined('ABSPATH')) {
-    exit; // Exit if accessed directly.
-}
+if (!defined('ABSPATH')) exit;
 
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+
+/**
+ * Returns posts of $post_type that are missing key SEO data, optionally only those with focus keyword set.
+ * Uses the primary SEO adapter to determine what fields to check.
+ */
 function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $include_existing = false, $strict_all_seo = false) {
     if ($include_existing) {
         return get_posts([
-            'post_type' => $post_type,
-            'post_status' => 'publish',
+            'post_type'      => $post_type,
+            'post_status'    => 'publish',
             'posts_per_page' => -1,
         ]);
     }
-    
+
     global $wpdb;
-    
-    // Base condition: Look for missing Focus Keywords
-    $where_cond = "((pm_kw_y.meta_id IS NULL OR pm_kw_y.meta_value = '') AND (pm_kw_rm.meta_id IS NULL OR pm_kw_rm.meta_value = ''))";
-    
-    // If strict mode is ON (Cron Job), also look for missing descriptions or missing alt text
+    $adapter = BPS_Adapter_Factory::primary();
+    $kw_keys    = bps_meta_key_aliases('focus_kw',  $adapter);
+    $desc_keys  = bps_meta_key_aliases('meta_desc', $adapter);
+    $title_keys = bps_meta_key_aliases('seo_title', $adapter);
+
+    $kw_in    = "'" . implode("','", array_map('esc_sql', $kw_keys)) . "'";
+    $desc_in  = "'" . implode("','", array_map('esc_sql', $desc_keys)) . "'";
+    $title_in = "'" . implode("','", array_map('esc_sql', $title_keys)) . "'";
+
+    $where_cond = "(NOT EXISTS (
+        SELECT 1 FROM {$wpdb->postmeta} pm_kw
+        WHERE pm_kw.post_id = p.ID AND pm_kw.meta_key IN ($kw_in) AND pm_kw.meta_value <> ''
+    ))";
+
     if ($strict_all_seo) {
-        $where_cond .= " OR ((pm_desc_y.meta_id IS NULL OR pm_desc_y.meta_value = '') AND (pm_desc_rm.meta_id IS NULL OR pm_desc_rm.meta_value = '')) OR (pm_thumb.meta_id IS NOT NULL AND (pm_alt.meta_id IS NULL OR pm_alt.meta_value = ''))";
+        $where_cond .= " OR (NOT EXISTS (
+            SELECT 1 FROM {$wpdb->postmeta} pm_desc
+            WHERE pm_desc.post_id = p.ID AND pm_desc.meta_key IN ($desc_in) AND pm_desc.meta_value <> ''
+        ))";
+        // seo_title became a first-class feature in v2.3.0 (BPS_Optimizer::missing_fields()
+        // checks 4 fields), but this pre-filter was only checking 3. Posts missing only
+        // seo_title (had keyword + snippet + alt) were silently excluded from the candidate
+        // list, so the heuristic seo_title pass never reached them.
+        $where_cond .= " OR (NOT EXISTS (
+            SELECT 1 FROM {$wpdb->postmeta} pm_title
+            WHERE pm_title.post_id = p.ID AND pm_title.meta_key IN ($title_in) AND pm_title.meta_value <> ''
+        ))";
+        $where_cond .= " OR EXISTS (
+            SELECT 1 FROM {$wpdb->postmeta} pm_thumb
+            WHERE pm_thumb.post_id = p.ID
+              AND pm_thumb.meta_key = '_thumbnail_id'
+              AND pm_thumb.meta_value REGEXP '^[0-9]+\$'
+              AND NOT EXISTS (
+                  SELECT 1 FROM {$wpdb->postmeta} pm_alt
+                  WHERE pm_alt.post_id = CAST(pm_thumb.meta_value AS UNSIGNED)
+                    AND pm_alt.meta_key = '_wp_attachment_image_alt'
+                    AND pm_alt.meta_value <> ''
+              )
+        )";
     }
 
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-    $post_ids = $wpdb->get_col(
-        $wpdb->prepare("
-            SELECT DISTINCT p.ID 
-            FROM {$wpdb->posts} p
-            LEFT JOIN {$wpdb->postmeta} pm_kw_y ON (p.ID = pm_kw_y.post_id AND pm_kw_y.meta_key = '_yoast_wpseo_focuskw')
-            LEFT JOIN {$wpdb->postmeta} pm_kw_rm ON (p.ID = pm_kw_rm.post_id AND pm_kw_rm.meta_key = 'rank_math_focus_keyword')
-            LEFT JOIN {$wpdb->postmeta} pm_desc_y ON (p.ID = pm_desc_y.post_id AND pm_desc_y.meta_key = '_yoast_wpseo_metadesc')
-            LEFT JOIN {$wpdb->postmeta} pm_desc_rm ON (p.ID = pm_desc_rm.post_id AND pm_desc_rm.meta_key = 'rank_math_description')
-            LEFT JOIN {$wpdb->postmeta} pm_thumb ON (p.ID = pm_thumb.post_id AND pm_thumb.meta_key = '_thumbnail_id')
-            LEFT JOIN {$wpdb->postmeta} pm_alt ON (pm_thumb.meta_value = pm_alt.post_id AND pm_alt.meta_key = '_wp_attachment_image_alt')
-            WHERE p.post_type = %s AND p.post_status = 'publish'
-            AND ( $where_cond )
-        ", $post_type)
-    );
+    // $where_cond is built above from hard-coded SQL fragments + esc_sql'd meta key whitelists; safe-by-construction.
+    // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+    $post_ids = $wpdb->get_col($wpdb->prepare(
+        "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status = 'publish' AND ($where_cond) ORDER BY p.ID DESC",
+        $post_type
+    ));
+    // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
+    if (empty($post_ids)) return [];
     $posts = [];
-    if (!empty($post_ids)) {
-        foreach ($post_ids as $id) {
-            $posts[] = get_post($id);
-        }
+    foreach ($post_ids as $id) {
+        $p = get_post($id);
+        if ($p) $posts[] = $p;
     }
     return $posts;
 }
 
+function bps_meta_key_aliases($field, $adapter = null) {
+    $native = ['focus_kw' => '_bps_focus_kw', 'meta_desc' => '_bps_meta_desc', 'seo_title' => '_bps_seo_title', 'canonical' => '_bps_canonical'];
+    $yoast  = ['focus_kw' => '_yoast_wpseo_focuskw', 'meta_desc' => '_yoast_wpseo_metadesc', 'seo_title' => '_yoast_wpseo_title', 'canonical' => '_yoast_wpseo_canonical'];
+    $rm     = ['focus_kw' => 'rank_math_focus_keyword', 'meta_desc' => 'rank_math_description', 'seo_title' => 'rank_math_title', 'canonical' => 'rank_math_canonical_url'];
+    $aliases = array_unique(array_filter([$native[$field] ?? null, $yoast[$field] ?? null, $rm[$field] ?? null]));
+    return $aliases;
+}
+
+/**
+ * @internal Caller MUST verify capabilities. Cron context bypasses cap checks intentionally.
+ */
 function binaryph_ai_seo_get_existing_keyword($post_id) {
-    $yoast_keyword = get_post_meta($post_id, '_yoast_wpseo_focuskw', true);
-    $rank_math_keyword = get_post_meta($post_id, 'rank_math_focus_keyword', true);
-    return $yoast_keyword ?: $rank_math_keyword ?: '';
+    return BPS_Adapter_Factory::primary()->get_focus_kw($post_id);
 }
 
 function binaryph_ai_seo_get_existing_description($post_id) {
-    $yoast_desc = get_post_meta($post_id, '_yoast_wpseo_metadesc', true);
-    $rank_math_desc = get_post_meta($post_id, 'rank_math_description', true);
-    return $yoast_desc ?: $rank_math_desc ?: '';
+    return BPS_Adapter_Factory::primary()->get_meta_desc($post_id);
 }
 
 function binaryph_ai_seo_set_focus_keywords($post_id, $keyword) {
-    if (class_exists('WPSEO_Meta')) {
-        update_post_meta($post_id, '_yoast_wpseo_focuskw', sanitize_text_field($keyword));
-    } elseif (defined('RANK_MATH_VERSION')) {
-        update_post_meta($post_id, 'rank_math_focus_keyword', sanitize_text_field($keyword));
-    }
+    bps_set_field($post_id, 'focus_kw', $keyword, 'manual');
 }
 
 function binaryph_ai_seo_set_meta_description($post_id, $description) {
-    if (class_exists('WPSEO_Meta')) {
-        update_post_meta($post_id, '_yoast_wpseo_metadesc', sanitize_text_field($description));
-    } elseif (defined('RANK_MATH_VERSION')) {
-        update_post_meta($post_id, 'rank_math_description', sanitize_text_field($description));
-    }
+    bps_set_field($post_id, 'meta_desc', $description, 'manual');
 }
-?>
+
+/**
+ * Sets a SEO field on a post via the active adapter, honoring coexistence mode.
+ * Logs the change to the audit table.
+ *
+ * @param int    $post_id
+ * @param string $field   focus_kw|meta_desc|seo_title|canonical|noindex
+ * @param mixed  $value
+ * @param string $source  manual|cron|ai|optimizer
+ */
+function bps_set_field($post_id, $field, $value, $source = 'manual') {
+    $value = is_string($value) ? trim($value) : $value;
+    $mode = get_option('bps_coexistence_mode', 'native');
+
+    // Dry-run mode short-circuits to a proposed-meta key.
+    if (get_option('bps_dry_run_mode', '0') === '1') {
+        update_post_meta($post_id, '_bps_proposed_' . $field, is_array($value) ? maybe_serialize($value) : $value);
+        BPS_Audit_Logger::log($post_id, $field, '', $value, $source . ':dryrun');
+        return;
+    }
+
+    $primary = BPS_Adapter_Factory::primary();
+    $old = bps_get_field($post_id, $field, $primary);
+
+    $setter = 'set_' . $field;
+    if (method_exists($primary, $setter)) $primary->$setter($post_id, $value);
+
+    if ($mode === 'override') {
+        // Also write to all other adapters so we own the field.
+        foreach (BPS_Adapter_Factory::all() as $a) {
+            if ($a === $primary) continue;
+            if ($a->is_active() && method_exists($a, $setter)) $a->$setter($post_id, $value);
+        }
+    } elseif ($mode === 'supplement') {
+        // Supplement: only fill empty fields on third-parties so users who switch SEO plugins keep our work.
+        foreach (BPS_Adapter_Factory::all() as $a) {
+            if ($a === $primary || !$a->is_active()) continue;
+            $existing = method_exists($a, 'get_' . $field) ? $a->{'get_' . $field}($post_id) : '';
+            if (empty($existing) && method_exists($a, $setter)) $a->$setter($post_id, $value);
+        }
+    }
+
+    BPS_Audit_Logger::log($post_id, $field, $old, $value, $source);
+}
+
+function bps_get_field($post_id, $field, $adapter = null) {
+    $adapter = $adapter ?: BPS_Adapter_Factory::primary();
+    $getter = 'get_' . $field;
+    return method_exists($adapter, $getter) ? $adapter->$getter($post_id) : '';
+}
+
+function bps_strip_for_prompt($text) {
+    $text = wp_strip_all_tags((string) $text);
+    $text = preg_replace('/\s+/u', ' ', $text);
+    $text = trim($text);
+    if (function_exists('mb_substr')) return mb_substr($text, 0, 200);
+    return substr($text, 0, 200);
+}
+
+function bps_clean_ai_response($text) {
+    if (!is_string($text)) return '';
+    $text = trim($text);
+    // Take first non-empty line (focus keywords / titles should be one-liners).
+    $lines = preg_split('/\r\n|\r|\n/', $text);
+    foreach ($lines as $l) {
+        $l = trim($l);
+        if ($l !== '') { $text = $l; break; }
+    }
+    // Strip surrounding markdown emphasis / quotes / backticks.
+    $text = preg_replace('/^(\*{1,3}|`+|"|\'|"|"|‘|’)+|(\*{1,3}|`+|"|\'|"|"|‘|’)+$/u', '', $text);
+    // Strip leading "Focus keyword:", "Keyword:", "SEO keyword:" etc.
+    $text = preg_replace('/^(focus\s+keyword|seo\s+keyword|keyword|focus|title|seo\s+title|meta\s+description|description)\s*[:\-]\s*/i', '', $text);
+    return trim($text);
+}

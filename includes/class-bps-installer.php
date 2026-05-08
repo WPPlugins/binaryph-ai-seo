@@ -1,0 +1,218 @@
+<?php
+if (!defined('ABSPATH')) exit;
+
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+
+class BPS_Installer {
+    const DB_VERSION = '2.6.0';
+    const DB_VERSION_OPTION = 'bps_db_version';
+
+    public static function activate() {
+        BPS_Capabilities::register();
+        self::install_tables();
+        self::migrate_legacy_options();
+        self::seed_defaults_if_missing();
+
+        if (get_option('bps_schedule_enabled', '0') === '1') {
+            self::schedule_cron();
+        }
+
+        update_option(self::DB_VERSION_OPTION, self::DB_VERSION);
+        set_transient('bps_setup_redirect', 1, 60);
+        set_transient('bps_flush_rewrites', 1, MINUTE_IN_SECONDS);
+    }
+
+    public static function maybe_upgrade() {
+        $current = get_option(self::DB_VERSION_OPTION, '0.0.0');
+        if (version_compare($current, self::DB_VERSION, '<')) {
+            self::install_tables();
+            self::migrate_legacy_options();
+            self::seed_defaults_if_missing();
+            BPS_Crypto::migrate_plaintext_keys();
+
+            // Earlier versions wrote bps_optimize_queue / bps_optimize_state with the default
+            // autoload=yes; on shared hosting that bloats `alloptions` on every pageview. Force
+            // delete here so the next BPS_Optimizer::start() recreates them with autoload=no.
+            if (version_compare($current, '2.1.8', '<')) {
+                delete_option('bps_optimize_queue');
+                delete_option('bps_optimize_state');
+            }
+
+            // Heal known-broken numeric settings that earlier versions could leave at 0.
+            // seed_defaults_if_missing() above only fills missing keys — it leaves an existing
+            // option=0 alone. This pass forces a sane default when the stored value is unusable.
+            if (version_compare($current, '2.2.1', '<')) {
+                self::heal_numeric_setting('bps_max_api_calls_per_run', 1, 200, 10);
+                self::heal_numeric_setting('bps_optimizer_click_max', 1, 2000, 50);
+            }
+
+            // v2.2.6 introduced `bps_opt_features` (per-feature mode map). Legacy users had
+            // a single `bps_optimizer_ai_mode` that the cron used to read; without this
+            // migration their AI cron would silently downgrade to heuristic.
+            if (version_compare($current, '2.2.7', '<') && get_option('bps_opt_features', '__bps_unset') === '__bps_unset') {
+                $legacy_mode = get_option('bps_optimizer_ai_mode', 'heuristic');
+                if (!in_array($legacy_mode, ['heuristic', 'ai'], true)) $legacy_mode = 'heuristic';
+                $features = ['focus_kw' => $legacy_mode, 'meta_desc' => $legacy_mode, 'image_alt' => $legacy_mode, 'orphans' => $legacy_mode];
+                update_option('bps_opt_features', $features);
+            }
+
+            // v2.6.0 added match_type to bps_redirects. Pre-2.6 stored regex rules as
+            // sources literally wrapped in `~...~`; the new lookup engine routes by
+            // match_type column, so legacy regex rows must have their match_type backfilled
+            // to 'regex' or they'd silently stop firing. Exact rows already default to
+            // 'exact' via the column DEFAULT — no UPDATE needed for them.
+            if (version_compare($current, '2.6.0', '<')) {
+                global $wpdb;
+                $rtable = $wpdb->prefix . 'bps_redirects';
+                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                $wpdb->query("UPDATE $rtable SET match_type='regex' WHERE source LIKE '~%~' AND (match_type IS NULL OR match_type='exact')");
+            }
+
+            update_option(self::DB_VERSION_OPTION, self::DB_VERSION);
+        }
+    }
+
+    /**
+     * Forces a sane default when a stored numeric option is missing or out of range.
+     * Used by maybe_upgrade() to repair invalid values written by earlier versions or by
+     * users who saved an empty form field.
+     */
+    private static function heal_numeric_setting($key, $min, $max, $default) {
+        $current = get_option($key, '__bps_unset');
+        if ($current === '__bps_unset') {
+            update_option($key, $default);
+            return;
+        }
+        $val = (int) $current;
+        if ($val < $min || $val > $max) update_option($key, $default);
+    }
+
+    private static function install_tables() {
+        global $wpdb;
+        $charset = $wpdb->get_charset_collate();
+        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+
+        $audit = $wpdb->prefix . 'bps_audit';
+        dbDelta("CREATE TABLE $audit (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            post_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            field VARCHAR(64) NOT NULL,
+            old_value LONGTEXT NULL,
+            new_value LONGTEXT NULL,
+            source VARCHAR(32) NOT NULL DEFAULT 'manual',
+            user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            created_at DATETIME NOT NULL,
+            PRIMARY KEY  (id),
+            KEY post_id (post_id),
+            KEY created_at (created_at)
+        ) $charset;");
+
+        $redirects = $wpdb->prefix . 'bps_redirects';
+        // v2.6.0 added match_type / ignore_case / active / activate_at / deactivate_at to
+        // bring us to feature parity with Rank Math's match-type / status / scheduling UX.
+        // dbDelta detects the new columns from this CREATE TABLE statement and ALTERs the
+        // live table in place. The UNIQUE KEY on source(191) only meaningfully constrains
+        // exact-match rows in practice — match_type='contains' rows like `oranges` won't
+        // collide with each other because their source strings are arbitrary needles.
+        dbDelta("CREATE TABLE $redirects (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            source VARCHAR(255) NOT NULL,
+            target VARCHAR(255) NOT NULL,
+            match_type VARCHAR(16) NOT NULL DEFAULT 'exact',
+            ignore_case TINYINT(1) NOT NULL DEFAULT 0,
+            active TINYINT(1) NOT NULL DEFAULT 1,
+            activate_at DATETIME NULL,
+            deactivate_at DATETIME NULL,
+            code SMALLINT UNSIGNED NOT NULL DEFAULT 301,
+            hits BIGINT UNSIGNED NOT NULL DEFAULT 0,
+            last_hit DATETIME NULL,
+            created_at DATETIME NOT NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY source (source(191)),
+            KEY match_type (match_type),
+            KEY active (active)
+        ) $charset;");
+
+        $logs404 = $wpdb->prefix . 'bps_404s';
+        dbDelta("CREATE TABLE $logs404 (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            url VARCHAR(255) NOT NULL,
+            referrer VARCHAR(255) NULL,
+            hits BIGINT UNSIGNED NOT NULL DEFAULT 1,
+            last_hit DATETIME NOT NULL,
+            PRIMARY KEY  (id),
+            UNIQUE KEY url (url(191))
+        ) $charset;");
+
+        $calls = $wpdb->prefix . 'bps_ai_calls';
+        dbDelta("CREATE TABLE $calls (
+            id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+            provider VARCHAR(32) NOT NULL,
+            model VARCHAR(64) NOT NULL,
+            prompt_tokens INT UNSIGNED NOT NULL DEFAULT 0,
+            completion_tokens INT UNSIGNED NOT NULL DEFAULT 0,
+            est_cost_cents DECIMAL(10,4) NOT NULL DEFAULT 0,
+            success TINYINT(1) NOT NULL DEFAULT 1,
+            created_at DATETIME NOT NULL,
+            PRIMARY KEY  (id),
+            KEY created_at (created_at)
+        ) $charset;");
+    }
+
+    private static function migrate_legacy_options() {
+        $map = [
+            'binaryph_ai_seo_grok_api_key'         => 'bps_grok_api_key',
+            'binaryph_ai_seo_gemini_api_key'       => 'bps_gemini_api_key',
+            'binaryph_ai_seo_openrouter_api_key'   => 'bps_openrouter_api_key',
+            'binaryph_ai_seo_ollama_api_key'       => 'bps_ollama_api_key',
+            'binaryph_ai_seo_openwebui_api_key'    => 'bps_openwebui_api_key',
+            'binaryph_ai_seo_pollinations_api_key' => 'bps_pollinations_api_key',
+            'binaryph_ai_seo_openwebui_instance_url' => 'bps_openwebui_instance_url',
+            'binaryph_ai_seo_default_ai'           => 'bps_default_ai',
+            'binaryph_ai_seo_ai_model'             => 'bps_ai_model',
+            'binaryph_ai_seo_schedule_enabled'     => 'bps_schedule_enabled',
+            'binaryph_ai_seo_schedule_frequency'   => 'bps_schedule_frequency',
+            'binaryph_ai_seo_schedule_time'        => 'bps_schedule_time',
+            'binaryph_ai_seo_posts_last_synced'    => 'bps_posts_last_synced',
+            'binaryph_ai_seo_pages_last_synced'    => 'bps_pages_last_synced',
+            'binaryph_ai_seo_products_last_synced' => 'bps_products_last_synced',
+        ];
+        foreach ($map as $old => $new) {
+            $val = get_option($old, null);
+            if ($val !== null && get_option($new, null) === null) {
+                update_option($new, $val);
+            }
+        }
+    }
+
+    private static function seed_defaults_if_missing() {
+        $defaults = BPS_Presets::default_settings();
+        foreach ($defaults as $k => $v) {
+            if (get_option($k, '__bps_unset') === '__bps_unset') {
+                add_option($k, $v);
+            }
+        }
+    }
+
+    public static function schedule_cron() {
+        if (wp_next_scheduled('binaryph_ai_seo_cron_hook')) return;
+        $frequency = get_option('bps_schedule_frequency', 'daily');
+        if ($frequency === 'daily') {
+            $time_str = get_option('bps_schedule_time', '03:00');
+            $next = self::next_daily_timestamp($time_str);
+            wp_schedule_event($next, 'daily', 'binaryph_ai_seo_cron_hook');
+        } else {
+            wp_schedule_event(time(), $frequency, 'binaryph_ai_seo_cron_hook');
+        }
+    }
+
+    public static function next_daily_timestamp($time_str) {
+        $now = current_time('timestamp');
+        $parts = explode(':', $time_str);
+        $hour = isset($parts[0]) ? (int)$parts[0] : 3;
+        $minute = isset($parts[1]) ? (int)$parts[1] : 0;
+        $next = mktime($hour, $minute, 0, (int)wp_date('n', $now), (int)wp_date('j', $now), (int)wp_date('Y', $now));
+        if ($next < $now) $next += 86400;
+        return $next;
+    }
+}

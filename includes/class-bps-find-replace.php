@@ -1,0 +1,194 @@
+<?php
+if (!defined('ABSPATH')) exit;
+
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+
+class BPS_Find_Replace {
+
+    /**
+     * Replace strings across post titles, content, excerpts, and image alt/title/caption.
+     *
+     * @param string $find
+     * @param string $replace
+     * @param array  $scopes  e.g. ['post_title','post_content','image_alt','image_title','image_caption']
+     * @param bool   $regex
+     * @param bool   $dry_run
+     * @return array{matched_posts:int, replacements:int, samples:array<int,array>}
+     */
+    public static function run($find, $replace, array $scopes, $regex = false, $dry_run = false) {
+        global $wpdb;
+
+        $find    = (string) $find;
+        $replace = (string) $replace;
+
+        if ($find === '') {
+            return ['matched_posts' => 0, 'replacements' => 0, 'samples' => []];
+        }
+
+        // Validate regex up-front. Without this, an invalid pattern silently produced
+        // "0 matches, 0 replacements" with no clue why — `do_replace` returns null for
+        // bad regex and the row loop just kept going.
+        if ($regex) {
+            // phpcs:ignore Generic.PHP.NoSilencedErrors.Discouraged
+            $check = @preg_match('#' . str_replace('#', '\#', $find) . '#u', '');
+            if ($check === false) {
+                return [
+                    'matched_posts' => 0,
+                    'replacements'  => 0,
+                    'samples'       => [],
+                    'error'         => 'Invalid regular expression. Check your "Find" pattern.',
+                ];
+            }
+        }
+
+        $allowed_scopes = ['post_title', 'post_content', 'post_excerpt', 'image_alt', 'image_title', 'image_caption'];
+        $scopes = array_values(array_intersect($allowed_scopes, $scopes));
+        if (empty($scopes)) {
+            return ['matched_posts' => 0, 'replacements' => 0, 'samples' => []];
+        }
+
+        $stats = ['matched_posts' => 0, 'replacements' => 0, 'samples' => []];
+        $sample_max = 8;
+
+        // Posts table (title/content/excerpt)
+        $allowed_post_cols = ['post_title', 'post_content', 'post_excerpt'];
+        $post_columns = array_values(array_intersect($scopes, $allowed_post_cols));
+        if (!empty($post_columns)) {
+            // Column names come from a hard-coded whitelist above, so direct interpolation
+            // is safe and unavoidable (column identifiers can't be parameterised).
+            $where_or = [];
+            foreach ($post_columns as $col) {
+                $where_or[] = "`$col` LIKE %s";
+            }
+            $like = '%' . $wpdb->esc_like($find) . '%';
+            $params = array_fill(0, count($post_columns), $like);
+            $where_clause = implode(' OR ', $where_or);
+            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $rows = $wpdb->get_results($wpdb->prepare(
+                "SELECT ID, post_title, post_content, post_excerpt FROM {$wpdb->posts}
+                 WHERE post_status IN ('publish','draft','pending','private')
+                   AND post_type NOT IN ('revision','attachment','nav_menu_item','customize_changeset','oembed_cache','user_request')
+                   AND ($where_clause)",
+                $params
+            ));
+            // phpcs:enable
+            foreach ($rows as $row) {
+                $changed_any = false;
+                $update = [];
+                foreach ($post_columns as $col) {
+                    $original = (string) $row->$col;
+                    $new = self::do_replace($original, $find, $replace, $regex, $count);
+                    if ($new !== null && $new !== $original) {
+                        $update[$col] = $new;
+                        $stats['replacements'] += $count;
+                        $changed_any = true;
+                        if (count($stats['samples']) < $sample_max) {
+                            $stats['samples'][] = [
+                                'id'     => (int) $row->ID,
+                                'field'  => $col,
+                                'before' => mb_substr($original, 0, 160),
+                                'after'  => mb_substr($new, 0, 160),
+                            ];
+                        }
+                    }
+                }
+                if ($changed_any) {
+                    $stats['matched_posts']++;
+                    if (!$dry_run) {
+                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- core $wpdb->update on $wpdb->posts; cache busted via clean_post_cache below.
+                        $wpdb->update($wpdb->posts, $update, ['ID' => (int) $row->ID]);
+                        clean_post_cache((int) $row->ID);
+                    }
+                }
+            }
+        }
+
+        // Image alt
+        if (in_array('image_alt', $scopes, true)) {
+            self::replace_postmeta($wpdb, '_wp_attachment_image_alt', $find, $replace, $regex, $dry_run, $stats, $sample_max);
+        }
+        // Image title (post_title of attachments)
+        if (in_array('image_title', $scopes, true)) {
+            self::replace_attachment_field($wpdb, 'post_title', $find, $replace, $regex, $dry_run, $stats, $sample_max);
+        }
+        // Image caption (post_excerpt of attachments)
+        if (in_array('image_caption', $scopes, true)) {
+            self::replace_attachment_field($wpdb, 'post_excerpt', $find, $replace, $regex, $dry_run, $stats, $sample_max);
+        }
+
+        return $stats;
+    }
+
+    private static function do_replace($haystack, $find, $replace, $regex, &$count) {
+        $count = 0;
+        if ($regex) {
+            // User-supplied regex MUST be delimited: prepend # delimiters and escape #'s.
+            $pattern = '#' . str_replace('#', '\#', $find) . '#u';
+            $result  = @preg_replace($pattern, $replace, $haystack, -1, $count);
+            if ($result === null) return null; // bad regex
+            return $result;
+        }
+        $result = str_replace($find, $replace, $haystack, $count);
+        return $result;
+    }
+
+    private static function replace_postmeta($wpdb, $meta_key, $find, $replace, $regex, $dry_run, &$stats, $sample_max) {
+        $like = '%' . $wpdb->esc_like($find) . '%';
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- direct query needed to enumerate matches; update_post_meta() handles the cache.
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT meta_id, post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value LIKE %s",
+            $meta_key, $like
+        ));
+        foreach ($rows as $row) {
+            $new = self::do_replace($row->meta_value, $find, $replace, $regex, $count);
+            if ($new !== null && $new !== $row->meta_value) {
+                if (!$dry_run) {
+                    update_post_meta((int) $row->post_id, $meta_key, $new);
+                }
+                $stats['matched_posts']++;
+                $stats['replacements'] += $count;
+                if (count($stats['samples']) < $sample_max) {
+                    $stats['samples'][] = [
+                        'id'     => (int) $row->post_id,
+                        'field'  => $meta_key,
+                        'before' => mb_substr($row->meta_value, 0, 160),
+                        'after'  => mb_substr($new, 0, 160),
+                    ];
+                }
+            }
+        }
+    }
+
+    private static function replace_attachment_field($wpdb, $col, $find, $replace, $regex, $dry_run, &$stats, $sample_max) {
+        // $col is hard-coded by the caller (post_title or post_excerpt only) — never user input.
+        if (!in_array($col, ['post_title', 'post_excerpt'], true)) return;
+        $like = '%' . $wpdb->esc_like($find) . '%';
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $rows = $wpdb->get_results($wpdb->prepare(
+            "SELECT ID, `$col` FROM {$wpdb->posts} WHERE post_type='attachment' AND `$col` LIKE %s",
+            $like
+        ));
+        // phpcs:enable
+        foreach ($rows as $row) {
+            $original = (string) $row->$col;
+            $new = self::do_replace($original, $find, $replace, $regex, $count);
+            if ($new !== null && $new !== $original) {
+                if (!$dry_run) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- core table update; clean_post_cache busts caches below.
+                    $wpdb->update($wpdb->posts, [$col => $new], ['ID' => (int) $row->ID]);
+                    clean_post_cache((int) $row->ID);
+                }
+                $stats['matched_posts']++;
+                $stats['replacements'] += $count;
+                if (count($stats['samples']) < $sample_max) {
+                    $stats['samples'][] = [
+                        'id'     => (int) $row->ID,
+                        'field'  => 'attachment_' . $col,
+                        'before' => mb_substr($original, 0, 160),
+                        'after'  => mb_substr($new, 0, 160),
+                    ];
+                }
+            }
+        }
+    }
+}

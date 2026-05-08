@@ -1,0 +1,602 @@
+(function () {
+    'use strict';
+    if (!window.BPS) return;
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+        });
+    }
+
+    function summaryHtml(s) {
+        var lines = [];
+        lines.push('<li>SEO fields: <strong>' + (s.posts_with_kw || 0) + '</strong> keyword · <strong>' + (s.posts_with_desc || 0) + '</strong> snippet · <strong>' + (s.posts_with_title || 0) + '</strong> title · <strong>' + (s.posts_with_canonical || 0) + '</strong> canonical</li>');
+        lines.push('<li>Hide-from-Google flags: <strong>' + (s.posts_with_noindex || 0) + '</strong></li>');
+        if (s.posts_with_primary_cat > 0) {
+            lines.push('<li>Primary categories: <strong>' + s.posts_with_primary_cat + '</strong></li>');
+        }
+        if (s.term_meta_present > 0) {
+            lines.push('<li>Term-level SEO entries: <strong>' + s.term_meta_present + '</strong></li>');
+        }
+        if (typeof s.redirects === 'number') {
+            lines.push('<li>Redirects: <strong>' + s.redirects + '</strong>' + (s.unsupported_redirects ? ' <span class="bps-card-meta">(' + s.unsupported_redirects + ' non-exact patterns will be skipped)</span>' : '') + '</li>');
+        }
+        if (typeof s.logs_404 === 'number' && s.logs_404 > 0) {
+            lines.push('<li>404 log entries: <strong>' + s.logs_404 + '</strong></li>');
+        }
+        if (s.schema_customizations && typeof s.schema_customizations === 'object') {
+            var schemaTypes = Object.keys(s.schema_customizations);
+            if (schemaTypes.length > 0) {
+                var parts = schemaTypes.map(function (t) { return esc(t) + ' ×' + s.schema_customizations[t]; });
+                lines.push('<li style="color:var(--bps-warn,#a16207)"><strong>Heads-up — not migrated:</strong> ' + parts.join(', ') + '. <span class="bps-card-meta">These per-post schema customizations stay in the source plugin\'s data; you will need to re-enter them in the BinaryPH metabox after switching to Standalone, or leave the source plugin active in Defer mode.</span></li>');
+            }
+        }
+        return '<ul style="margin:8px 0 0;padding-left:20px;font-size:12px">' + lines.join('') + '</ul>';
+    }
+
+    function runResultHtml(r) {
+        var lines = [];
+        lines.push('<li>SEO fields copied: <strong>' + (r.meta_copied || 0) + '</strong></li>');
+        lines.push('<li>Hide-from-Google flags copied: <strong>' + (r.noindex_copied || 0) + '</strong></li>');
+        if (r.term_meta_copied > 0) {
+            lines.push('<li>Term-level SEO entries copied: <strong>' + r.term_meta_copied + '</strong></li>');
+        }
+        lines.push('<li>Redirects copied: <strong>' + (r.redirects_copied || 0) + '</strong>' + (r.redirects_skipped ? ' <span class="bps-card-meta">(' + r.redirects_skipped + ' skipped)</span>' : '') + '</li>');
+        lines.push('<li>404 log entries copied: <strong>' + (r.logs_404_copied || 0) + '</strong></li>');
+        if (r.errors && r.errors.length) {
+            lines.push('<li style="color:var(--bps-error)">Errors: ' + esc(r.errors.join(', ')) + '</li>');
+        }
+        return '<ul style="margin:8px 0 0;padding-left:20px">' + lines.join('') + '</ul>';
+    }
+
+    document.addEventListener('click', function (e) {
+        var preview = e.target.closest('.bps-import-preview');
+        var run = e.target.closest('.bps-import-run');
+        if (!preview && !run) return;
+
+        var btn = preview || run;
+        var source = btn.dataset.source;
+        var card = btn.closest('.bps-import-card');
+        var scanHost = card ? card.querySelector('.bps-import-scan') : null;
+
+        if (preview) {
+            btn.disabled = true; btn.setAttribute('aria-busy', 'true');
+            BPS.rest('/migrate/scan', { method: 'POST', data: { source: source } }).then(function (s) {
+                if (scanHost) scanHost.innerHTML = summaryHtml(s);
+                BPS.toast('Preview ready', 'info');
+            }).catch(function (err) {
+                BPS.toast(err.message || 'Scan failed', 'error');
+            }).then(function () {
+                btn.disabled = false; btn.removeAttribute('aria-busy');
+            });
+        }
+
+        if (run) {
+            BPS.modal({
+                title: 'Import from ' + source.charAt(0).toUpperCase() + source.slice(1) + '?',
+                body: '<p>This will copy SEO fields, redirects, and 404 logs into BinaryPH AI SEO. Your original plugin\'s data is left untouched. Existing BinaryPH AI SEO values for the same posts <strong>will be overwritten</strong>. Continue?</p>',
+                okLabel: 'Run import',
+                cancelLabel: 'Cancel',
+                onOk: function (close) {
+                    close(true);
+                    btn.disabled = true; btn.setAttribute('aria-busy', 'true');
+
+                    var importState = { cancelled: false, finished: false };
+                    function finalize(html, message, type) {
+                        if (importState.finished) return;
+                        importState.finished = true;
+                        if (scanHost && html != null) scanHost.innerHTML = html;
+                        if (message) BPS.toast(message, type || 'info');
+                        btn.disabled = false; btn.removeAttribute('aria-busy');
+                    }
+
+                    if (scanHost) {
+                        scanHost.innerHTML = ''
+                            + '<div class="bps-progress" role="progressbar" aria-label="Importing"><div class="bps-progress-bar"></div></div>'
+                            + '<div style="display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap">'
+                            +   '<span class="bps-card-meta">Importing…</span>'
+                            +   '<span class="bps-spacer" style="flex:1"></span>'
+                            +   '<button type="button" class="bps-btn bps-btn-danger bps-import-stop">Stop</button>'
+                            + '</div>';
+                        var stopBtn = scanHost.querySelector('.bps-import-stop');
+                        if (stopBtn) stopBtn.addEventListener('click', function () {
+                            if (importState.cancelled || importState.finished) return;
+                            importState.cancelled = true;
+                            stopBtn.disabled = true;
+                            stopBtn.textContent = 'Stopping…';
+                            // Tell the server to abort at the next checkpoint.
+                            BPS.rest('/migrate/cancel', { method: 'POST' }).catch(function () {});
+                            // Surface stopped state immediately — the in-flight /migrate/run
+                            // will eventually return; its result is then ignored.
+                            finalize(
+                                '<div class="bps-card-meta">Stopped. Partial data may have been imported. Re-run later to finish.</div>',
+                                'Import stopped',
+                                'info'
+                            );
+                        });
+                    }
+
+                    BPS.rest('/migrate/run', { method: 'POST', data: { source: source, dry_run: false } }).then(function (r) {
+                        if (importState.finished) return; // user cancelled, ignore late result
+                        if (r && r.cancelled) {
+                            finalize(runResultHtml(r), 'Import stopped — partial data imported', 'info');
+                        } else {
+                            finalize(runResultHtml(r), 'Import complete', 'success');
+                            BPS.confetti();
+                        }
+                    }).catch(function (err) {
+                        if (importState.finished) return;
+                        finalize(
+                            '<div style="color:var(--bps-error)">' + esc(err.message || 'Import failed') + '</div>',
+                            err.message || 'Import failed',
+                            'error'
+                        );
+                    });
+                },
+            });
+        }
+    });
+
+    // ----- Find & Replace -----
+    function frCollect() {
+        var find    = (document.getElementById('bps-fr-find') || {}).value || '';
+        var replace = (document.getElementById('bps-fr-replace') || {}).value || '';
+        var regex   = !!(document.getElementById('bps-fr-regex') || {}).checked;
+        var scopes  = Array.from(document.querySelectorAll('.bps-fr-scope:checked')).map(function (c) { return c.value; });
+        return { find: find, replace: replace, regex: regex, scopes: scopes };
+    }
+    function frResultHtml(r, dry) {
+        var html = '';
+        var banner = '<div class="bps-stats-banner">' +
+            '<div><div class="bps-stat-num">' + (r.matched_posts || 0) + '</div><div class="bps-stat-name">Rows touched</div></div>' +
+            '<div><div class="bps-stat-num">' + (r.replacements || 0) + '</div><div class="bps-stat-name">Replacements</div></div>' +
+            '<div><div class="bps-stat-num">' + (r.samples ? r.samples.length : 0) + '</div><div class="bps-stat-name">Sample diffs</div></div>' +
+            '</div>';
+        var pillType = dry ? 'idle' : 'saved';
+        var pillText = dry ? 'Dry-run — no changes made' : 'Applied';
+        html += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px"><span class="bps-pill" data-state="' + pillType + '"><span class="bps-dot"></span>' + pillText + '</span></div>';
+        html += banner;
+        if (r.samples && r.samples.length) {
+            html += '<table class="bps-fr-result-table"><thead><tr><th style="width:120px">Field</th><th>Before</th><th>After</th></tr></thead><tbody>';
+            r.samples.forEach(function (s) {
+                html += '<tr><td><code>' + esc(s.field) + '</code></td>' +
+                        '<td><span class="bps-fr-before">' + esc(s.before) + '</span></td>' +
+                        '<td><span class="bps-fr-after">' + esc(s.after) + '</span></td></tr>';
+            });
+            html += '</tbody></table>';
+        }
+        return html;
+    }
+    function frRun(dry) {
+        var p = frCollect();
+        if (!p.find) return BPS.toast('Enter something to find', 'warning');
+        if (!p.scopes.length) return BPS.toast('Pick at least one place to look', 'warning');
+        var btn = document.getElementById(dry ? 'bps-fr-preview' : 'bps-fr-apply');
+        btn.disabled = true; btn.setAttribute('aria-busy', 'true');
+        var host = document.getElementById('bps-fr-result');
+        host.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> Working…</div>';
+        BPS.rest('/tools/find-replace', { method: 'POST', data: Object.assign({ dry_run: dry }, p) })
+            .then(function (r) { host.innerHTML = frResultHtml(r, dry); })
+            .catch(function (e) { host.innerHTML = '<div style="color:var(--bps-error)">' + esc(e.message || 'Failed') + '</div>'; })
+            .then(function () { btn.disabled = false; btn.removeAttribute('aria-busy'); });
+    }
+    document.addEventListener('click', function (e) {
+        if (e.target.id === 'bps-fr-preview') frRun(true);
+        if (e.target.id === 'bps-fr-apply') {
+            if (!confirm('This will modify your database. Continue?')) return;
+            frRun(false);
+        }
+    });
+
+    // ----- CSV redirect import -----
+    document.addEventListener('click', function (e) {
+        if (e.target.id !== 'bps-csv-import-btn') return;
+        var ta = document.getElementById('bps-csv-textarea');
+        var csv = ta ? ta.value : '';
+        if (!csv.trim()) return BPS.toast('Paste CSV first', 'warning');
+        var code = parseInt((document.getElementById('bps-csv-default-code') || {}).value || '301', 10);
+        e.target.disabled = true; e.target.setAttribute('aria-busy', 'true');
+        var host = document.getElementById('bps-csv-result');
+        host.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> Importing…</div>';
+        BPS.rest('/tools/redirects/import-csv', { method: 'POST', data: { csv: csv, default_code: code } })
+            .then(function (r) {
+                host.innerHTML = '<p>Imported <strong>' + (r.ok || 0) + '</strong> · Failed <strong>' + (r.fail || 0) + '</strong>.</p>';
+                BPS.toast('Imported ' + (r.ok || 0) + ' redirects', 'success');
+            })
+            .catch(function (err) { host.innerHTML = '<div style="color:var(--bps-error)">' + esc(err.message || 'Failed') + '</div>'; })
+            .then(function () { e.target.disabled = false; e.target.removeAttribute('aria-busy'); });
+    });
+
+    // ----- Settings IO -----
+    document.addEventListener('click', function (e) {
+        if (e.target.id !== 'bps-settings-import-btn') return;
+        var ta = document.getElementById('bps-settings-json');
+        var json = ta ? ta.value : '';
+        if (!json.trim()) return BPS.toast('Paste settings JSON first', 'warning');
+        e.target.disabled = true; e.target.setAttribute('aria-busy', 'true');
+        var host = document.getElementById('bps-settings-import-result');
+        host.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> Importing…</div>';
+        BPS.rest('/tools/settings/import', { method: 'POST', data: { json: json } })
+            .then(function (r) {
+                if (r.ok) {
+                    host.innerHTML = '<p>Imported <strong>' + (r.imported || 0) + '</strong> settings.</p>';
+                    BPS.toast('Settings imported', 'success');
+                } else {
+                    host.innerHTML = '<div style="color:var(--bps-error)">' + esc(r.error || 'Invalid JSON') + '</div>';
+                }
+            })
+            .catch(function (err) { host.innerHTML = '<div style="color:var(--bps-error)">' + esc(err.message || 'Failed') + '</div>'; })
+            .then(function () { e.target.disabled = false; e.target.removeAttribute('aria-busy'); });
+    });
+
+    // ----- Drop-zone wiring -----
+    function bindDropzone(zoneId, fileId, targetTextareaId) {
+        var zone = document.getElementById(zoneId);
+        var file = document.getElementById(fileId);
+        var ta   = document.getElementById(targetTextareaId);
+        if (!zone || !file || !ta) return;
+        function readFile(f) {
+            if (!f) return;
+            var reader = new FileReader();
+            reader.onload = function (ev) {
+                ta.value = String(ev.target.result || '');
+                BPS.toast('File loaded: ' + f.name, 'success');
+            };
+            reader.readAsText(f);
+        }
+        file.addEventListener('change', function () { readFile(file.files && file.files[0]); });
+        ['dragenter','dragover'].forEach(function (n) {
+            zone.addEventListener(n, function (e) { e.preventDefault(); zone.classList.add('is-dragover'); });
+        });
+        ['dragleave','drop'].forEach(function (n) {
+            zone.addEventListener(n, function (e) { e.preventDefault(); zone.classList.remove('is-dragover'); });
+        });
+        zone.addEventListener('drop', function (e) {
+            var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+            if (f) readFile(f);
+        });
+    }
+    bindDropzone('bps-csv-dropzone',      'bps-csv-file',      'bps-csv-textarea');
+    bindDropzone('bps-settings-dropzone', 'bps-settings-file', 'bps-settings-json');
+
+    // ----- Orphans + link suggestions -----
+    function renderSuggestions(cell, sugs, headingHtml, emptyMsg) {
+        if (!sugs.length) { cell.innerHTML = '<em class="bps-card-meta">' + emptyMsg + '</em>'; return; }
+        var html = '<div class="bps-card-meta">' + headingHtml + '</div><ul class="bps-orphan-sug-list">';
+        sugs.forEach(function (s) {
+            html += '<li><a href="' + esc(s.url) + '" target="_blank">' + esc(s.title) + '</a> — anchor: <strong>' + esc(s.anchor) + '</strong> <span class="bps-card-meta">(' + esc(s.reason) + ')</span></li>';
+        });
+        html += '</ul>';
+        cell.innerHTML = html;
+    }
+
+    function setRowPill(row, state, label) {
+        var pill = row.querySelector('.bps-orphan-row-pill');
+        if (!pill) return;
+        pill.dataset.state = state;
+        pill.textContent = label;
+        pill.hidden = false;
+    }
+
+    function showResultRow(id) {
+        var resultRow = document.querySelector('.bps-orphan-results[data-for="' + id + '"]');
+        if (!resultRow) return null;
+        resultRow.hidden = false;
+        return resultRow.querySelector('td');
+    }
+
+    function runOrphanSuggestions(btn, endpoint, busyMsg, headingHtml, emptyMsg, data) {
+        var id = btn.dataset.id;
+        var cell = showResultRow(id);
+        if (!cell) return;
+        btn.disabled = true; btn.setAttribute('aria-busy', 'true');
+        cell.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> ' + busyMsg + '</div>';
+        BPS.rest(endpoint + id, { method: 'POST', data: data || {} })
+            .then(function (res) { renderSuggestions(cell, res.suggestions || [], headingHtml, emptyMsg); })
+            .catch(function (err) { cell.innerHTML = '<div style="color:var(--bps-error)">' + esc(err.message || 'Request failed') + '</div>'; })
+            .then(function () { btn.disabled = false; btn.removeAttribute('aria-busy'); });
+    }
+
+    document.addEventListener('click', function (e) {
+        var aiBtn = e.target.closest('.bps-orphan-suggest');
+        if (aiBtn) {
+            runOrphanSuggestions(aiBtn,
+                '/ai/internal-links/',
+                'Asking AI for link suggestions…',
+                'AI-suggested source posts to link FROM:',
+                'No good link candidates returned.',
+                { mode: 'ai' }
+            );
+            return;
+        }
+        var simBtn = e.target.closest('.bps-orphan-similar');
+        if (simBtn) {
+            runOrphanSuggestions(simBtn,
+                '/orphans/similar/',
+                'Scanning your posts for keyword matches…',
+                'Posts that mention this orphan\'s title — link FROM these:',
+                'No keyword matches found. Try AI suggestions instead.'
+            );
+        }
+    });
+
+    // ----- Bulk orphan actions -----
+    // Heuristic mode uses a server-side batch endpoint (one HTTP call per ~25 orphans);
+    // AI mode falls back to per-orphan calls because each call hits a third-party API.
+    var orphanBulkState = { running: false, cancelled: false };
+
+    function setBulkUiState(opts) {
+        ['bps-orphan-bulk-similar','bps-orphan-bulk-ai','bps-orphan-bulk-wire','bps-orphan-expand-all','bps-orphan-collapse-all'].forEach(function (id) {
+            var b = document.getElementById(id);
+            if (b) b.disabled = !!opts.disable;
+        });
+        var stopBtn = document.getElementById('bps-orphan-bulk-stop');
+        if (stopBtn) {
+            stopBtn.hidden = !opts.disable;
+            // Reset to fresh state at run start; finish() leaves it hidden.
+            if (opts.disable) { stopBtn.disabled = false; stopBtn.textContent = 'Stop'; }
+        }
+        var prog = document.getElementById('bps-orphan-bulk-progress');
+        if (prog) prog.hidden = !opts.showProgress;
+        var wiredWrap = document.getElementById('bps-orphan-bulk-wired-wrap');
+        if (wiredWrap) wiredWrap.hidden = !opts.showWired;
+    }
+
+    function updateBulkProgress(done, total, found, empty) {
+        var pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        var fill = document.getElementById('bps-orphan-bulk-bar-fill');
+        if (fill) fill.style.width = pct + '%';
+        var statusEl = document.getElementById('bps-orphan-bulk-status');
+        if (statusEl) statusEl.textContent = 'Processing ' + done + ' / ' + total + ' (' + pct + '%)';
+        var foundEl = document.getElementById('bps-orphan-bulk-found');
+        if (foundEl) foundEl.textContent = String(found);
+        var emptyEl = document.getElementById('bps-orphan-bulk-empty');
+        if (emptyEl) emptyEl.textContent = String(empty);
+    }
+
+    function applyResultToRow(id, sugs, heading, emptyMsg) {
+        var row = document.querySelector('#bps-orphans-table tbody tr[data-id="' + id + '"]');
+        var cell = showResultRow(id);
+        var hasSugs = Array.isArray(sugs) && sugs.length > 0;
+        if (cell) renderSuggestions(cell, sugs || [], heading, emptyMsg);
+        if (row) {
+            if (hasSugs) setRowPill(row, 'ready', sugs.length + ' suggested');
+            else setRowPill(row, 'failed', 'no matches');
+        }
+        return hasSugs;
+    }
+
+    function bulkRunHeuristic() {
+        if (orphanBulkState.running) return;
+        var rows = Array.from(document.querySelectorAll('#bps-orphans-table tbody tr[data-id]'));
+        if (!rows.length) { BPS.toast('No orphans to process', 'info'); return; }
+
+        orphanBulkState.running = true;
+        orphanBulkState.cancelled = false;
+        setBulkUiState({ disable: true, showProgress: true });
+
+        var ids = rows.map(function (r) { return parseInt(r.dataset.id, 10); }).filter(Boolean);
+        var total = ids.length;
+        var done = 0, found = 0, emptyCount = 0;
+        var batchSize = 25;
+        var heading = 'Posts that mention this orphan\'s title — link FROM these:';
+        var emptyMsg = 'No keyword matches found.';
+
+        updateBulkProgress(0, total, 0, 0);
+
+        function nextBatch() {
+            if (orphanBulkState.cancelled || done >= total) return finish();
+            var slice = ids.slice(done, done + batchSize);
+            BPS.rest('/orphans/similar/bulk', { method: 'POST', data: { ids: slice } })
+                .then(function (res) {
+                    var results = (res && res.results) || {};
+                    slice.forEach(function (id) {
+                        var sugs = results[id] || [];
+                        if (applyResultToRow(id, sugs, heading, emptyMsg)) found++; else emptyCount++;
+                    });
+                    done += slice.length;
+                    updateBulkProgress(done, total, found, emptyCount);
+                    // Tiny gap to keep the DB calm on shared hosting.
+                    setTimeout(nextBatch, 60);
+                })
+                .catch(function (err) {
+                    BPS.toast(err.message || 'Bulk scan failed', 'error');
+                    finish();
+                });
+        }
+
+        function finish() {
+            orphanBulkState.running = false;
+            setBulkUiState({ disable: false, showProgress: true });
+            var statusEl = document.getElementById('bps-orphan-bulk-status');
+            if (statusEl) {
+                statusEl.textContent = orphanBulkState.cancelled
+                    ? 'Stopped at ' + done + ' / ' + total
+                    : 'Done — scanned ' + done + ' orphan' + (done === 1 ? '' : 's');
+            }
+            BPS.toast(orphanBulkState.cancelled
+                ? ('Stopped — ' + found + ' had suggestions')
+                : ('Done — ' + found + ' had suggestions, ' + emptyCount + ' had no keyword match'),
+                orphanBulkState.cancelled ? 'info' : 'success', 6000);
+        }
+
+        nextBatch();
+    }
+
+    function bulkRunAi() {
+        if (orphanBulkState.running) return;
+        var rows = Array.from(document.querySelectorAll('#bps-orphans-table tbody tr[data-id]'));
+        if (!rows.length) { BPS.toast('No orphans to process', 'info'); return; }
+
+        orphanBulkState.running = true;
+        orphanBulkState.cancelled = false;
+        setBulkUiState({ disable: true, showProgress: true });
+
+        var total = rows.length;
+        var i = 0, found = 0, emptyCount = 0;
+        var heading = 'AI-suggested source posts to link FROM:';
+        var emptyMsg = 'No good link candidates returned.';
+
+        updateBulkProgress(0, total, 0, 0);
+
+        function next() {
+            if (orphanBulkState.cancelled || i >= total) return finish();
+            var row = rows[i++];
+            var id = row.dataset.id;
+            // Only scroll when the row is actually offscreen; scrolling on every iteration
+            // fights the user (especially on mobile where the smooth scroll takes ~300 ms).
+            try {
+                var r = row.getBoundingClientRect();
+                if (r.bottom < 0 || r.top > window.innerHeight) {
+                    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                }
+            } catch (_) {}
+            var cell = showResultRow(id);
+            if (cell) cell.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> Asking AI…</div>';
+            BPS.rest('/ai/internal-links/' + id, { method: 'POST', data: { mode: 'ai' } })
+                .then(function (res) {
+                    if (applyResultToRow(id, (res && res.suggestions) || [], heading, emptyMsg)) found++;
+                    else emptyCount++;
+                })
+                .catch(function (err) {
+                    if (cell) cell.innerHTML = '<div style="color:var(--bps-error)">' + esc(err.message || 'Request failed') + '</div>';
+                    setRowPill(row, 'failed', 'error');
+                    emptyCount++;
+                })
+                .then(function () {
+                    updateBulkProgress(i, total, found, emptyCount);
+                    setTimeout(next, 250);
+                });
+        }
+
+        function finish() {
+            orphanBulkState.running = false;
+            setBulkUiState({ disable: false, showProgress: true });
+            var statusEl = document.getElementById('bps-orphan-bulk-status');
+            if (statusEl) {
+                statusEl.textContent = orphanBulkState.cancelled
+                    ? 'Stopped at ' + i + ' / ' + total
+                    : 'Done — ' + i + ' orphans queried';
+            }
+            BPS.toast(orphanBulkState.cancelled
+                ? ('Stopped — ' + found + ' had suggestions')
+                : ('Done — ' + found + ' had suggestions, ' + emptyCount + ' had no good match'),
+                orphanBulkState.cancelled ? 'info' : 'success', 6000);
+        }
+
+        next();
+    }
+
+    // "Wire up all orphans" — operates on the FULL server-side orphan list (not just the
+    // 500-row visible slice). Polls /orphans/wire-step until done. Each batch caches
+    // suggestions and (when the autolink toggle is on) writes `_bps_autolink_targets`,
+    // which is what actually drops the dashboard orphan count.
+    function bulkRunWire() {
+        if (orphanBulkState.running) return;
+        orphanBulkState.running = true;
+        orphanBulkState.cancelled = false;
+        setBulkUiState({ disable: true, showProgress: true, showWired: true });
+
+        var offset = 0;
+        var batchSize = 25;
+        var total = 0;
+        var found = 0, emptyCount = 0, wired = 0;
+        // Initial UI — total fills in after the first response.
+        updateBulkProgress(0, 0, 0, 0);
+        var wiredEl = document.getElementById('bps-orphan-bulk-wired');
+        if (wiredEl) wiredEl.textContent = '0';
+
+        function next() {
+            if (orphanBulkState.cancelled) return finish();
+            BPS.rest('/orphans/wire-step', { method: 'POST', data: { offset: offset, size: batchSize } })
+                .then(function (res) {
+                    res = res || {};
+                    total = res.total || total;
+                    found += parseInt(res.with_suggestions || 0, 10);
+                    emptyCount += parseInt(res.no_matches || 0, 10);
+                    wired += parseInt(res.newly_wired || 0, 10);
+                    offset = parseInt(res.done || (offset + batchSize), 10);
+                    updateBulkProgress(offset, total, found, emptyCount);
+                    if (wiredEl) wiredEl.textContent = String(wired);
+                    if (offset >= total) return finish();
+                    setTimeout(next, 80);
+                })
+                .catch(function (err) {
+                    BPS.toast((err && err.message) || 'Wire-up failed', 'error');
+                    finish();
+                });
+        }
+
+        function finish() {
+            orphanBulkState.running = false;
+            setBulkUiState({ disable: false, showProgress: true, showWired: true });
+            var statusEl = document.getElementById('bps-orphan-bulk-status');
+            if (statusEl) {
+                statusEl.textContent = orphanBulkState.cancelled
+                    ? 'Stopped at ' + offset + ' / ' + total
+                    : 'Done — wired ' + wired + ' / ' + total + ' orphans (' + emptyCount + ' had no keyword match)';
+            }
+            BPS.toast(orphanBulkState.cancelled
+                ? ('Stopped — ' + wired + ' orphans wired so far')
+                : ('Done — ' + wired + ' orphans now have inbound auto-links. Reload the dashboard to see the updated count.'),
+                orphanBulkState.cancelled ? 'info' : 'success', 7000);
+        }
+
+        next();
+    }
+
+    function toggleAllResultRows(show) {
+        document.querySelectorAll('#bps-orphans-table tbody tr.bps-orphan-results').forEach(function (tr) {
+            tr.hidden = !show;
+        });
+        var ex = document.getElementById('bps-orphan-expand-all');
+        var co = document.getElementById('bps-orphan-collapse-all');
+        if (ex) ex.hidden = !!show;
+        if (co) co.hidden = !show;
+    }
+
+    document.addEventListener('click', function (e) {
+        var stopHit = e.target.closest('#bps-orphan-bulk-stop');
+        if (stopHit) {
+            // Acknowledge the click immediately — heuristic batches resume in 60 ms but the
+            // per-orphan AI request can take 30+ seconds, during which the button used to
+            // look frozen.
+            orphanBulkState.cancelled = true;
+            stopHit.disabled = true;
+            stopHit.textContent = 'Stopping…';
+            var statusEl = document.getElementById('bps-orphan-bulk-status');
+            if (statusEl) statusEl.textContent = 'Stopping after current request…';
+            return;
+        }
+        if (e.target.closest('#bps-orphan-expand-all'))   { toggleAllResultRows(true);  return; }
+        if (e.target.closest('#bps-orphan-collapse-all')) { toggleAllResultRows(false); return; }
+        if (e.target.closest('#bps-orphan-bulk-wire')) {
+            var bar = document.getElementById('bps-orphan-bulk-bar');
+            var totalCount = bar ? parseInt(bar.dataset.total || '0', 10) : 0;
+            BPS.modal({
+                title: 'Wire up auto-links for every orphan?',
+                body: '<p>For each of your <strong>' + totalCount + '</strong> orphans we\'ll find similar source posts (heuristic — no AI calls) and write the auto-link metadata so search engines see them as no longer orphaned.</p><p>This is safe: nothing is written into your post content. Auto-links render via <code>the_content</code> and disappear if you toggle the feature off.</p>',
+                okLabel: 'Wire up all orphans',
+                cancelLabel: 'Cancel',
+                onOk: function (close) { close(true); bulkRunWire(); },
+            });
+            return;
+        }
+        if (e.target.closest('#bps-orphan-bulk-similar')) {
+            bulkRunHeuristic();
+            return;
+        }
+        if (e.target.closest('#bps-orphan-bulk-ai')) {
+            BPS.modal({
+                title: 'Run AI suggestions for every orphan?',
+                body: '<p>This will make <strong>one AI call per orphan page</strong> using your configured provider. Cost depends on your provider\'s pricing — most providers charge per token.</p><p>Continue?</p>',
+                okLabel: 'Yes, run AI for all',
+                cancelLabel: 'Cancel',
+                onOk: function (close) {
+                    close(true);
+                    bulkRunAi();
+                },
+            });
+        }
+    });
+})();

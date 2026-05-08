@@ -1,0 +1,105 @@
+<?php
+if (!defined('ABSPATH')) exit;
+
+/**
+ * Reads/writes the third-party AIOSEO custom table (aioseo_posts). Table name is
+ * $wpdb->prefix + hard-coded suffix. AIOSEO's own table is not covered by any
+ * caching API.
+ */
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+// phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter
+
+class BPS_AIOSEO_Adapter implements BPS_SEO_Adapter {
+    public function id() { return 'aioseo'; }
+    public function label() { return 'All in One SEO'; }
+    public function is_active() { return defined('AIOSEO_VERSION') || function_exists('aioseo'); }
+
+    private function row($post_id) {
+        global $wpdb;
+        $table = $wpdb->prefix . 'aioseo_posts';
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        return $wpdb->get_row($wpdb->prepare("SELECT * FROM $table WHERE post_id = %d", $post_id), ARRAY_A);
+    }
+
+    private function update($post_id, $field, $value) {
+        global $wpdb;
+        $table = $wpdb->prefix . 'aioseo_posts';
+        $existing = $this->row($post_id);
+        if ($existing) {
+            $wpdb->update($table, [$field => $value, 'updated' => current_time('mysql')], ['post_id' => $post_id]);
+            return;
+        }
+
+        // Insert path: AIOSEO's table has many NOT NULL columns without defaults (robots_*,
+        // og_*, twitter_*, etc.). A bare INSERT with only post_id + the changed field would
+        // silently fail on most installs. Fill the well-known required columns with empty
+        // strings / sane defaults so the row materialises and the change persists.
+        $defaults = [
+            'post_id'         => (int) $post_id,
+            'title'           => '',
+            'description'     => '',
+            'keyphrases'      => wp_json_encode(['focus' => ['keyphrase' => '']]),
+            'canonical_url'   => '',
+            'robots_default'  => 1,
+            'robots_noindex'  => 0,
+            'robots_nofollow' => 0,
+            'created'         => current_time('mysql'),
+            'updated'         => current_time('mysql'),
+        ];
+        $defaults[$field] = $value;
+        $ok = $wpdb->insert($table, $defaults);
+        // If the insert still fails (very old AIOSEO schema or extra non-default cols),
+        // fall back to writing the value into our native postmeta so the change isn't lost.
+        if ($ok === false) {
+            $native_map = [
+                'title' => '_bps_seo_title',
+                'description' => '_bps_meta_desc',
+                'canonical_url' => '_bps_canonical',
+                'robots_noindex' => '_bps_noindex',
+                'keyphrases' => '_bps_focus_kw',
+            ];
+            if (isset($native_map[$field])) {
+                if ($field === 'keyphrases') {
+                    $obj = json_decode((string) $value, true);
+                    $kw = is_array($obj) ? ($obj['focus']['keyphrase'] ?? '') : '';
+                    update_post_meta($post_id, $native_map[$field], (string) $kw);
+                } elseif ($field === 'robots_noindex') {
+                    update_post_meta($post_id, $native_map[$field], $value ? '1' : '0');
+                } else {
+                    update_post_meta($post_id, $native_map[$field], (string) $value);
+                }
+            }
+        }
+    }
+
+    public function get_focus_kw($post_id) {
+        $r = $this->row($post_id);
+        if (!$r || empty($r['keyphrases'])) return '';
+        $data = json_decode($r['keyphrases'], true);
+        return $data['focus']['keyphrase'] ?? '';
+    }
+    public function set_focus_kw($post_id, $v) {
+        $payload = wp_json_encode(['focus' => ['keyphrase' => sanitize_text_field($v)]]);
+        $this->update($post_id, 'keyphrases', $payload);
+    }
+
+    public function get_meta_desc($post_id)   { $r = $this->row($post_id); return $r['description'] ?? ''; }
+    public function set_meta_desc($post_id, $v) { $this->update($post_id, 'description', sanitize_text_field($v)); }
+
+    public function get_seo_title($post_id)   { $r = $this->row($post_id); return $r['title'] ?? ''; }
+    public function set_seo_title($post_id, $v) { $this->update($post_id, 'title', sanitize_text_field($v)); }
+
+    public function get_canonical($post_id)   { $r = $this->row($post_id); return $r['canonical_url'] ?? ''; }
+    public function set_canonical($post_id, $v) { $this->update($post_id, 'canonical_url', esc_url_raw($v)); }
+
+    public function get_noindex($post_id)   { $r = $this->row($post_id); return !empty($r['robots_noindex']); }
+    public function set_noindex($post_id, $v) { $this->update($post_id, 'robots_noindex', $v ? 1 : 0); }
+
+    public function handles_schema()    { return true; }
+    public function handles_sitemap()   { return true; }
+    public function handles_robots()    { return false; }
+    public function handles_canonical() { return true; }
+    public function handles_og()        { return true; }
+}

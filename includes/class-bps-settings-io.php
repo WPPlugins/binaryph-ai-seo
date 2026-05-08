@@ -1,0 +1,165 @@
+<?php
+if (!defined('ABSPATH')) exit;
+
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+
+class BPS_Settings_IO {
+
+    /** Whitelist of options that can be exported/imported (no API keys — those are encrypted per-site). */
+    public static function exportable_keys() {
+        return [
+            // General
+            'bps_org_name', 'bps_org_logo', 'bps_org_address', 'bps_org_phone', 'bps_org_type',
+            'bps_sitemap_enabled', 'bps_schema_article_enabled', 'bps_schema_breadcrumb_enabled',
+            'bps_schema_org_enabled', 'bps_og_tags_enabled',
+            // AI provider preferences (NOT keys)
+            'bps_default_ai', 'bps_ai_model', 'bps_fallback_chain', 'bps_monthly_budget_cents',
+            'bps_openwebui_instance_url',
+            // Automation
+            'bps_schedule_enabled', 'bps_schedule_frequency', 'bps_schedule_time', 'bps_max_api_calls_per_run',
+            'bps_optimizer_ai_mode', 'bps_optimizer_click_max', 'bps_media_alt_ai_mode', 'bps_opt_features',
+            // Advanced
+            'bps_coexistence_mode', 'bps_seo_target', 'bps_robots_txt',
+            'bps_audit_log_enabled', 'bps_redirect_404_logging', 'bps_dry_run_mode',
+            'bps_show_advanced_settings', 'bps_locale_aware_prompts',
+            // Verifications
+            'bps_verify_google', 'bps_verify_bing', 'bps_verify_yandex', 'bps_verify_pinterest',
+            'bps_verify_baidu', 'bps_verify_norton', 'bps_verify_alexa',
+            // Tracking
+            'bps_ga4_id', 'bps_ga4_exclude_admins', 'bps_ga4_anon_ip',
+            // Links / archives
+            'bps_external_nofollow', 'bps_external_newtab', 'bps_redirect_attachments',
+            'bps_capitalize_titles', 'bps_strip_category_base',
+            'bps_noindex_author', 'bps_noindex_date', 'bps_noindex_search', 'bps_noindex_paged',
+            // Schema toggles
+            'bps_schema_faq_enabled', 'bps_schema_howto_enabled', 'bps_schema_product_enabled',
+            'bps_schema_recipe_enabled', 'bps_schema_event_enabled', 'bps_schema_course_enabled',
+            'bps_schema_jobposting_enabled', 'bps_schema_localbusiness_locations',
+            // llms.txt
+            'bps_llms_txt_enabled', 'bps_llms_txt_intro',
+            // Orphan auto-link
+            'bps_orphan_autolink_enabled', 'bps_orphan_autolink_count',
+            // 404 noise filter
+            'bps_404_filter_noise',
+        ];
+    }
+
+    public static function export_array() {
+        $data = ['plugin' => 'binaryph-ai-seo', 'version' => BINARYPH_AI_SEO_VERSION, 'exported_at' => current_time('mysql'), 'options' => []];
+        foreach (self::exportable_keys() as $k) {
+            // Use a sentinel so we can distinguish "option doesn't exist" from "exists but empty".
+            // Earlier versions excluded '' which broke round-trip identity (importing a config
+            // that intentionally cleared a field would leave the old value in place).
+            $v = get_option($k, '__bps_unset');
+            if ($v === '__bps_unset') continue;
+            $data['options'][$k] = $v;
+        }
+        return $data;
+    }
+
+    public static function export_json() {
+        return wp_json_encode(self::export_array(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
+    }
+
+    public static function import_json($json) {
+        $data = json_decode($json, true);
+        if (!is_array($data) || empty($data['options']) || !is_array($data['options'])) {
+            return ['ok' => false, 'imported' => 0, 'error' => 'Invalid file'];
+        }
+        $allowed = array_flip(self::exportable_keys());
+        $imported = 0;
+        foreach ($data['options'] as $k => $v) {
+            if (!isset($allowed[$k])) continue;
+            $clean = self::sanitize_imported_value($k, $v);
+            if ($clean === null) continue; // type mismatch — skip rather than corrupt the option
+            update_option($k, $clean);
+            $imported++;
+        }
+        return ['ok' => true, 'imported' => $imported];
+    }
+
+    /**
+     * Coerce/sanitize an imported value to the type the rest of the plugin expects for that key.
+     * Returns null if the value can't be made safe — caller skips that option rather than writing
+     * a malformed type that would break feature toggles or admin UI.
+     */
+    private static function sanitize_imported_value($key, $value) {
+        // Boolean-style toggles stored as '1' or '0' strings.
+        $bool_keys = [
+            'bps_sitemap_enabled', 'bps_schema_article_enabled', 'bps_schema_breadcrumb_enabled',
+            'bps_schema_org_enabled', 'bps_schema_faq_enabled', 'bps_schema_howto_enabled',
+            'bps_schema_product_enabled', 'bps_schema_recipe_enabled', 'bps_schema_event_enabled',
+            'bps_schema_course_enabled', 'bps_schema_jobposting_enabled',
+            'bps_og_tags_enabled', 'bps_schedule_enabled', 'bps_audit_log_enabled',
+            'bps_redirect_404_logging', 'bps_dry_run_mode', 'bps_show_advanced_settings',
+            'bps_locale_aware_prompts', 'bps_ga4_exclude_admins', 'bps_ga4_anon_ip',
+            'bps_external_nofollow', 'bps_external_newtab', 'bps_redirect_attachments',
+            'bps_capitalize_titles', 'bps_strip_category_base',
+            'bps_noindex_author', 'bps_noindex_date', 'bps_noindex_search', 'bps_noindex_paged',
+            'bps_llms_txt_enabled',
+        ];
+        $bool_keys[] = 'bps_orphan_autolink_enabled';
+        $bool_keys[] = 'bps_404_filter_noise';
+        if (in_array($key, $bool_keys, true)) {
+            if (is_bool($value) || is_int($value) || is_string($value)) {
+                return ($value === '1' || $value === 1 || $value === true || $value === 'true') ? '1' : '0';
+            }
+            return null;
+        }
+
+        // Integer settings.
+        $int_keys = ['bps_max_api_calls_per_run', 'bps_monthly_budget_cents', 'bps_optimizer_click_max'];
+        if (in_array($key, $int_keys, true)) {
+            if (is_numeric($value)) return (int) $value;
+            return null;
+        }
+        // Constrained integer (only 1 or 3 are valid for autolink count).
+        if ($key === 'bps_orphan_autolink_count') {
+            if (!is_numeric($value)) return null;
+            $v = (int) $value;
+            return in_array($v, [1, 3], true) ? $v : 1;
+        }
+
+        // Per-feature mode map (added v2.2.6). Validates each feature key against the
+        // optimizer's known feature list and clamps to one of heuristic|ai|off.
+        if ($key === 'bps_opt_features') {
+            if (!is_array($value)) return null;
+            $valid = ['heuristic', 'ai', 'off'];
+            $feats = class_exists('BPS_Optimizer') ? BPS_Optimizer::FEATURES : ['focus_kw','meta_desc','image_alt','orphans'];
+            $out = [];
+            foreach ($feats as $f) {
+                $v = isset($value[$f]) && is_string($value[$f]) ? $value[$f] : 'heuristic';
+                $out[$f] = in_array($v, $valid, true) ? $v : 'heuristic';
+            }
+            return $out;
+        }
+        if ($key === 'bps_optimizer_ai_mode' || $key === 'bps_media_alt_ai_mode') {
+            if (!is_string($value)) return null;
+            return in_array($value, ['heuristic', 'ai'], true) ? $value : 'heuristic';
+        }
+
+        // URL-style strings.
+        $url_keys = ['bps_org_logo', 'bps_openwebui_instance_url'];
+        if (in_array($key, $url_keys, true)) {
+            return is_string($value) ? esc_url_raw($value) : null;
+        }
+
+        // Free-form text fields where multi-line is allowed.
+        $textarea_keys = ['bps_robots_txt', 'bps_org_address', 'bps_llms_txt_intro', 'bps_schema_localbusiness_locations'];
+        if (in_array($key, $textarea_keys, true)) {
+            return is_string($value) ? sanitize_textarea_field($value) : null;
+        }
+
+        // Enumerated keys (slugs/identifiers).
+        $key_keys = ['bps_default_ai', 'bps_coexistence_mode', 'bps_seo_target', 'bps_schedule_frequency', 'bps_org_type'];
+        if (in_array($key, $key_keys, true)) {
+            return is_string($value) ? sanitize_key($value) : null;
+        }
+
+        // Default: short string — covers org name, verification codes, GA4 ID, schedule time, fallback chain, ai_model.
+        if (is_string($value) || is_numeric($value)) {
+            return sanitize_text_field((string) $value);
+        }
+        return null;
+    }
+}

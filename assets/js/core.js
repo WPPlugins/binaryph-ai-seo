@@ -1,0 +1,173 @@
+/* BinaryPH AI SEO — core admin JS. Vanilla, no dependencies (jQuery + wp-api-fetch loaded separately). */
+(function (root) {
+    'use strict';
+    var i18n = (window.bpsCore && window.bpsCore.i18n) || {};
+
+    // ---------- Toast host ----------
+    function ensureToastHost() {
+        var host = document.querySelector('.bps-toast-host');
+        if (!host) {
+            host = document.createElement('div');
+            host.className = 'bps-toast-host';
+            host.setAttribute('aria-live', 'polite');
+            host.setAttribute('aria-atomic', 'false');
+            document.body.appendChild(host);
+        }
+        return host;
+    }
+
+    function toast(msg, type, ms) {
+        type = type || 'info';
+        ms = ms == null ? 4000 : ms;
+        var host = ensureToastHost();
+        var el = document.createElement('div');
+        el.className = 'bps-toast';
+        el.dataset.type = type;
+        el.setAttribute('role', type === 'error' ? 'alert' : 'status');
+        el.innerHTML = '<span class="bps-toast-msg"></span><button class="bps-toast-close" aria-label="Close">&times;</button>';
+        el.querySelector('.bps-toast-msg').textContent = msg;
+        var closer = function () { if (el.parentNode) el.parentNode.removeChild(el); };
+        el.querySelector('.bps-toast-close').addEventListener('click', closer);
+        host.appendChild(el);
+        if (ms > 0) setTimeout(closer, ms);
+        return el;
+    }
+
+    // ---------- Confetti ----------
+    function confetti(durationMs) {
+        var host = document.createElement('div');
+        host.className = 'bps-confetti';
+        var colors = ['#2271b1','#7c3aed','#00a32a','#dba617','#d63638','#72aee6'];
+        for (var i = 0; i < 80; i++) {
+            var s = document.createElement('span');
+            s.style.left = (Math.random() * 100) + '%';
+            s.style.top = '-10px';
+            s.style.background = colors[i % colors.length];
+            s.style.setProperty('--bps-x', ((Math.random()-0.5)*200) + 'px');
+            s.style.animationDelay = (Math.random()*0.4) + 's';
+            host.appendChild(s);
+        }
+        document.body.appendChild(host);
+        setTimeout(function(){ if (host.parentNode) host.parentNode.removeChild(host); }, durationMs || 1800);
+    }
+
+    // ---------- Modal ----------
+    function modal(opts) {
+        opts = opts || {};
+        var lastFocus = document.activeElement;
+        var bd = document.createElement('div');
+        bd.className = 'bps-modal-backdrop';
+        bd.innerHTML = '<div class="bps-modal" role="dialog" aria-modal="true">' +
+            '<h2></h2><div class="bps-modal-body"></div>' +
+            '<div class="bps-modal-actions">' +
+            (opts.cancel !== false ? '<button class="bps-btn bps-modal-cancel" type="button"></button>' : '') +
+            '<button class="bps-btn bps-btn-primary bps-modal-ok" type="button"></button>' +
+            '</div></div>';
+        bd.querySelector('h2').textContent = opts.title || '';
+        var body = bd.querySelector('.bps-modal-body');
+        if (typeof opts.body === 'string') body.innerHTML = opts.body;
+        else if (opts.body instanceof Node) body.appendChild(opts.body);
+        if (opts.cancel !== false) bd.querySelector('.bps-modal-cancel').textContent = opts.cancelLabel || 'Cancel';
+        bd.querySelector('.bps-modal-ok').textContent = opts.okLabel || 'OK';
+
+        function close(result) {
+            document.body.removeChild(bd);
+            document.removeEventListener('keydown', onKey);
+            if (lastFocus && lastFocus.focus) lastFocus.focus();
+            if (opts.onClose) opts.onClose(result);
+        }
+        function onKey(e) {
+            if (e.key === 'Escape') { e.preventDefault(); close(false); }
+        }
+        document.addEventListener('keydown', onKey);
+        if (opts.cancel !== false) bd.querySelector('.bps-modal-cancel').addEventListener('click', function(){ close(false); });
+        bd.querySelector('.bps-modal-ok').addEventListener('click', function(){ if (opts.onOk) opts.onOk(close); else close(true); });
+
+        document.body.appendChild(bd);
+        // Focus first action
+        var focusables = bd.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])');
+        if (focusables.length) focusables[0].focus();
+        return { el: bd, close: close };
+    }
+
+    // ---------- REST fetch ----------
+    function rest(path, opts) {
+        opts = opts || {};
+        if (typeof wp !== 'undefined' && wp.apiFetch) {
+            return wp.apiFetch({ path: 'bps/v1' + path, method: opts.method || 'GET', data: opts.data });
+        }
+        var url = (window.bpsCore && window.bpsCore.rest_url ? window.bpsCore.rest_url : '/wp-json/bps/v1/') + path.replace(/^\//, '');
+        var init = {
+            method: opts.method || 'GET',
+            headers: { 'Content-Type': 'application/json', 'X-WP-Nonce': window.bpsCore.nonce },
+            credentials: 'same-origin',
+        };
+        if (opts.data) init.body = JSON.stringify(opts.data);
+        return fetch(url, init).then(function (r) {
+            if (!r.ok) {
+                return r.json().then(function (j) {
+                    var e = new Error(j.message || ('HTTP ' + r.status));
+                    if (j.code) e.code = j.code;
+                    if (j.data) e.data = j.data;
+                    throw e;
+                });
+            }
+            return r.json();
+        });
+    }
+
+    function restCatch(err) {
+        toast((err && err.message) || i18n.generic_error || 'Error', 'error');
+        throw err;
+    }
+
+    // ---------- Score ring ----------
+    function renderScoreRing(el, score, opts) {
+        opts = opts || {};
+        var size = opts.size || 140, stroke = opts.stroke || 12, r = (size - stroke) / 2;
+        var c = 2 * Math.PI * r;
+        var pct = Math.max(0, Math.min(100, score|0));
+        var off = c * (1 - pct/100);
+        var color = pct >= 80 ? 'var(--bps-success)' : (pct >= 60 ? 'var(--bps-warning)' : 'var(--bps-error)');
+        el.innerHTML =
+          '<div class="bps-score-ring" style="width:'+size+'px;height:'+size+'px">' +
+            '<svg width="'+size+'" height="'+size+'">' +
+              '<circle cx="'+size/2+'" cy="'+size/2+'" r="'+r+'" stroke="var(--bps-border)" stroke-width="'+stroke+'" fill="none"/>' +
+              '<circle cx="'+size/2+'" cy="'+size/2+'" r="'+r+'" stroke="'+color+'" stroke-width="'+stroke+'" fill="none" stroke-linecap="round" stroke-dasharray="'+c.toFixed(2)+'" stroke-dashoffset="'+off.toFixed(2)+'"/>' +
+            '</svg>' +
+            '<div class="bps-score-text">'+pct+'<span class="bps-score-suffix">/100</span></div>' +
+          '</div>';
+    }
+
+    // ---------- Char counter ----------
+    function bindCounter(input, target, min, max) {
+        function update() {
+            var len = (input.value || '').length;
+            target.textContent = len + '/' + max;
+            target.dataset.state = len === 0 ? 'warn' : (len < min ? 'warn' : (len > max ? 'bad' : 'ok'));
+        }
+        input.addEventListener('input', update);
+        update();
+    }
+
+    // ---------- Help-card dismiss ----------
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest('.bps-help-card .bps-dismiss');
+        if (!btn) return;
+        var card = btn.closest('.bps-help-card');
+        var page = card && card.dataset.page;
+        if (card) card.hidden = true;
+        if (page) rest('/dismiss-help', { method: 'POST', data: { page: page } }).catch(function(){});
+    });
+
+    // ---------- Public API ----------
+    root.BPS = {
+        toast: toast,
+        modal: modal,
+        rest: rest,
+        restCatch: restCatch,
+        confetti: confetti,
+        renderScoreRing: renderScoreRing,
+        bindCounter: bindCounter,
+    };
+})(window);

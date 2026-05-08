@@ -1,0 +1,173 @@
+<?php
+if (!defined('ABSPATH')) exit;
+
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+
+class BPS_Presets {
+
+    public static function default_settings() {
+        $third = BPS_Adapter_Factory::detected_third_party();
+        $coexistence = $third ? 'defer' : 'native';
+
+        return [
+            // Core
+            'bps_default_ai'                  => 'pollinations',
+            'bps_ai_model'                    => '',
+            'bps_fallback_chain'              => 'pollinations,openrouter,gemini',
+            'bps_coexistence_mode'            => $coexistence,
+            'bps_seo_target'                  => 'auto',
+            'bps_schedule_enabled'            => '1',
+            'bps_schedule_frequency'          => 'daily',
+            'bps_schedule_time'               => '03:00',
+            'bps_max_api_calls_per_run'       => 10,
+            'bps_monthly_budget_cents'        => 0,
+            'bps_optimizer_ai_mode'           => 'heuristic',
+            'bps_optimizer_click_max'         => 50,
+            'bps_media_alt_ai_mode'           => 'heuristic',
+            // Per-feature mode map. 'heuristic' = run inline now, 'ai' = queue for the daily cron,
+            // 'off' = skip. Default: every feature heuristic so a fresh install never burns tokens.
+            'bps_opt_features'                => [
+                'focus_kw'  => 'heuristic',
+                'meta_desc' => 'heuristic',
+                'seo_title' => 'heuristic',
+                'image_alt' => 'heuristic',
+                'orphans'   => 'heuristic',
+            ],
+            // Auto-link mode for orphan fixes — when on, the optimizer's orphan pass writes
+            // a reverse meta on the top-N source posts and the front-end appends a small
+            // "Related:" block with anchor links to the orphans. Off by default since some
+            // users will object to auto-rendered output even when no DB write happens.
+            'bps_orphan_autolink_enabled'     => '0',
+            'bps_orphan_autolink_count'       => 1,
+            // Filter bot-scan / attack-probe noise from the 404 log so it doesn't pollute
+            // the "Low 404 rate" score component with traffic the user can't act on.
+            'bps_404_filter_noise'            => '1',
+
+            // Sitemap + native output
+            'bps_sitemap_enabled'             => '1',
+            'bps_robots_txt'                  => self::default_robots_txt(),
+            'bps_og_tags_enabled'             => '1',
+
+            // Logging
+            'bps_redirect_404_logging'        => '1',
+            'bps_audit_log_enabled'           => '1',
+            'bps_dry_run_mode'                => '0',
+            'bps_show_advanced_settings'      => '0',
+            'bps_locale_aware_prompts'        => '1',
+
+            // Organisation
+            'bps_org_name'                    => get_bloginfo('name'),
+            'bps_org_logo'                    => '',
+            'bps_org_type'                    => 'Organization',
+
+            // ---- v2.1 Schema ---- (all on; only emit when per-post fields are filled)
+            'bps_schema_article_enabled'      => '1',
+            'bps_schema_breadcrumb_enabled'   => '1',
+            'bps_schema_org_enabled'          => '1',
+            'bps_schema_faq_enabled'          => '1',
+            'bps_schema_howto_enabled'        => '1',
+            'bps_schema_product_enabled'      => '1',
+            'bps_schema_recipe_enabled'       => '1',
+            'bps_schema_event_enabled'        => '1',
+            'bps_schema_course_enabled'       => '1',
+            'bps_schema_jobposting_enabled'   => '1',
+
+            // ---- v2.1 llms.txt ----
+            'bps_llms_txt_enabled'            => '1',
+            'bps_llms_txt_intro'              => '',
+
+            // ---- v2.1 Archive noindex (sensible defaults) ----
+            'bps_noindex_author'              => '0',
+            'bps_noindex_date'                => '1',
+            'bps_noindex_search'              => '1',
+            'bps_noindex_paged'               => '0',
+
+            // ---- v2.1 Links / titles (modern SEO best-practice defaults) ----
+            'bps_redirect_attachments'        => '1', // Yoast/RM both default this on now
+            'bps_external_nofollow'           => '0', // opinionated — user opt-in
+            'bps_external_newtab'             => '0', // opinionated — user opt-in
+            'bps_capitalize_titles'           => '0', // opinionated — user opt-in
+            'bps_strip_category_base'         => '0', // changes URLs — must be opt-in
+
+            // ---- v2.1 Tracking (defaults safe; codes themselves require user input) ----
+            'bps_ga4_exclude_admins'          => '1',
+            'bps_ga4_anon_ip'                 => '1',
+        ];
+    }
+
+    /**
+     * Default value for a checkbox-typed option, used by the settings UI so the rendered
+     * checked-state matches the runtime default. Without this, a fresh install (before
+     * Quick Setup writes the option row) shows on-by-default features as unchecked, and
+     * a no-op Save would silently disable them. Returns '0' for unknown keys (safe fallback).
+     */
+    public static function checkbox_default($key) {
+        $defaults = self::default_settings();
+        $v = $defaults[$key] ?? '0';
+        return $v === '1' ? '1' : '0';
+    }
+
+    public static function default_robots_txt() {
+        $sitemap = home_url('/sitemap.xml');
+        return "User-agent: *\nDisallow: /wp-admin/\nAllow: /wp-admin/admin-ajax.php\n\nSitemap: $sitemap";
+    }
+
+    public static function presets() {
+        return [
+            'blog' => [
+                'label' => __('Blog', 'binaryph-ai-seo'),
+                'description' => __('Best for content sites — focused on articles and SEO basics.', 'binaryph-ai-seo'),
+                'settings' => [
+                    'bps_schedule_frequency' => 'daily',
+                    'bps_schema_article_enabled' => '1',
+                ],
+            ],
+            'woocommerce' => [
+                'label' => __('WooCommerce store', 'binaryph-ai-seo'),
+                'description' => __('Best for shops — adds product schema and image alt-text generation.', 'binaryph-ai-seo'),
+                'settings' => [
+                    'bps_schedule_frequency' => 'daily',
+                    'bps_schema_article_enabled' => '1',
+                    'bps_image_vision_enabled' => '1',
+                    'bps_product_schema_augment' => '1',
+                ],
+            ],
+            'news' => [
+                'label' => __('News site', 'binaryph-ai-seo'),
+                'description' => __('Best for high-frequency publishing — hourly automation and daily digest.', 'binaryph-ai-seo'),
+                'settings' => [
+                    'bps_schedule_frequency' => 'hourly',
+                    'bps_digest_enabled' => '1',
+                    'bps_schema_article_enabled' => '1',
+                ],
+            ],
+        ];
+    }
+
+    public static function apply_quick_setup($force_reset = false) {
+        $defaults = self::default_settings();
+        // First-time application replaces every default. Subsequent runs only fill genuinely-missing
+        // keys (e.g. options newly added in a future plugin version) so we never silently overwrite
+        // a customisation a user has already saved. Pass $force_reset = true for an explicit "reset
+        // to defaults" action.
+        $first_run = get_option('bps_quick_setup_complete', '0') !== '1';
+        foreach ($defaults as $k => $v) {
+            if ($first_run || $force_reset || get_option($k, '__bps_unset') === '__bps_unset') {
+                update_option($k, $v);
+            }
+        }
+        update_option('bps_quick_setup_complete', '1');
+        update_option('bps_quick_setup_at', current_time('mysql'));
+        BPS_Installer::schedule_cron();
+    }
+
+    public static function apply_preset($preset_id) {
+        $presets = self::presets();
+        if (!isset($presets[$preset_id])) return false;
+        foreach ($presets[$preset_id]['settings'] as $k => $v) {
+            update_option($k, $v);
+        }
+        update_option('bps_active_preset', $preset_id);
+        return true;
+    }
+}

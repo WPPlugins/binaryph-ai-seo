@@ -1,0 +1,238 @@
+<?php
+if (!defined('ABSPATH')) exit;
+
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+
+class BPS_Page_Dashboard {
+    public static function render() {
+        if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
+
+        $score = BPS_Score::compute();
+        $totals = BPS_Score::content_totals();
+        $components = BPS_Score::components();
+        $last_run = get_option('bps_last_run', null);
+
+        $missing_kw = max(0, ($totals['posts'] ?? 0) - ($totals['with_kw'] ?? 0));
+        $missing_desc = max(0, ($totals['posts'] ?? 0) - ($totals['with_desc'] ?? 0));
+        $missing_title = max(0, ($totals['posts'] ?? 0) - ($totals['with_title'] ?? 0));
+        $missing_alt = max(0, ($totals['imgs'] ?? 0) - ($totals['imgs_with_alt'] ?? 0));
+        // Orphan count: only use the cached value here. If no cache, the dashboard renders "—"
+        // and the JS lazy-loads it via REST so the first dashboard visit isn't blocked by a 2k-post scan.
+        // Counting must use the full cached array (BPS_Orphan_Detector::count()) — not a sliced
+        // find() — otherwise the displayed number flips between the slice cap and the real total
+        // depending on which path populated the cache.
+        $orphan_cache = get_transient('bps_orphan_pages');
+        $orphans = is_array($orphan_cache) ? count($orphan_cache) : null;
+        $needing = $missing_kw + $missing_desc + $missing_title + $missing_alt;
+        ?>
+        <div class="wrap bps-page">
+            <?php BPS_Admin_UI::page_header(__('BinaryPH AI SEO', 'binaryph-ai-seo'), '
+                <a href="' . esc_url(admin_url('admin.php?page=binaryph-seo-content')) . '" class="bps-btn">' . esc_html__('Content', 'binaryph-ai-seo') . '</a>
+                <a href="' . esc_url(admin_url('admin.php?page=binaryph-seo-settings')) . '" class="bps-btn">' . esc_html__('Settings', 'binaryph-ai-seo') . '</a>
+            '); ?>
+
+            <?php BPS_Admin_UI::help_card(
+                'dashboard',
+                __('What this dashboard shows you', 'binaryph-ai-seo'),
+                __('Your <strong>SEO Health Score</strong> is a simple 0–100 number based on whether your pages have the right info for Google. Higher is better. The big purple button fixes everything we can fix automatically.', 'binaryph-ai-seo')
+            ); ?>
+
+            <div class="bps-card" style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:16px">
+                <div style="min-width:0;flex:1 1 280px">
+                    <strong style="display:block;color:var(--bps-text);font-size:var(--bps-fs-md)"><?php esc_html_e('Setup Wizard', 'binaryph-ai-seo'); ?></strong>
+                    <span class="bps-card-meta"><?php
+                        if (get_option('bps_quick_setup_complete', '0') === '1') {
+                            esc_html_e('Re-open to switch profile (Blog / WooCommerce / News). Picking a preset only changes that preset\'s specific settings (schedule, schema) — your other customisations stay.', 'binaryph-ai-seo');
+                        } else {
+                            esc_html_e('Apply best-practice defaults or pick a Blog / WooCommerce / News preset to get started.', 'binaryph-ai-seo');
+                        }
+                    ?></span>
+                </div>
+                <a href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-setup')); ?>" class="bps-btn"><?php esc_html_e('Open Setup Wizard', 'binaryph-ai-seo'); ?></a>
+            </div>
+
+            <div class="bps-hero">
+                <div id="bps-score-mount" style="display:flex;justify-content:center;margin-bottom:16px"></div>
+                <button type="button" id="bps-optimize-btn"
+                    class="bps-btn bps-btn-hero is-pulsing"
+                    data-needing="<?php echo esc_attr($needing); ?>"
+                    data-missing-kw="<?php echo esc_attr($missing_kw); ?>"
+                    data-missing-desc="<?php echo esc_attr($missing_desc); ?>"
+                    data-missing-title="<?php echo esc_attr($missing_title); ?>"
+                    data-missing-alt="<?php echo esc_attr($missing_alt); ?>"
+                    data-missing-orphans="<?php echo esc_attr(is_int($orphans) ? $orphans : 0); ?>">
+                    <span aria-hidden="true">⚡</span>
+                    <span><?php echo esc_html(sprintf(__('Optimize my whole site', 'binaryph-ai-seo'))); ?></span>
+                </button>
+                <div class="bps-hero-cta-sub">
+                    <?php /* translators: %d: total number of SEO items (missing keywords + descriptions + alt texts) */ ?>
+                    <?php echo esc_html(sprintf(_n('%d item needs attention', '%d items need attention', $needing, 'binaryph-ai-seo'), $needing)); ?>
+                    &nbsp;·&nbsp;
+                    <a href="#" id="bps-optimize-preview"><?php esc_html_e('See what will change first', 'binaryph-ai-seo'); ?></a>
+                </div>
+
+                <?php
+                // AI mode quick toggle. State derived from `bps_opt_features` — "On" if every
+                // feature is set to AI, "Off" if every feature is heuristic. Mixed state is
+                // possible (user used the per-feature picker) and rendered as a third state
+                // so flipping the toggle doesn't silently overwrite their per-feature choices.
+                $opt_features = class_exists('BPS_Optimizer') ? BPS_Optimizer::resolve_features() : [];
+                $ai_count = 0; $heur_count = 0; $off_count = 0;
+                foreach ($opt_features as $m) {
+                    if ($m === 'ai') $ai_count++;
+                    elseif ($m === 'heuristic') $heur_count++;
+                    else $off_count++;
+                }
+                $total_features = count($opt_features);
+                // "On" only when every feature is AI; "Off" only when every feature is
+                // heuristic (the toggle's two terminal states overwrite the whole map). Any
+                // non-uniform map — including "heuristic + off" or "ai + heuristic" — is
+                // "mixed", so flipping the toggle doesn't silently overwrite the user's
+                // per-feature picks.
+                if ($total_features > 0 && $ai_count === $total_features) {
+                    $ai_state = 'on';
+                } elseif ($total_features > 0 && $heur_count === $total_features) {
+                    $ai_state = 'off';
+                } elseif ($total_features === 0) {
+                    $ai_state = 'off';
+                } else {
+                    $ai_state = 'mixed';
+                }
+                $has_provider = function_exists('bps_has_any_provider_configured') && bps_has_any_provider_configured();
+                ?>
+                <div class="bps-ai-toggle" data-state="<?php echo esc_attr($ai_state); ?>" data-has-provider="<?php echo $has_provider ? '1' : '0'; ?>">
+                    <span class="bps-ai-toggle-label"><?php esc_html_e('AI mode', 'binaryph-ai-seo'); ?></span>
+                    <button type="button" id="bps-ai-toggle-btn" class="bps-ai-toggle-switch" role="switch"
+                        aria-checked="<?php echo $ai_state === 'on' ? 'true' : 'false'; ?>"
+                        aria-label="<?php esc_attr_e('Toggle AI mode for all features', 'binaryph-ai-seo'); ?>">
+                        <span class="bps-ai-toggle-track"><span class="bps-ai-toggle-thumb"></span></span>
+                        <span class="bps-ai-toggle-text">
+                            <?php
+                            if ($ai_state === 'on')        { esc_html_e('On — every feature uses AI on the daily cron', 'binaryph-ai-seo'); }
+                            elseif ($ai_state === 'mixed') { esc_html_e('Mixed — features set individually (use the Optimize picker)', 'binaryph-ai-seo'); }
+                            else                            { esc_html_e('Off — every feature uses heuristic (free, instant)', 'binaryph-ai-seo'); }
+                            ?>
+                        </span>
+                    </button>
+                </div>
+
+                <?php
+                // Orphan auto-link quick toggle. Drives the same `bps_orphan_autolink_enabled`
+                // / `bps_orphan_autolink_count` options Settings → Schema writes — so flipping
+                // here immediately affects the inline optimizer (process_orphan_item),
+                // the cron worker (bps_run_automation), and the front-end the_content filter.
+                $autolink_on    = get_option('bps_orphan_autolink_enabled', '0') === '1';
+                $autolink_count = ((int) get_option('bps_orphan_autolink_count', 1) === 3) ? 3 : 1;
+                ?>
+                <div class="bps-ai-toggle bps-autolink-toggle" data-state="<?php echo $autolink_on ? 'on' : 'off'; ?>">
+                    <span class="bps-ai-toggle-label"><?php esc_html_e('Orphan auto-link', 'binaryph-ai-seo'); ?></span>
+                    <button type="button" id="bps-autolink-toggle-btn" class="bps-ai-toggle-switch" role="switch"
+                        aria-checked="<?php echo $autolink_on ? 'true' : 'false'; ?>"
+                        aria-label="<?php esc_attr_e('Toggle orphan auto-link', 'binaryph-ai-seo'); ?>">
+                        <span class="bps-ai-toggle-track"><span class="bps-ai-toggle-thumb"></span></span>
+                        <span class="bps-ai-toggle-text">
+                            <?php if ($autolink_on) {
+                                /* translators: %d: number of source posts (1 or 3) that auto-link to each orphan */
+                                echo esc_html(sprintf(_n(
+                                    'On — each orphan gets a Related: link from %d source post',
+                                    'On — each orphan gets Related: links from %d source posts',
+                                    $autolink_count, 'binaryph-ai-seo'
+                                ), $autolink_count));
+                            } else {
+                                esc_html_e('Off — Optimize only caches orphan suggestions (no live fix)', 'binaryph-ai-seo');
+                            } ?>
+                        </span>
+                    </button>
+                    <span class="bps-autolink-count" data-current="<?php echo (int) $autolink_count; ?>" <?php echo $autolink_on ? '' : 'hidden'; ?>>
+                        <button type="button" class="bps-autolink-count-btn<?php echo $autolink_count === 1 ? ' is-active' : ''; ?>" data-count="1"
+                            title="<?php esc_attr_e('Each orphan gets a Related: link from 1 source post. Best for large sites — covers more orphans before the per-source cap fills up.', 'binaryph-ai-seo'); ?>">1</button>
+                        <button type="button" class="bps-autolink-count-btn<?php echo $autolink_count === 3 ? ' is-active' : ''; ?>" data-count="3"
+                            title="<?php esc_attr_e('Each orphan gets Related: links from 3 source posts. Triple coverage but uses 3× the per-source slots, so fewer orphans wire on topic-clustered sites.', 'binaryph-ai-seo'); ?>">3</button>
+                        <span class="bps-card-meta" title="<?php esc_attr_e('Each source post lists up to 5 orphans in its Related: block (anti-spam cap, separate from this picker).', 'binaryph-ai-seo'); ?>"><?php esc_html_e('source posts per orphan', 'binaryph-ai-seo'); ?></span>
+                    </span>
+                </div>
+            </div>
+
+            <div class="bps-grid" style="margin-top:24px">
+                <div class="bps-col-3">
+                    <?php self::stat(__('Missing keyword', 'binaryph-ai-seo'), $missing_kw, $missing_kw > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=focus_kw')); ?>
+                </div>
+                <div class="bps-col-3">
+                    <?php self::stat(__('Missing snippet', 'binaryph-ai-seo'), $missing_desc, $missing_desc > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=meta_desc')); ?>
+                </div>
+                <div class="bps-col-3">
+                    <?php self::stat(__('Missing image alt', 'binaryph-ai-seo'), $missing_alt, $missing_alt > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-media')); ?>
+                </div>
+                <div class="bps-col-3" id="bps-orphan-stat-host" title="<?php esc_attr_e('Orphan pages aren\'t fixed by Optimize — they need internal links from other posts. Use Tools → Orphan pages.', 'binaryph-ai-seo'); ?>">
+                    <?php
+                    if ($orphans === null) {
+                        // Render a lazy-load placeholder; dashboard.js will replace this stat.
+                        echo '<div class="bps-stat" data-state="ok" data-bps-orphan-lazy="1">';
+                        echo '<div class="bps-stat-value">—</div>';
+                        echo '<div class="bps-stat-label">' . esc_html__('Orphan pages', 'binaryph-ai-seo') . '</div>';
+                        echo '<div class="bps-stat-cta"><span class="bps-card-meta"><span class="bps-loading-dots"><span></span><span></span><span></span></span> ' . esc_html__('scanning…', 'binaryph-ai-seo') . '</span></div>';
+                        echo '</div>';
+                    } else {
+                        self::stat(__('Orphan pages', 'binaryph-ai-seo'), $orphans, $orphans > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-tools&t=orphans'));
+                    }
+                    ?>
+                </div>
+
+                <div class="bps-col-8">
+                    <div class="bps-card">
+                        <h2><?php esc_html_e('Score breakdown', 'binaryph-ai-seo'); ?></h2>
+                        <p class="bps-card-meta"><?php esc_html_e('Each piece adds to the total. Hover for details.', 'binaryph-ai-seo'); ?></p>
+                        <ul class="bps-score-components">
+                            <?php foreach ($components as $key => $c) :
+                                $pct = (int) round(($c['ratio']) * 100); ?>
+                                <?php /* translators: %d: weight value of this score component (0-100) */ ?>
+                                <li title="<?php echo esc_attr(sprintf(__('Weight: %d', 'binaryph-ai-seo'), $c['weight'])); ?>">
+                                    <span style="min-width:160px"><?php echo esc_html($c['label']); ?></span>
+                                    <span class="bps-score-bar"><div style="width: <?php echo (int)$pct; ?>%"></div></span>
+                                    <span class="bps-pill" data-state="<?php echo $pct >= 80 ? 'saved' : ($pct >= 50 ? 'idle' : 'failed'); ?>"><?php echo (int) $pct; ?>%</span>
+                                </li>
+                            <?php endforeach; ?>
+                        </ul>
+                    </div>
+                </div>
+
+                <div class="bps-col-4">
+                    <div class="bps-card">
+                        <h2><?php esc_html_e('Last automation run', 'binaryph-ai-seo'); ?></h2>
+                        <?php if ($last_run): ?>
+                            <p><strong><?php echo esc_html($last_run['time'] ?? ''); ?></strong></p>
+                            <?php /* translators: 1: number of items processed; 2: number of AI API calls made */ ?>
+                            <p><?php echo esc_html(sprintf(__('Processed: %1$d · API calls: %2$d', 'binaryph-ai-seo'), $last_run['processed'] ?? 0, $last_run['calls'] ?? 0)); ?></p>
+                            <?php /* translators: 1: SEO score before this run; 2: SEO score after this run */ ?>
+                            <p><?php echo esc_html(sprintf(__('Score: %1$d → %2$d', 'binaryph-ai-seo'), $last_run['score_before'] ?? 0, $last_run['score_after'] ?? 0)); ?></p>
+                        <?php else: ?>
+                            <p class="bps-card-meta"><?php esc_html_e('No automation has run yet.', 'binaryph-ai-seo'); ?></p>
+                        <?php endif; ?>
+                        <p style="margin-top:16px"><a class="bps-btn" href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-audit')); ?>"><?php esc_html_e('View audit log', 'binaryph-ai-seo'); ?></a></p>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Optimizer modal mount point -->
+            <div id="bps-optimize-host" hidden></div>
+        </div>
+
+        <script>
+        (function () {
+            var mount = document.getElementById('bps-score-mount');
+            if (mount && window.BPS) BPS.renderScoreRing(mount, <?php echo (int) $score; ?>, { size: 160, stroke: 14 });
+        })();
+        </script>
+        <?php
+    }
+
+    private static function stat($label, $value, $state = 'ok', $href = null) {
+        echo '<div class="bps-stat" data-state="' . esc_attr($state) . '">';
+        echo '<div class="bps-stat-value">' . esc_html(number_format_i18n($value)) . '</div>';
+        echo '<div class="bps-stat-label">' . esc_html($label) . '</div>';
+        if ($href && $value > 0) {
+            echo '<div class="bps-stat-cta"><a href="' . esc_url($href) . '">' . esc_html__('Fix now →', 'binaryph-ai-seo') . '</a></div>';
+        }
+        echo '</div>';
+    }
+}

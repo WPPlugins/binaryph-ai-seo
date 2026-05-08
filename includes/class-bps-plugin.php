@@ -1,0 +1,52 @@
+<?php
+if (!defined('ABSPATH')) exit;
+
+// phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
+
+class BPS_Plugin {
+    private static $instance = null;
+    public static function instance() {
+        if (self::$instance === null) self::$instance = new self();
+        return self::$instance;
+    }
+
+    public function boot() {
+        // Translations are auto-loaded by WordPress 4.6+ when the plugin is hosted on WordPress.org.
+
+        BPS_Capabilities::register();
+        BPS_Installer::maybe_upgrade();
+
+        BPS_Crypto::init();
+        BPS_Adapter_Factory::init();
+        BPS_Audit_Logger::init();
+        BPS_REST::init();
+        BPS_Assets::init();
+
+        BPS_Native_Output::init();
+        BPS_Sitemap::init();
+        BPS_Robots::init();
+        BPS_Schema::init();
+        BPS_Redirects::init();
+
+        BPS_Score::init();
+        BPS_Optimizer::init();
+        BPS_Media_Alt::init();
+        BPS_Migrator::init();
+
+        // v2.1+ feature modules
+        BPS_Feature_Modules::init();
+        BPS_Schema_Extra::init();
+        BPS_Term_SEO::init();
+        BPS_LLMS_Txt::init();
+        BPS_Orphan_Detector::init();
+        BPS_Orphan_Autolink::init();
+
+        if (is_admin()) {
+            BPS_Admin_Menu::init();
+            BPS_Metabox::init();
+            BPS_Setup_Wizard::init();
+            BPS_Dashboard_Widget::init();
+            BPS_Post_List::init();
+        }
+    }
+}
