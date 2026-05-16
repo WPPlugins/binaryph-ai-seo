@@ -3,7 +3,7 @@
  * Plugin Name: BinaryPH AI SEO
  * Plugin URI: https://binary.ph/binaryph-ai-seo
  * Description: A complete WordPress SEO plugin with AI-powered keyword, meta description, alt text, schema, sitemap, redirects, and 1-click optimization.
- * Version: 2.6.3
+ * Version: 2.6.4
  * Author: BinaryPH
  * Author URI: https://binary.ph
  * Text Domain: binaryph-ai-seo

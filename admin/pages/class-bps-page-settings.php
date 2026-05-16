@@ -103,13 +103,30 @@ class BPS_Page_Settings {
             self::save_select('bps_optimizer_ai_mode', ['heuristic','ai']);
 
             // The cron worker reads `bps_opt_features` (per-feature map) since v2.2.6.
-            // Broadcast the legacy single-mode picker into that map so the dropdown
-            // stays meaningful for users who haven't opened the dashboard picker.
-            // Without this, a user who picks "With AI" here saves a value the cron
-            // ignores, and AI work silently never runs.
+            // Apply the automation toggles to the feature map, while respecting the blanket AI mode.
             $blanket_mode = sanitize_key($_POST['bps_optimizer_ai_mode'] ?? '');
-            if (in_array($blanket_mode, ['heuristic', 'ai'], true) && class_exists('BPS_Optimizer')) {
-                update_option('bps_opt_features', array_fill_keys(BPS_Optimizer::FEATURES, $blanket_mode));
+            if (!in_array($blanket_mode, ['heuristic', 'ai'], true)) {
+                $blanket_mode = get_option('bps_optimizer_ai_mode', 'heuristic');
+            }
+
+            if (class_exists('BPS_Optimizer')) {
+                $old_features = BPS_Optimizer::resolve_features();
+                $features = [];
+                $features['focus_kw']  = !empty($_POST['bps_auto_focus_kw'])  ? ($old_features['focus_kw'] !== 'off'  ? $old_features['focus_kw']  : $blanket_mode) : 'off';
+                $features['meta_desc'] = !empty($_POST['bps_auto_meta_desc']) ? ($old_features['meta_desc'] !== 'off' ? $old_features['meta_desc'] : $blanket_mode) : 'off';
+                $features['seo_title'] = !empty($_POST['bps_auto_seo_title']) ? ($old_features['seo_title'] !== 'off' ? $old_features['seo_title'] : $blanket_mode) : 'off';
+                $features['image_alt'] = !empty($_POST['bps_auto_image_alt']) ? ($old_features['image_alt'] !== 'off' ? $old_features['image_alt'] : $blanket_mode) : 'off';
+                $features['orphans']   = !empty($_POST['bps_auto_orphans'])   ? ($old_features['orphans'] !== 'off'   ? $old_features['orphans']   : $blanket_mode) : 'off';
+
+                // If the global AI mode dropdown was changed, sync all enabled features to that new mode
+                $old_blanket = get_option('bps_optimizer_ai_mode', 'heuristic');
+                if (isset($_POST['bps_optimizer_ai_mode']) && $_POST['bps_optimizer_ai_mode'] !== $old_blanket) {
+                    foreach ($features as $k => $v) {
+                        if ($v !== 'off') $features[$k] = $blanket_mode;
+                    }
+                }
+
+                update_option('bps_opt_features', $features);
             }
 
             // Reschedule cron
@@ -367,6 +384,16 @@ class BPS_Page_Settings {
             <input type="number" id="bps_optimizer_click_max" name="bps_optimizer_click_max" min="1" max="2000" value="<?php echo esc_attr($click_cap); ?>">
             <p class="description"><?php esc_html_e('Default limit when you click Optimize on the dashboard. You can override per-run in the picker. In AI mode each post can use 1–2 API calls.', 'binaryph-ai-seo'); ?></p>
         </div>
+        
+        <h3 style="margin-top:24px"><?php esc_html_e('Features to automate', 'binaryph-ai-seo'); ?></h3>
+        <?php
+        $features = class_exists('BPS_Optimizer') ? BPS_Optimizer::resolve_features() : [];
+        self::checkbox_row_custom('bps_auto_focus_kw', __('Missing keyword', 'binaryph-ai-seo'), '', ($features['focus_kw'] ?? 'heuristic') !== 'off');
+        self::checkbox_row_custom('bps_auto_meta_desc', __('Missing snippet', 'binaryph-ai-seo'), '', ($features['meta_desc'] ?? 'heuristic') !== 'off');
+        self::checkbox_row_custom('bps_auto_seo_title', __('Missing SEO title', 'binaryph-ai-seo'), '', ($features['seo_title'] ?? 'heuristic') !== 'off');
+        self::checkbox_row_custom('bps_auto_image_alt', __('Missing image alt text', 'binaryph-ai-seo'), '', ($features['image_alt'] ?? 'heuristic') !== 'off');
+        self::checkbox_row_custom('bps_auto_orphans', __('Orphan pages', 'binaryph-ai-seo'), '', ($features['orphans'] ?? 'off') !== 'off');
+        ?>
         <?php
     }
 
@@ -521,6 +548,15 @@ class BPS_Page_Settings {
         ?>
         <div class="bps-form-row">
             <label><input type="checkbox" name="<?php echo esc_attr($key); ?>" value="1" <?php checked(get_option($key, $default), '1'); ?>> <?php echo esc_html($label); ?></label>
+            <?php if ($desc): ?><p class="description"><?php echo esc_html($desc); ?></p><?php endif; ?>
+        </div>
+        <?php
+    }
+
+    private static function checkbox_row_custom($key, $label, $desc, $checked) {
+        ?>
+        <div class="bps-form-row">
+            <label><input type="checkbox" name="<?php echo esc_attr($key); ?>" value="1" <?php checked($checked, true); ?>> <?php echo esc_html($label); ?></label>
             <?php if ($desc): ?><p class="description"><?php echo esc_html($desc); ?></p><?php endif; ?>
         </div>
         <?php

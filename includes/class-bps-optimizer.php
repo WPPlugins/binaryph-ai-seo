@@ -42,8 +42,9 @@ class BPS_Optimizer {
         if (!is_array($override)) $override = [];
         $out = [];
         foreach (self::FEATURES as $f) {
-            $candidate = $override[$f] ?? $stored[$f] ?? 'heuristic';
-            if (!in_array($candidate, $valid, true)) $candidate = 'heuristic';
+            $default = ($f === 'orphans') ? 'off' : 'heuristic';
+            $candidate = $override[$f] ?? $stored[$f] ?? $default;
+            if (!in_array($candidate, $valid, true)) $candidate = $default;
             $out[$f] = $candidate;
         }
         return $out;
@@ -374,9 +375,12 @@ class BPS_Optimizer {
                 // detects fresh cache and skips the AI call but still writes targets.
                 $cached = get_post_meta((int) $o['id'], '_bps_orphan_suggestions', true);
                 if (is_array($cached) && ($cached['mode'] ?? '') === $orphan_mode
-                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS
-                    && !$autolink_on) {
-                    continue;
+                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS) {
+                    // If autolink is ON, we only skip if the cache was built when autolink was ON
+                    // (meaning we already tried to wire it and failed).
+                    if (!$autolink_on || !empty($cached['autolink_attempted'])) {
+                        continue;
+                    }
                 }
                 $queue[] = [
                     'type'    => 'orphan',
@@ -490,18 +494,22 @@ class BPS_Optimizer {
         // Reuse fresh cached suggestions when present — when autolink was toggled on after the
         // last run, build_queue keeps the orphan in the queue (because the autolink targets
         // aren't wired yet) and we'd otherwise burn a redundant AI call rebuilding the same list.
+        $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
         $sugs = null;
         $cached = get_post_meta($post_id, '_bps_orphan_suggestions', true);
         if (is_array($cached) && ($cached['mode'] ?? '') === $mode
             && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS
             && is_array($cached['suggestions'] ?? null)) {
-            $sugs = array_values($cached['suggestions']);
+            if ($autolink_on && empty($cached['autolink_attempted'])) {
+                $sugs = null; // old cache truncated to 5; force upgrade to full pool
+            } else {
+                $sugs = array_values($cached['suggestions']);
+            }
         }
         if ($sugs === null) {
             // When autolink is on, fetch a larger heuristic pool so ensure_targets has
             // fallback candidates if popular sources are at cap. AI mode keeps its native
             // 3-5 picks (the AI's own ranking is meant to be authoritative).
-            $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
             $sugs = ($mode === 'ai' && class_exists('BPS_AI_Helpers'))
                 ? BPS_AI_Helpers::internal_link_suggestions($post_id)
                 : BPS_Orphan_Detector::similar_pages($post_id, $autolink_on ? 50 : 5);
@@ -509,7 +517,8 @@ class BPS_Optimizer {
             update_post_meta($post_id, '_bps_orphan_suggestions', [
                 'ts'          => time(),
                 'mode'        => $mode,
-                'suggestions' => array_slice($sugs, 0, 5),
+                'suggestions' => $sugs,
+                'autolink_attempted' => $autolink_on,
             ]);
         }
 

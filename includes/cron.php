@@ -236,16 +236,20 @@ function bps_run_automation($context = 'cron') {
         // the end of the loop so the next dashboard load reflects the new count.
         $cron_suspend_bust = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
         if ($cron_suspend_bust) BPS_Orphan_Autolink::suspend_cache_bust(true);
+
+        $autolink_on_for_cron = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
+
         foreach ($orphans as $o) {
             if ($orphan_done >= $orphan_budget) break;
             $cached = get_post_meta((int) $o['id'], '_bps_orphan_suggestions', true);
             if (is_array($cached) && ($cached['mode'] ?? '') === $orphan_mode
-                && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS) {
-                continue;
+                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS) {
+                    if (!$autolink_on_for_cron || !empty($cached['autolink_attempted'])) {
+                        continue;
+                    }
             }
             // Larger heuristic pool when autolink is on so ensure_targets can fall back
             // to less-popular candidates when top picks hit the per-source cap.
-            $autolink_on_for_cron = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
             $sugs = ($orphan_mode === 'ai' && class_exists('BPS_AI_Helpers'))
                 ? BPS_AI_Helpers::internal_link_suggestions((int) $o['id'])
                 : BPS_Orphan_Detector::similar_pages((int) $o['id'], $autolink_on_for_cron ? 50 : 5);
@@ -253,7 +257,8 @@ function bps_run_automation($context = 'cron') {
             update_post_meta((int) $o['id'], '_bps_orphan_suggestions', [
                 'ts'          => time(),
                 'mode'        => $orphan_mode,
-                'suggestions' => array_slice($sugs, 0, 5),
+                    'suggestions' => $sugs,
+                    'autolink_attempted' => $autolink_on_for_cron,
             ]);
             // Cron previously cached suggestions and stopped — when bps_orphan_autolink_enabled
             // is on, the inline path (BPS_Optimizer::process_orphan_item) is the only path that

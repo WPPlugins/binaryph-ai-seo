@@ -297,9 +297,10 @@ class BPS_REST {
                 $id = (int) $req['id'];
                 if ($err = $access_guard($id)) return $err;
                 $mode = $resolve_mode($req);
+                $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
                 $sugs = ($mode === 'ai')
                     ? BPS_AI_Helpers::internal_link_suggestions($id)
-                    : BPS_Orphan_Detector::similar_pages($id);
+                    : BPS_Orphan_Detector::similar_pages($id, $autolink_on ? 50 : 5);
                 $sugs = is_array($sugs) ? array_values($sugs) : [];
                 // Persist suggestion cache + write autolinks when the toggle is on so a single-row
                 // "Find similar / AI suggestions" click on the Tools page also fixes that orphan
@@ -309,13 +310,14 @@ class BPS_REST {
                     'ts'          => time(),
                     'mode'        => $mode,
                     'suggestions' => $sugs,
+                    'autolink_attempted' => $autolink_on,
                 ]);
                 $wired = 0;
-                if (class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled() && !empty($sugs)) {
+                if ($autolink_on && !empty($sugs)) {
                     $wired = (int) BPS_Orphan_Autolink::ensure_targets($id, $sugs);
                 }
                 return rest_ensure_response([
-                    'suggestions' => $sugs,
+                    'suggestions' => array_slice($sugs, 0, 5),
                     'mode'        => $mode,
                     'autolinked'  => $wired,
                 ]);
@@ -344,7 +346,7 @@ class BPS_REST {
                 $pool = is_array($pool) ? array_values($pool) : [];
                 $display = array_slice($pool, 0, 5);
                 update_post_meta($id, '_bps_orphan_suggestions', [
-                    'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $display,
+                    'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $pool, 'autolink_attempted' => $autolink_on
                 ]);
                 $wired = 0;
                 if ($autolink_on && !empty($pool)) {
@@ -373,7 +375,7 @@ class BPS_REST {
                     $display = array_slice($pool, 0, 5);
                     $results[$orphan_id] = $display;
                     update_post_meta($orphan_id, '_bps_orphan_suggestions', [
-                        'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $display,
+                        'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $pool, 'autolink_attempted' => $autolink_on
                     ]);
                     if ($autolink_on && !empty($pool)) {
                         BPS_Orphan_Autolink::ensure_targets($orphan_id, $pool);

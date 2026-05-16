@@ -63,7 +63,7 @@ class BPS_Orphan_Detector {
         if ($cap < 100) $cap = 100;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $posts = $wpdb->get_results($wpdb->prepare(
-            "SELECT ID, post_title, post_date FROM {$wpdb->posts}
+            "SELECT ID, post_title, post_content, post_date FROM {$wpdb->posts}
              WHERE post_status='publish' AND post_type IN ('post','page')
              ORDER BY post_date DESC LIMIT %d",
             $cap
@@ -79,18 +79,28 @@ class BPS_Orphan_Detector {
         $home = home_url();
         $home_host = wp_parse_url($home, PHP_URL_HOST);
         $linked = [];
+        $url_cache = [];
 
         // 2) Scan content for outbound internal links
         foreach ($posts as $p) {
-            $content = get_post_field('post_content', $p->ID);
+            $content = $p->post_content;
             if (!$content) continue;
             // Cheap regex scan of href="..." values
             if (!preg_match_all('/href=[\'"]([^\'"]+)[\'"]/i', $content, $m)) continue;
             foreach ($m[1] as $url) {
                 $host = wp_parse_url($url, PHP_URL_HOST);
                 if ($host && $host !== $home_host) continue;
+
+                $clean_url = explode('#', $url)[0]; // Strip anchor tags for better caching
+                if (!$clean_url) continue;
+
                 // Resolve to post ID
-                $target_id = url_to_postid($url);
+                if (isset($url_cache[$clean_url])) {
+                    $target_id = $url_cache[$clean_url];
+                } else {
+                    $target_id = url_to_postid($clean_url);
+                    $url_cache[$clean_url] = $target_id;
+                }
                 if ($target_id) $linked[$target_id] = true;
             }
         }
@@ -329,6 +339,7 @@ class BPS_Orphan_Detector {
                 'ts'          => time(),
                 'mode'        => 'heuristic',
                 'suggestions' => $sugs,
+                    'autolink_attempted' => $autolink_on,
             ]);
             if (!empty($sugs)) $with++; else $without++;
             if ($autolink_on && !empty($sugs)) {

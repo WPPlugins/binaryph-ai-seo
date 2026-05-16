@@ -44,6 +44,9 @@ class BPS_Redirects {
         $req = self::current_path();
         if (!$req) return;
 
+        // Never redirect core WordPress system endpoints (saves DB lookups on high-volume API/cron traffic)
+        if (preg_match('#/wp-(login|json|cron|includes)(/|\.php|$)#i', $req)) return;
+
         // 1) Exact-match (indexed) — handles match_type='exact' rows. The single SQL covers
         //    both case-sensitive (BINARY equality) and case-insensitive (default collation
         //    equality, but only when the row opts into ignore_case) lookups.
@@ -164,11 +167,13 @@ class BPS_Redirects {
             '#\.(bak|swp|orig|old|sql|sql\.gz|tar|tar\.gz|zip|rar)$#i',
             // Common attack endpoints
             '#/xmlrpc\.php#i',
-            '#/wp-admin/(install|upgrade|setup-config)\.php#i',
             // PHP shell / RCE probes
             '#/(shell|c99|r57|wso|alfa|adminer)\.php#i',
             // Author-enum exploit probes (matched against the query string — see below)
             '#(?:^|&|\?)author=\d+#i',
+            // WordPress system paths and APIs
+            '#/wp-(admin|login|includes|json|cron|signup|activate|mail|trackback)(/|\.php|$)#i',
+            '#/wp-content/(plugins|themes|mu-plugins|upgrade)/#i',
             // CGI / Apache vulnerability probes
             '#/cgi-bin/#i',
             // Vendor leak probes
@@ -378,6 +383,8 @@ class BPS_Redirects {
             // allow redirection of the homepage. If you try to redirect the homepage you'll
             // no longer be able to access your website." Same reasoning here.
             if ($source === '/') return false;
+            // System paths lockout guard so users don't break WP admin/login/API.
+            if (preg_match('#/wp-(admin|login|includes|json|cron)(/|\.php|$)#i', $source)) return false;
         } else {
             $source = trim((string) $source);
             if ($source === '') return false;
@@ -473,6 +480,7 @@ class BPS_Redirects {
                 $clean['source'] = '/' . ltrim($clean['source'], '/');
                 $clean['source'] = rtrim($clean['source'], '/') . '/';
                 if ($clean['source'] === '/') return false;
+                if (preg_match('#/wp-(admin|login|includes|json|cron)(/|\.php|$)#i', $clean['source'])) return false;
             } else {
                 $clean['source'] = trim($clean['source']);
                 if ($clean['source'] === '') return false;

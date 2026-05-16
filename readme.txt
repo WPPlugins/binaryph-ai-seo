@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 6.9
 Requires PHP: 8.0
-Stable tag: 2.6.3
+Stable tag: 2.6.4
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -94,6 +94,13 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.6.4 =
+* Performance: Eliminated an N+1 database query storm in the Orphan Detector by fetching post content in bulk and caching URL resolutions.
+* Fix: Resolved an infinite retry loop in the 1-Click Optimizer where unfixable orphan pages would permanently stall the queue.
+* Fix: Protected core WordPress system paths (e.g. /wp-admin/, /wp-login.php, /wp-json/) from being accidentally redirected or logged as 404 noise.
+* Fix: Corrected an undefined variable warning in the background cron worker.
+* Enhancement: Explicit UI toggles added for granular Settings → Automation control.
 
 = 2.1.1 =
 * Migration: Rank Math and Yoast term-level SEO (focus keyword, search snippet, SEO title, canonical, noindex on every category/tag/custom taxonomy term) is now copied into BinaryPH's term meta. Previously term archives reverted to defaults after switching to Standalone.
