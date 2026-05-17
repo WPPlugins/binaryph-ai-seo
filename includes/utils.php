@@ -152,12 +152,13 @@ function bps_get_field($post_id, $field, $adapter = null) {
     return method_exists($adapter, $getter) ? $adapter->$getter($post_id) : '';
 }
 
-function bps_strip_for_prompt($text) {
+function bps_strip_for_prompt($text, $max = 200) {
     $text = wp_strip_all_tags((string) $text);
     $text = preg_replace('/\s+/u', ' ', $text);
     $text = trim($text);
-    if (function_exists('mb_substr')) return mb_substr($text, 0, 200);
-    return substr($text, 0, 200);
+    $max = max(1, (int) $max);
+    if (function_exists('mb_substr')) return mb_substr($text, 0, $max);
+    return substr($text, 0, $max);
 }
 
 function bps_clean_ai_response($text) {

@@ -260,11 +260,48 @@
     bindDropzone('bps-settings-dropzone', 'bps-settings-file', 'bps-settings-json');
 
     // ----- Orphans + link suggestions -----
-    function renderSuggestions(cell, sugs, headingHtml, emptyMsg) {
+    // Renders the suggestion list with a per-row "Apply" button + a status banner above.
+    //   meta.autolinked  — number of source posts the SERVER already wired during the call
+    //                      (only > 0 when the global Orphan auto-link toggle is on)
+    //   meta.autolink_on — current state of the global Orphan auto-link toggle
+    //   meta.orphanId    — the orphan post id, threaded into per-row Apply buttons so they
+    //                      know which orphan↔source pair to wire
+    function renderSuggestions(cell, sugs, headingHtml, emptyMsg, meta) {
+        meta = meta || {};
         if (!sugs.length) { cell.innerHTML = '<em class="bps-card-meta">' + emptyMsg + '</em>'; return; }
-        var html = '<div class="bps-card-meta">' + headingHtml + '</div><ul class="bps-orphan-sug-list">';
+        var html = '';
+
+        // Status banner — make the silent server-side wiring visible to the user.
+        if (meta.autolinked > 0) {
+            html += '<div class="bps-orphan-apply-banner" data-state="success">'
+                +    '<strong>✓ Auto-linked from ' + meta.autolinked + ' source post' + (meta.autolinked === 1 ? '' : 's') + '.</strong> '
+                +    '<span class="bps-card-meta">Search engines now see this page as no longer orphaned. Reload the dashboard for an updated count.</span>'
+                +  '</div>';
+        } else if (meta.autolink_on) {
+            html += '<div class="bps-orphan-apply-banner" data-state="info">'
+                +    '<span class="bps-card-meta">Auto-link is on but the top candidates are already at their per-source cap. Pick another source below and click <strong>Apply</strong>, or run <strong>Wire up all orphans</strong> for full-site coverage.</span>'
+                +  '</div>';
+        } else {
+            html += '<div class="bps-orphan-apply-banner" data-state="warn">'
+                +    '<strong>Orphan auto-link is off.</strong> '
+                +    '<span class="bps-card-meta">Click <strong>Apply</strong> on a suggestion below to turn the feature on and wire that source post. The orphan stops being an orphan as soon as one inbound link renders.</span>'
+                +  '</div>';
+        }
+
+        html += '<div class="bps-card-meta">' + headingHtml + '</div><ul class="bps-orphan-sug-list">';
         sugs.forEach(function (s) {
-            html += '<li><a href="' + esc(s.url) + '" target="_blank">' + esc(s.title) + '</a> — anchor: <strong>' + esc(s.anchor) + '</strong> <span class="bps-card-meta">(' + esc(s.reason) + ')</span></li>';
+            var sid = parseInt(s.id, 10) || 0;
+            var anchor = s.anchor ? ' — anchor: <strong>' + esc(s.anchor) + '</strong>' : '';
+            var reason = s.reason ? ' <span class="bps-card-meta">(' + esc(s.reason) + ')</span>' : '';
+            var applyBtn = (sid > 0 && meta.orphanId > 0)
+                ? '<button type="button" class="bps-btn bps-orphan-apply-one" data-source-id="' + sid + '" data-orphan-id="' + meta.orphanId + '">Apply</button>'
+                : '';
+            html += '<li>'
+                +     '<div class="bps-orphan-sug-text">'
+                +       '<a href="' + esc(s.url) + '" target="_blank">' + esc(s.title) + '</a>' + anchor + reason
+                +     '</div>'
+                +     applyBtn
+                +   '</li>';
         });
         html += '</ul>';
         cell.innerHTML = html;
@@ -286,16 +323,72 @@
     }
 
     function runOrphanSuggestions(btn, endpoint, busyMsg, headingHtml, emptyMsg, data) {
-        var id = btn.dataset.id;
+        var id = parseInt(btn.dataset.id, 10) || 0;
         var cell = showResultRow(id);
         if (!cell) return;
         btn.disabled = true; btn.setAttribute('aria-busy', 'true');
         cell.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> ' + busyMsg + '</div>';
         BPS.rest(endpoint + id, { method: 'POST', data: data || {} })
-            .then(function (res) { renderSuggestions(cell, res.suggestions || [], headingHtml, emptyMsg); })
+            .then(function (res) {
+                renderSuggestions(cell, res.suggestions || [], headingHtml, emptyMsg, {
+                    orphanId:    id,
+                    autolinked:  parseInt((res && res.autolinked) || 0, 10),
+                    autolink_on: !!(res && res.autolink_on),
+                });
+                // Sync the row pill so the table also reflects wired state without expanding.
+                var row = document.querySelector('#bps-orphans-table tbody tr[data-id="' + id + '"]');
+                if (row) {
+                    var wired = parseInt((res && res.autolinked) || 0, 10);
+                    if (wired > 0) setRowPill(row, 'saved', '✓ wired ' + wired);
+                    else if ((res && res.suggestions || []).length) setRowPill(row, 'ready', (res.suggestions.length) + ' suggested');
+                    else setRowPill(row, 'failed', 'no matches');
+                }
+            })
             .catch(function (err) { cell.innerHTML = '<div style="color:var(--bps-error)">' + esc(err.message || 'Request failed') + '</div>'; })
             .then(function () { btn.disabled = false; btn.removeAttribute('aria-busy'); });
     }
+
+    // Per-suggestion Apply — wires the source→orphan auto-link via the /orphans/wire-one
+    // endpoint. Also enables the global toggle on first click so the rendered output actually
+    // shows up on the front-end (otherwise the meta would be written but the_content filter
+    // would skip it).
+    document.addEventListener('click', function (e) {
+        var applyBtn = e.target.closest('.bps-orphan-apply-one');
+        if (!applyBtn) return;
+        var sourceId = parseInt(applyBtn.dataset.sourceId, 10) || 0;
+        var orphanId = parseInt(applyBtn.dataset.orphanId, 10) || 0;
+        if (!sourceId || !orphanId) return;
+        applyBtn.disabled = true; applyBtn.setAttribute('aria-busy', 'true');
+        var origText = applyBtn.textContent;
+        applyBtn.textContent = '…';
+        BPS.rest('/orphans/wire-one', { method: 'POST', data: { source_id: sourceId, orphan_id: orphanId, enable: true } })
+            .then(function (r) {
+                if (r && r.ok) {
+                    applyBtn.textContent = '✓ Applied';
+                    applyBtn.classList.add('bps-btn-success');
+                    var msg = r.enabled_now
+                        ? 'Auto-link enabled and source post wired'
+                        : 'Source post wired';
+                    BPS.toast(msg, 'success');
+                    // Update the orphan row pill so the table reflects the new state without a reload.
+                    var row = document.querySelector('#bps-orphans-table tbody tr[data-id="' + orphanId + '"]');
+                    if (row) setRowPill(row, 'saved', '✓ wired');
+                } else if (r && r.source_at_cap) {
+                    applyBtn.textContent = 'Source full';
+                    BPS.toast('That source post is already at its 5-target cap — try another suggestion.', 'warning');
+                } else {
+                    applyBtn.textContent = origText;
+                    applyBtn.disabled = false;
+                    BPS.toast('Apply failed', 'error');
+                }
+            })
+            .catch(function (err) {
+                applyBtn.textContent = origText;
+                applyBtn.disabled = false;
+                BPS.toast((err && err.message) || 'Apply failed', 'error');
+            })
+            .then(function () { applyBtn.removeAttribute('aria-busy'); });
+    });
 
     document.addEventListener('click', function (e) {
         var aiBtn = e.target.closest('.bps-orphan-suggest');
@@ -354,13 +447,25 @@
         if (emptyEl) emptyEl.textContent = String(empty);
     }
 
-    function applyResultToRow(id, sugs, heading, emptyMsg) {
+    // Bulk renderer — threads the orphan id (and autolink state read from the table data
+    // attribute) through so per-suggestion Apply buttons still work for rows populated by
+    // bulk runs. Bulk endpoints don't return per-orphan autolinked count, so we leave that
+    // as 0 — the banner will say "click Apply" or "auto-link on" accordingly.
+    function applyResultToRow(id, sugs, heading, emptyMsg, extra) {
         var row = document.querySelector('#bps-orphans-table tbody tr[data-id="' + id + '"]');
         var cell = showResultRow(id);
         var hasSugs = Array.isArray(sugs) && sugs.length > 0;
-        if (cell) renderSuggestions(cell, sugs || [], heading, emptyMsg);
+        var bar = document.getElementById('bps-orphan-bulk-bar');
+        var autolinkOn = bar ? bar.dataset.autolink === '1' : false;
+        var meta = Object.assign({
+            orphanId:    id,
+            autolinked:  0,
+            autolink_on: autolinkOn,
+        }, extra || {});
+        if (cell) renderSuggestions(cell, sugs || [], heading, emptyMsg, meta);
         if (row) {
-            if (hasSugs) setRowPill(row, 'ready', sugs.length + ' suggested');
+            if (meta.autolinked > 0) setRowPill(row, 'saved', '✓ wired ' + meta.autolinked);
+            else if (hasSugs) setRowPill(row, 'ready', sugs.length + ' suggested');
             else setRowPill(row, 'failed', 'no matches');
         }
         return hasSugs;
@@ -455,7 +560,11 @@
             if (cell) cell.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> Asking AI…</div>';
             BPS.rest('/ai/internal-links/' + id, { method: 'POST', data: { mode: 'ai' } })
                 .then(function (res) {
-                    if (applyResultToRow(id, (res && res.suggestions) || [], heading, emptyMsg)) found++;
+                    var meta = {
+                        autolinked:  parseInt((res && res.autolinked) || 0, 10),
+                        autolink_on: !!(res && res.autolink_on),
+                    };
+                    if (applyResultToRow(id, (res && res.suggestions) || [], heading, emptyMsg, meta)) found++;
                     else emptyCount++;
                 })
                 .catch(function (err) {

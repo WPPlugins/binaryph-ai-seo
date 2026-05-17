@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 /**
- * Thin AI feature helpers — build prompts and dispatch through bps_call_ai_provider().
+ * Thin AI feature helpers — build prompts and dispatch through bps_call_ai().
  * All features here run on the user's own AI account via the provider configured
  * under Settings → AI Providers.
  */
@@ -15,10 +15,19 @@ class BPS_AI_Helpers {
         return function_exists('bps_has_any_provider_configured') ? bps_has_any_provider_configured() : true;
     }
 
+    /**
+     * Dispatch a prompt to the configured provider via the canonical bps_call_ai()
+     * gateway. Earlier versions called a `bps_call_ai_provider()` that never
+     * existed, so every helper-based AI feature (FAQ, slug, readability, orphan
+     * AI suggestions) silently failed both inline and in cron. The $max_tokens
+     * arg is kept in the signature for source-compat with older callers but is
+     * unused — bps_call_ai handles provider-specific limits internally.
+     */
     private static function call($prompt, $max_tokens = 600) {
+        unset($max_tokens);
         $platform = get_option('bps_default_ai', 'pollinations');
-        if (function_exists('bps_call_ai_provider')) {
-            $r = bps_call_ai_provider($platform, $prompt, $max_tokens);
+        if (function_exists('bps_call_ai')) {
+            $r = bps_call_ai($prompt, $platform);
             return is_string($r) ? $r : '';
         }
         return '';
@@ -63,7 +72,7 @@ class BPS_AI_Helpers {
     public static function optimize_slug($post_id) {
         $post = get_post($post_id);
         if (!$post) return '';
-        $kw = function_exists('bps_get_focus_kw') ? bps_get_focus_kw($post_id) : '';
+        $kw = function_exists('bps_get_field') ? bps_get_field($post_id, 'focus_kw') : '';
         $title = $post->post_title;
 
         $prompt = "Suggest the BEST URL slug for this post. Rules: lowercase, hyphen-separated, 3-7 words, " .

@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 6.9
 Requires PHP: 8.0
-Stable tag: 2.6.4
+Stable tag: 2.6.6
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -94,6 +94,19 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.6.6 =
+* New: Apply button on every orphan-pages suggestion (Tools → Orphans). Click "Find similar pages" or "AI suggestions" and each row now has its own **Apply** action that wires the source-post → orphan auto-link and (on first use) enables the global Orphan auto-link feature. No more guessing whether suggestions were already wired or not.
+* New: status banner above each suggestion list — clearly states **✓ Auto-linked from N source post(s)** when the server already wired the link during the call, or **Auto-link is off — click Apply to enable & wire** when the toggle is disabled. The orphan row pill also flips to **✓ wired N** so the table reflects state without expanding the row.
+* New: Copy-link button on every AI internal-link suggestion in the post metabox. Click it and `<a href="…">anchor</a>` lands on your clipboard, ready to paste wherever the anchor text fits naturally in the post body. Editor-agnostic — works for Gutenberg, Classic Editor, and page builders.
+* New REST endpoint: `POST /bps/v1/orphans/wire-one` — wires a single source → orphan auto-link from the Tools page Apply button. Caps + capability checks honored.
+
+= 2.6.5 =
+* Fix: AI suggestions for orphan pages (both the per-row "AI suggestions" button and the "AI suggestions for all" bulk action) now actually call the configured provider. The helper class was dispatching to a function that never existed (`bps_call_ai_provider`), so every AI-driven helper — orphan suggestions, AI FAQ extraction, AI slug optimizer, AI readability — silently returned empty. Now routed through the canonical `bps_call_ai()` gateway.
+* Fix: scheduled automation now correctly fills orphan-page AI suggestions when "Orphan pages" is set to AI mode (same underlying helper fix — the cron worker was hitting the same broken code path).
+* Fix: AI FAQ extraction and AI readability scoring were silently truncating post content to 200 characters before sending to the provider (the helper passed a `$max = 4000` argument that the underlying `bps_strip_for_prompt()` ignored). `bps_strip_for_prompt()` now honors the optional length argument, so AI helpers get the intended 4000-character context.
+* Fix: AI slug optimizer was always sending an empty focus-keyword in its prompt because it called a non-existent `bps_get_focus_kw()` helper. Now reads the focus keyword via the same path the heuristic version uses.
+* Fix: overlapping text/toggle in Settings → Schema, Tracking & Verification, and Links. A legacy 36×20px `.bps-switch` rule (used by the per-row Active toggle on the Redirects page) was crushing the v2.1 switch component (which carries inline text), causing the label to overlap the track.
 
 = 2.6.4 =
 * Performance: Eliminated an N+1 database query storm in the Orphan Detector by fetching post content in bulk and caching URL resolutions.

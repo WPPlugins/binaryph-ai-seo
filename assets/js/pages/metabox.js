@@ -175,20 +175,64 @@
             return;
         }
 
-        // Internal links
+        // Internal links — each suggestion gets a "Copy link HTML" button that puts
+        // <a href="URL">anchor</a> on the clipboard. Editor-agnostic apply path: works for
+        // Gutenberg, Classic Editor, page builders, anything — the user pastes wherever
+        // they want the link to live in the post body.
         var iBtn = e.target.closest('.bps-ai-internal');
         if (iBtn) {
             aiBusy(iBtn, true, 'Searching'); aiThinking('Searching your content for relevant links…');
             BPS.rest('/ai/internal-links/' + iBtn.dataset.id, { method: 'POST', data: { mode: (window.bpsCore && window.bpsCore.opt_mode) || 'heuristic' } }).then(function (r) {
                 var sugs = (r && r.suggestions) || [];
                 if (!sugs.length) { showAi('<em>No good link candidates found.</em>'); return; }
-                var html = '<strong>Suggested links to add:</strong><ul style="margin:6px 0 0">';
-                sugs.forEach(function (s) {
-                    html += '<li><a href="' + escHtml(s.url) + '" target="_blank">' + escHtml(s.title) + '</a> — anchor <code>' + escHtml(s.anchor) + '</code> <span class="bps-card-meta">(' + escHtml(s.reason) + ')</span></li>';
+                var html = '<strong>Suggested links to add:</strong>'
+                    + '<p class="bps-card-meta" style="margin:4px 0 6px">Click <strong>Copy link</strong> on a row, then paste into the post body where the anchor text fits naturally.</p>'
+                    + '<ul class="bps-ai-internal-list" style="list-style:none;padding-left:0;margin:6px 0 0">';
+                sugs.forEach(function (s, idx) {
+                    html += '<li style="display:flex;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--bps-border);border-radius:6px;margin-bottom:4px">'
+                        +     '<div style="flex:1;min-width:0;line-height:1.45">'
+                        +       '<a href="' + escHtml(s.url) + '" target="_blank">' + escHtml(s.title) + '</a>'
+                        +       ' — anchor <code>' + escHtml(s.anchor) + '</code>'
+                        +       ' <span class="bps-card-meta">(' + escHtml(s.reason) + ')</span>'
+                        +     '</div>'
+                        +     '<button type="button" class="bps-btn bps-ai-internal-copy" '
+                        +       'data-url="' + escHtml(s.url) + '" '
+                        +       'data-anchor="' + escHtml(s.anchor || s.title) + '">Copy link</button>'
+                        +   '</li>';
                 });
                 html += '</ul>';
                 showAi(html);
             }).catch(handleAiError).then(function () { aiBusy(iBtn, false); });
+            return;
+        }
+
+        // Copy-link buttons (delegated inside the AI result container).
+        var copyBtn = e.target.closest('.bps-ai-internal-copy');
+        if (copyBtn) {
+            var url = copyBtn.dataset.url || '';
+            var anchor = copyBtn.dataset.anchor || url;
+            var snippet = '<a href="' + url + '">' + anchor + '</a>';
+            var done = function (ok) {
+                var orig = copyBtn.dataset.origText || copyBtn.textContent;
+                copyBtn.dataset.origText = orig;
+                copyBtn.textContent = ok ? '✓ Copied' : '✗ Copy failed';
+                if (ok) BPS.toast('Link HTML copied — paste into the post body', 'success');
+                else BPS.toast('Could not copy — your browser blocked clipboard access', 'error');
+                setTimeout(function () { copyBtn.textContent = orig; }, 1800);
+            };
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(snippet).then(function () { done(true); }, function () { done(false); });
+            } else {
+                // Fallback for older browsers without async clipboard API.
+                try {
+                    var ta = document.createElement('textarea');
+                    ta.value = snippet; ta.style.position = 'fixed'; ta.style.opacity = '0';
+                    document.body.appendChild(ta); ta.select();
+                    var ok = document.execCommand('copy');
+                    document.body.removeChild(ta);
+                    done(ok);
+                } catch (_) { done(false); }
+            }
             return;
         }
     });

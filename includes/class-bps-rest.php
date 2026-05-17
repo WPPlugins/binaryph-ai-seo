@@ -320,6 +320,7 @@ class BPS_REST {
                     'suggestions' => array_slice($sugs, 0, 5),
                     'mode'        => $mode,
                     'autolinked'  => $wired,
+                    'autolink_on' => $autolink_on,
                 ]);
             },
         ]);
@@ -352,7 +353,11 @@ class BPS_REST {
                 if ($autolink_on && !empty($pool)) {
                     $wired = (int) BPS_Orphan_Autolink::ensure_targets($id, $pool);
                 }
-                return rest_ensure_response(['suggestions' => $display, 'autolinked' => $wired]);
+                return rest_ensure_response([
+                    'suggestions' => $display,
+                    'autolinked'  => $wired,
+                    'autolink_on' => $autolink_on,
+                ]);
             },
         ]);
         register_rest_route(self::NS, '/orphans/similar/bulk', [
@@ -399,6 +404,38 @@ class BPS_REST {
                 $offset = (int) $req->get_param('offset');
                 $size   = (int) $req->get_param('size') ?: 25;
                 return rest_ensure_response(BPS_Orphan_Detector::wire_step($offset, $size));
+            },
+        ]);
+
+        // Per-row "Apply" — wires a single source-post → orphan auto-link from the Tools page.
+        // Also enables the autolink feature on first apply (otherwise the meta would be
+        // written but never render). Returns autolink_on so the JS can flip its UI state.
+        register_rest_route(self::NS, '/orphans/wire-one', [
+            'methods' => 'POST',
+            'permission_callback' => [__CLASS__, 'permission'],
+            'callback' => function ($req) {
+                $orphan_id = (int) $req->get_param('orphan_id');
+                $source_id = (int) $req->get_param('source_id');
+                if ($orphan_id <= 0 || $source_id <= 0) {
+                    return new WP_Error('bad_request', 'Missing orphan_id or source_id', ['status' => 400]);
+                }
+                if (!current_user_can('edit_post', $source_id)) {
+                    return new WP_Error('forbidden', 'Cannot edit source post', ['status' => 403]);
+                }
+                $enable = (bool) $req->get_param('enable');
+                $was_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
+                if ($enable && !$was_on) {
+                    update_option('bps_orphan_autolink_enabled', '1');
+                }
+                $added = class_exists('BPS_Orphan_Autolink')
+                    ? (bool) BPS_Orphan_Autolink::add_target($source_id, $orphan_id)
+                    : false;
+                return rest_ensure_response([
+                    'ok'             => $added,
+                    'autolink_on'    => class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled(),
+                    'enabled_now'    => $enable && !$was_on,
+                    'source_at_cap'  => !$added,
+                ]);
             },
         ]);
 

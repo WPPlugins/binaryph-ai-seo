@@ -256,9 +256,14 @@
 .bps-redirects-table .bps-col-cb { width: 28px; text-align: center; }
 .bps-redirects-table th, .bps-redirects-table td { vertical-align: middle; }
 
-/* iOS-style switch — used for the per-row Active toggle and any future opt-in toggles. */
-.bps-switch { position: relative; display: inline-block; width: 36px; height: 20px; vertical-align: middle; }
-.bps-switch input { opacity: 0; width: 0; height: 0; }
+/* iOS-style mini switch — per-row Active toggle in the Redirects table. Scoped via the
+   inner `.bps-switch-slider` element so it does not clobber the v2.1 `.bps-switch` (which
+   carries a `.bps-switch-track` plus inline text). Without this scoping the legacy 36×20
+   inline-block sizing crushes every toggle in Settings → Schema / Tracking / Links and
+   the text label overlaps the track. */
+.bps-switch:has(> .bps-switch-slider) { position: relative; display: inline-block; width: 36px; height: 20px; vertical-align: middle; }
+.bps-switch > .bps-switch-slider ~ input,
+.bps-switch:has(> .bps-switch-slider) input { opacity: 0; width: 0; height: 0; }
 .bps-switch-slider {
     position: absolute; cursor: pointer; inset: 0;
     background-color: #d1d5db;
@@ -1070,8 +1075,14 @@
 /* ============================================================== */
 
 /* === Toggle switch === */
+/* Width/height auto + vertical-align baseline overrides the legacy `.bps-switch` block
+   above (36×20px, inline-block) on browsers that don't support :has() — that block was
+   sized for a track-only label, but this label also carries inline text. Without the
+   explicit reset, the text and the track collided inside Settings → Schema / Tracking /
+   Links. */
 .bps-switch {
     display: inline-flex; align-items: center; gap: var(--bps-s-3);
+    width: auto; height: auto; vertical-align: baseline;
     cursor: pointer; user-select: none;
 }
 .bps-switch input[type="checkbox"] {
@@ -1305,7 +1316,41 @@
     font-size: var(--bps-fs-md);
 }
 .bps-orphan-row-pill { margin-left: 8px; font-size: var(--bps-fs-xs); vertical-align: middle; }
-.bps-orphan-sug-list { margin: 6px 0 0; padding-left: 20px; }
+.bps-orphan-sug-list { margin: 6px 0 0; padding-left: 0; list-style: none; }
+.bps-orphan-sug-list > li {
+    display: flex; align-items: center; gap: var(--bps-s-3);
+    padding: 8px 10px; margin-bottom: 6px;
+    background: var(--bps-surface);
+    border: 1px solid var(--bps-border);
+    border-radius: var(--bps-radius-md);
+}
+.bps-orphan-sug-list .bps-orphan-sug-text { flex: 1; min-width: 0; line-height: 1.5; }
+.bps-orphan-sug-list .bps-orphan-apply-one { flex: 0 0 auto; white-space: nowrap; }
+.bps-orphan-sug-list .bps-orphan-apply-one.bps-btn-success {
+    background: var(--bps-success-soft); color: var(--bps-success);
+    border-color: var(--bps-success); cursor: default;
+}
+/* Apply banner — surfaces the silent server-side wiring so users know whether their click
+   already fixed the orphan or whether they still need to hit Apply on a row. */
+.bps-orphan-apply-banner {
+    margin: 0 0 10px; padding: 8px 12px;
+    border-radius: var(--bps-radius-md);
+    border: 1px solid var(--bps-border);
+    background: var(--bps-surface-2);
+    line-height: 1.45;
+}
+.bps-orphan-apply-banner[data-state="success"] {
+    background: var(--bps-success-soft);
+    border-color: var(--bps-success);
+}
+.bps-orphan-apply-banner[data-state="warn"] {
+    background: var(--bps-warning-soft, #fef3c7);
+    border-color: var(--bps-warning, #d97706);
+}
+.bps-orphan-apply-banner[data-state="info"] {
+    background: var(--bps-primary-soft);
+    border-color: var(--bps-primary);
+}
 
 /* === Optimize modal — per-feature picker === */
 /* Modal height was ~800px on the dashboard's per-feature picker — users had to zoom out
