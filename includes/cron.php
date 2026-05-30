@@ -93,7 +93,7 @@ function bps_run_automation($context = 'cron') {
     // The cron's job is to do the AI work that the inline optimizer deferred. It also still
     // does heuristic fills for posts that have appeared since the last inline run (new content).
     $features = class_exists('BPS_Optimizer') ? BPS_Optimizer::resolve_features() : [
-        'focus_kw' => 'heuristic', 'meta_desc' => 'heuristic',
+        'focus_kw' => 'heuristic', 'meta_desc' => 'heuristic', 'seo_title' => 'heuristic',
         'image_alt' => 'heuristic', 'orphans' => 'off',
     ];
 

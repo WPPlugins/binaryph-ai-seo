@@ -37,8 +37,8 @@ class BPS_Assets {
             'sched_max'    => max(1, (int) get_option('bps_max_api_calls_per_run', 10)),
             'opt_mode'     => get_option('bps_optimizer_ai_mode', 'heuristic'),
             'opt_features' => class_exists('BPS_Optimizer') ? BPS_Optimizer::resolve_features() : [
-                'focus_kw' => 'heuristic', 'meta_desc' => 'heuristic',
-                'image_alt' => 'heuristic', 'orphans' => 'heuristic',
+                'focus_kw' => 'heuristic', 'meta_desc' => 'heuristic', 'seo_title' => 'heuristic',
+                'image_alt' => 'heuristic', 'orphans' => 'off',
             ],
             'autolink'     => [
                 'enabled' => get_option('bps_orphan_autolink_enabled', '0') === '1',

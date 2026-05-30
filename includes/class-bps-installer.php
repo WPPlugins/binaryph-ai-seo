@@ -52,7 +52,7 @@ class BPS_Installer {
             if (version_compare($current, '2.2.7', '<') && get_option('bps_opt_features', '__bps_unset') === '__bps_unset') {
                 $legacy_mode = get_option('bps_optimizer_ai_mode', 'heuristic');
                 if (!in_array($legacy_mode, ['heuristic', 'ai'], true)) $legacy_mode = 'heuristic';
-                $features = ['focus_kw' => $legacy_mode, 'meta_desc' => $legacy_mode, 'image_alt' => $legacy_mode, 'orphans' => $legacy_mode];
+                $features = ['focus_kw' => $legacy_mode, 'meta_desc' => $legacy_mode, 'seo_title' => $legacy_mode, 'image_alt' => $legacy_mode, 'orphans' => $legacy_mode];
                 update_option('bps_opt_features', $features);
             }
 

@@ -17,6 +17,14 @@ class BPS_Sitemap {
             return;
         }
 
+        // Native/Override + a third-party SEO plugin still active = duplicate-tag conflict. That
+        // plugin owns its sitemap (AIOSEO even serves it at the same /sitemap.xml, which our
+        // top-priority rewrite would otherwise shadow), so defer ours too — mirroring the
+        // head-tag fail-safe instead of serving a competing/colliding sitemap.
+        if (BPS_Adapter_Factory::has_third_party_conflict()) {
+            return;
+        }
+
         add_filter('wp_sitemaps_enabled', '__return_false');
         add_action('init', [__CLASS__, 'rewrite']);
         add_action('init', [__CLASS__, 'maybe_flush'], 99);
@@ -33,7 +41,11 @@ class BPS_Sitemap {
 
     public static function rewrite() {
         add_rewrite_rule('^sitemap\.xml$', 'index.php?bps_sitemap=index', 'top');
-        add_rewrite_rule('^sitemap-([a-z]+)-(\d+)\.xml$', 'index.php?bps_sitemap=feed&bps_sitemap_type=$matches[1]&bps_sitemap_page=$matches[2]', 'top');
+        // Capture [a-z0-9_-]+ for the type so custom post types added via the
+        // `bps_sitemap_post_types` filter (e.g. product_variation, my-cpt, event2) route
+        // correctly — the old [a-z]+ left those advertised in the index but unroutable, so
+        // they 404'd as HTML. The type is still validated against types() in maybe_serve().
+        add_rewrite_rule('^sitemap-([a-z0-9_-]+)-(\d+)\.xml$', 'index.php?bps_sitemap=feed&bps_sitemap_type=$matches[1]&bps_sitemap_page=$matches[2]', 'top');
     }
 
     public static function maybe_serve() {

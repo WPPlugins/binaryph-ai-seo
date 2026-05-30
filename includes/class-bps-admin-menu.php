@@ -33,12 +33,16 @@ class BPS_Admin_Menu {
         add_submenu_page('binaryph-seo', __('Tools', 'binaryph-ai-seo'), __('Tools', 'binaryph-ai-seo'), $cap, 'binaryph-seo-tools', ['BPS_Page_Tools', 'render']);
         add_submenu_page('binaryph-seo', __('Settings', 'binaryph-ai-seo'), __('Settings', 'binaryph-ai-seo'), $cap, 'binaryph-seo-settings', ['BPS_Page_Settings', 'render']);
 
-        // Hidden: setup wizard
-        add_submenu_page(null, __('Setup', 'binaryph-ai-seo'), __('Setup', 'binaryph-ai-seo'), $cap, 'binaryph-seo-setup', ['BPS_Setup_Wizard', 'render']);
+        // Hidden: setup wizard. Empty-string parent (not null) registers the page without a
+        // visible menu entry while avoiding the PHP 8.1+ "passing null to non-nullable" notices
+        // WordPress core emits when it runs plugin_basename()/string ops on a null parent slug.
+        // get_plugin_page_hookname() treats '' and null identically (both yield
+        // "admin_page_binaryph-seo-setup"), so the admin.php?page= route is unchanged.
+        add_submenu_page('', __('Setup', 'binaryph-ai-seo'), __('Setup', 'binaryph-ai-seo'), $cap, 'binaryph-seo-setup', ['BPS_Setup_Wizard', 'render']);
 
         // Backward-compat hidden routes that redirect to new pages.
         foreach (['binaryph-ai-seo', 'binaryph-ai-seo-api', 'binaryph-ai-seo-posts', 'binaryph-ai-seo-pages', 'binaryph-ai-seo-products', 'binaryph-ai-seo-schedule'] as $legacy) {
-            add_submenu_page(null, '', '', $cap, $legacy, function () {});
+            add_submenu_page('', '', '', $cap, $legacy, function () {});
         }
     }
 

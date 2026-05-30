@@ -101,6 +101,18 @@ class BPS_Redirects {
                 $req_raw = self::current_raw_path();
                 $replaced = @preg_replace($pattern, $target, $req_raw);
                 if ($replaced === null) return; // bad regex — fail closed (don't redirect)
+                // Loop guard: if the substituted same-site target STILL matches this rule's
+                // own pattern, the redirect target would re-trigger the same rule on the next
+                // request and loop forever (e.g. source ~^/p/(.*)$~ with target /p/$1-x).
+                // Bail instead of sending the browser into a redirect loop. Cross-site targets
+                // leave this WordPress install entirely, so they can't loop back here.
+                $rep_parts = wp_parse_url($replaced);
+                $rep_host  = $rep_parts['host'] ?? '';
+                $home_host = wp_parse_url(home_url(), PHP_URL_HOST);
+                if (($rep_host === '' || strcasecmp($rep_host, (string) $home_host) === 0)
+                    && @preg_match($pattern, (string) ($rep_parts['path'] ?? $replaced))) {
+                    return;
+                }
                 $target = $replaced;
             }
         }
@@ -186,8 +198,18 @@ class BPS_Redirects {
         $query = (isset($_SERVER['QUERY_STRING']) && $_SERVER['QUERY_STRING'] !== '')
             ? '?' . wp_unslash($_SERVER['QUERY_STRING']) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- regex match only; never echoed/stored.
             : '';
+        // Test both the raw path and a trailing-slash-stripped variant. maybe_log_404()
+        // stores URLs via current_path(), which appends a trailing slash, so $-anchored
+        // extension patterns (\.zip$, /.htaccess$) would never match a probe like
+        // /backup.zip (stored as /backup.zip/) without this. Stripping one trailing slash
+        // doesn't hurt the directory patterns, which match an interior "/dir/" substring.
+        $paths = [$url];
+        $deslashed = ($url !== '/') ? rtrim((string) $url, '/') : $url;
+        if ($deslashed !== $url && $deslashed !== '') $paths[] = $deslashed;
         foreach ($patterns as $p) {
-            if (@preg_match($p, $url)) return true;
+            foreach ($paths as $candidate) {
+                if (@preg_match($p, $candidate)) return true;
+            }
             if ($query !== '' && @preg_match($p, $query)) return true;
         }
         return false;

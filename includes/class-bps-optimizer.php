@@ -497,10 +497,15 @@ class BPS_Optimizer {
         $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
         $sugs = null;
         $cached = get_post_meta($post_id, '_bps_orphan_suggestions', true);
-        if (is_array($cached) && ($cached['mode'] ?? '') === $mode
+        $cache_fresh = is_array($cached) && ($cached['mode'] ?? '') === $mode
             && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS
-            && is_array($cached['suggestions'] ?? null)) {
-            if ($autolink_on && empty($cached['autolink_attempted'])) {
+            && is_array($cached['suggestions'] ?? null);
+        if ($cache_fresh) {
+            // Only the HEURISTIC cache needs re-fetching when autolink is newly on: its list
+            // was truncated to 5 and ensure_targets wants the larger fallback pool. The AI
+            // cache's 3-5 picks are authoritative, so reuse them — re-calling the provider
+            // here just to "upgrade the pool" would re-bill for an identical ranking.
+            if ($autolink_on && empty($cached['autolink_attempted']) && $mode === 'heuristic') {
                 $sugs = null; // old cache truncated to 5; force upgrade to full pool
             } else {
                 $sugs = array_values($cached['suggestions']);
@@ -520,6 +525,10 @@ class BPS_Optimizer {
                 'suggestions' => $sugs,
                 'autolink_attempted' => $autolink_on,
             ]);
+        } elseif ($autolink_on && empty($cached['autolink_attempted'])) {
+            // We reused the cached suggestions under autolink-on (no re-fetch). Mark the cache
+            // as attempted so build_queue stops re-queuing this orphan every run.
+            update_post_meta($post_id, '_bps_orphan_suggestions', array_merge($cached, ['autolink_attempted' => true]));
         }
 
         $autolinked = class_exists('BPS_Orphan_Autolink')

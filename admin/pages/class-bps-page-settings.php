@@ -547,7 +547,7 @@ class BPS_Page_Settings {
         $default = BPS_Presets::checkbox_default($key);
         ?>
         <div class="bps-form-row">
-            <label><input type="checkbox" name="<?php echo esc_attr($key); ?>" value="1" <?php checked(get_option($key, $default), '1'); ?>> <?php echo esc_html($label); ?></label>
+            <label><input type="checkbox" id="<?php echo esc_attr($key); ?>" name="<?php echo esc_attr($key); ?>" value="1" <?php checked(get_option($key, $default), '1'); ?>> <?php echo esc_html($label); ?></label>
             <?php if ($desc): ?><p class="description"><?php echo esc_html($desc); ?></p><?php endif; ?>
         </div>
         <?php

@@ -168,7 +168,10 @@ class BPS_Schema_Extra {
         if (!empty($r['steps']) && is_array($r['steps'])) {
             $out['recipeInstructions'] = array_map(function ($t) { return ['@type' => 'HowToStep', 'text' => trim($t)]; }, array_filter(array_map('trim', $r['steps'])));
         }
-        return $out;
+        // Drop empty/false values so a recipe post without a featured image doesn't emit
+        // "image": false (Google rejects it) and an empty description/excerpt is omitted —
+        // matches the array_filter the event/course/jobposting/product emitters already use.
+        return array_filter($out, function ($v) { return $v !== null && $v !== '' && $v !== false; });
     }
 
     /* ---------------- Event ---------------- */

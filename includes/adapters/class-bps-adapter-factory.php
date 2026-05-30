@@ -14,31 +14,50 @@ class BPS_Adapter_Factory {
     /**
      * True when our Native adapter is the primary writer AND a third-party SEO
      * plugin is still active and emitting its own head tags. In this state we
-     * suppress our canonical / OG / schema / meta-description / robots output
-     * to prevent duplicate tags on the page. Checking `primary() instanceof
+     * suppress our canonical / OG / schema / meta-description / robots / sitemap
+     * output to prevent duplicate tags on the page. Checking `primary() instanceof
      * BPS_Native_Adapter` instead of just the mode handles the edge case where
      * a power-user has forced `bps_seo_target` to a third-party adapter.
+     *
+     * Detection uses detected_seo_plugin() (broader than detected_third_party()),
+     * so SEO plugins we don't have a read/write adapter for — SEOPress, The SEO
+     * Framework, Slim SEO, SmartCrawl, etc. — still trip the duplicate-tag fail-safe.
      */
     public static function has_third_party_conflict() {
         if (!(self::primary() instanceof BPS_Native_Adapter)) return false;
-        return self::detected_third_party() !== null;
+        return self::detected_seo_plugin() !== null;
     }
 
     public static function maybe_show_conflict_notice() {
         if (!self::has_third_party_conflict()) return;
         if (!current_user_can('activate_plugins')) return;
 
-        $names = ['yoast' => 'Yoast SEO', 'rankmath' => 'Rank Math', 'aioseo' => 'All in One SEO'];
-        $third = self::detected_third_party();
-        $name = $names[$third] ?? ucfirst((string) $third);
+        $name = self::detected_seo_plugin() ?: __('another SEO plugin', 'binaryph-ai-seo');
+        $mode = get_option('bps_coexistence_mode', 'native');
         $settings_url = admin_url('admin.php?page=binaryph-seo-settings&tab=advanced');
         $plugins_url = admin_url('plugins.php');
+
+        // Override mode is working as designed in this state: bps_set_field() writes BinaryPH's
+        // values INTO the other plugin's fields (utils.php) and lets that plugin render them, so
+        // BinaryPH intentionally stays silent on its own head/sitemap output. Surface that as
+        // informational, not as an error the user must fix.
+        if ($mode === 'override') {
+            echo '<div class="notice notice-info is-dismissible"><p>';
+            echo '<strong>' . esc_html__('BinaryPH AI SEO — Override mode active.', 'binaryph-ai-seo') . '</strong> ';
+            printf(
+                /* translators: %s: detected third-party SEO plugin name */
+                esc_html__('Your SEO values are written into %s, which renders them on the front end. BinaryPH AI SEO intentionally does not emit its own canonical, Open Graph, schema, robots, or sitemap output while Override mode and that plugin are both active — this is expected.', 'binaryph-ai-seo'),
+                '<strong>' . esc_html($name) . '</strong>'
+            );
+            echo '</p></div>';
+            return;
+        }
 
         echo '<div class="notice notice-error"><p>';
         echo '<strong>' . esc_html__('BinaryPH AI SEO — duplicate-tag conflict detected.', 'binaryph-ai-seo') . '</strong> ';
         printf(
             /* translators: 1: third-party plugin name, 2: link open, 3: link close, 4: link open, 5: link close */
-            esc_html__('Standalone mode is on but %1$s is also active. To prevent duplicate SEO tags on your pages, BinaryPH AI SEO has temporarily stopped emitting its own canonical, Open Graph, schema, and robots tags. Either %2$sdeactivate %1$s%3$s or %4$sswitch to Defer mode%5$s.', 'binaryph-ai-seo'),
+            esc_html__('Standalone mode is on but %1$s is also active. To prevent duplicate SEO tags on your pages, BinaryPH AI SEO has temporarily stopped emitting its own canonical, Open Graph, schema, robots, and sitemap output. Either %2$sdeactivate %1$s%3$s or %4$sswitch to Defer mode%5$s.', 'binaryph-ai-seo'),
             '<strong>' . esc_html($name) . '</strong>',
             '<a href="' . esc_url($plugins_url) . '">',
             '</a>',
@@ -61,11 +80,19 @@ class BPS_Adapter_Factory {
     }
 
     /**
-     * Returns the primary adapter based on coexistence_mode + user pick.
-     *  - native: always use BPS_Native_Adapter (standalone)
-     *  - defer:  use detected SEO plugin if active; fall back to native
-     *  - supplement: same as defer (we add what they don't handle)
-     *  - override: use native; ignore other SEO plugins
+     * Returns the PRIMARY adapter — the one BinaryPH reads from, and (for native/override) the
+     * one whose rules govern BinaryPH's own front-end head output. This is ONLY the read/emit
+     * side; the extra WRITE fan-out that also pushes the value into other plugins lives in
+     * bps_set_field() (includes/utils.php), not here.
+     *  - native:     always BPS_Native_Adapter (standalone). bps_set_field writes native only.
+     *  - defer:      first active third-party SEO plugin, else native. Writes that plugin only.
+     *  - supplement: read side same as defer; bps_set_field ALSO backfills EMPTY fields on the
+     *                other active adapters ("fill empty fields on both").
+     *  - override:   read/emit side is native — so head output follows native's rules, including
+     *                the has_third_party_conflict() fail-safe — while bps_set_field ALSO writes
+     *                the value into EVERY active third-party plugin's storage ("write
+     *                everywhere"), so whichever SEO plugin actually renders the page shows
+     *                BinaryPH's values. (NOT "ignore other plugins" — the opposite.)
      */
     public static function primary() {
         if (self::$primary !== null) return self::$primary;
@@ -99,6 +126,37 @@ class BPS_Adapter_Factory {
             if (self::all()[$id]->is_active()) return $id;
         }
         return null;
+    }
+
+    /**
+     * Broader detection than detected_third_party(): returns a human-readable name for ANY
+     * active SEO plugin that emits its own front-end head tags — including ones BinaryPH has no
+     * read/write adapter for (SEOPress, The SEO Framework, Slim SEO, SmartCrawl, …). Used only
+     * by the duplicate-tag fail-safe (has_third_party_conflict + the sitemap/admin-notice gates);
+     * the write fan-out and primary() routing still use the adapter-backed detected_third_party().
+     * A false positive degrades gracefully — BinaryPH just defers its own output to the other
+     * plugin, which is the correct behavior when two SEO plugins are active at once.
+     *
+     * @return string|null Display name of the detected plugin, or null if none found.
+     */
+    public static function detected_seo_plugin() {
+        $third = self::detected_third_party();
+        if ($third) {
+            $names = ['yoast' => 'Yoast SEO', 'rankmath' => 'Rank Math', 'aioseo' => 'All in One SEO'];
+            return $names[$third] ?? ucfirst($third);
+        }
+        $others = [
+            'SEOPress'          => defined('SEOPRESS_VERSION'),
+            'The SEO Framework' => function_exists('the_seo_framework') || defined('THE_SEO_FRAMEWORK_VERSION'),
+            'Slim SEO'          => defined('SLIM_SEO_DIR'),
+            'SmartCrawl'        => defined('SMARTCRAWL_VERSION'),
+        ];
+        foreach ($others as $name => $active) {
+            if ($active) return $name;
+        }
+        // Integrators can register additional SEO plugins for the duplicate-tag fail-safe.
+        $extra = apply_filters('bps_detected_foreign_seo_plugin', null);
+        return (is_string($extra) && $extra !== '') ? $extra : null;
     }
 
     /** Reset cache (used by tests or after coexistence mode change). */

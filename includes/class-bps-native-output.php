@@ -27,6 +27,14 @@ class BPS_Native_Output {
     public static function output() {
         if (!self::active()) return;
 
+        // We emit our own canonical on every page type we handle (front page, posts page,
+        // and all singular content). WordPress core also registers rel_canonical() on
+        // wp_head (priority 10) which fires on is_singular(), so without this removal a
+        // standalone install would output TWO <link rel="canonical"> tags on every post/
+        // page — and they disagree whenever the user sets a custom canonical. Remove the
+        // core one now (we run at priority 1, before core's 10) so exactly one is emitted.
+        remove_action('wp_head', 'rel_canonical');
+
         // Treat the homepage specially regardless of whether it's a static page or the
         // blog index. A static front Page would otherwise fall into the singular branch
         // below and emit `og:type=article` for the home, confusing social scrapers.
@@ -61,7 +69,10 @@ class BPS_Native_Output {
 
         echo "\n<!-- BinaryPH AI SEO -->\n";
         if ($desc) echo '<meta name="description" content="' . esc_attr($desc) . '">' . "\n";
-        if ($noindex) echo '<meta name="robots" content="noindex,nofollow">' . "\n";
+        // noindex,follow (not nofollow): "Hide from Google" should de-index the page while
+        // still letting crawlers follow its outbound links — matches the term/archive noindex
+        // output and avoids stranding link equity.
+        if ($noindex) echo '<meta name="robots" content="noindex,follow">' . "\n";
         echo '<link rel="canonical" href="' . esc_url($canonical ?: $url) . '">' . "\n";
 
         if (get_option('bps_og_tags_enabled', '1') === '1') {

@@ -2,9 +2,9 @@
 Contributors: BinaryPH
 Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
-Tested up to: 6.9
+Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 2.6.6
+Stable tag: 2.6.7
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -94,6 +94,25 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.6.7 =
+* Compatibility: tested up to WordPress 7.0. Replaced the deprecated `add_submenu_page(null, …)` pattern (hidden Setup wizard + legacy redirect routes) with an empty-string parent, eliminating the PHP 8.1+ "passing null to non-nullable" notices WordPress core emits for a null parent slug. Hidden-page routing is unchanged.
+* Fix: duplicate `<link rel="canonical">` on every post/page in Standalone mode. WordPress core's own `rel_canonical` was left registered alongside ours, so each singular page emitted two canonicals (which disagreed whenever a custom canonical was set). Core's is now removed whenever BinaryPH is the active SEO source — exactly one canonical is output.
+* Fix: term-archive SEO (description, canonical, robots, title) is now gated by the same coexistence check as the rest of our front-end output. After migrating Yoast/Rank Math term SEO into BinaryPH term meta while still in Defer/Supplement mode, category/tag/custom-taxonomy archives no longer emitted a second set of tags on top of the third-party plugin's.
+* Fix: Recipe schema emitted `"image": false` (and empty description/author) when a recipe post had no featured image — Google rejects that. Empty/false values are now dropped, matching the Event/Course/Product/JobPosting emitters.
+* Fix: Article schema referenced an Organization node (`publisher`) that wasn't output when "organization info for Google" was disabled, leaving a dangling reference Google flags. The Organization node is now always present when an Article is emitted.
+* Fix: a regex redirect whose target re-matches its own pattern (e.g. source `~^/p/(.*)$~`, target `/p/$1-x`) caused an infinite redirect loop. Same-site regex targets that still match the rule are now refused instead of looping.
+* Fix: the 404 noise filter missed backup/secret-file probes such as `/backup.zip`, `/db.sql`, and `/.htaccess` because the logged path carried a trailing slash, defeating the `$`-anchored extension patterns. Both the raw and trimmed path are now tested, so scanner noise stops polluting the 404 log and SEO score.
+* Fix: custom post type XML sub-sitemaps whose slug contains a hyphen, underscore, or digit (e.g. `product_variation`, `my-cpt`) were advertised in the sitemap index but returned an HTML 404 because the rewrite rule only captured `[a-z]+`. The capture now allows `[a-z0-9_-]+` (still validated against the registered types).
+* Fix: 1-Click Optimize no longer re-calls the AI provider for orphan-page suggestions it already cached when Orphan auto-link is toggled on. The AI's existing 3–5 ranked picks are reused (only the heuristic pool needed the wider re-fetch), avoiding redundant token spend; the reused cache is marked so the orphan stops being re-queued.
+* Fix: per-post "Hide from Google" now emits `noindex,follow` instead of `noindex,nofollow`, matching the term/archive output and preserving the page's outbound link equity.
+* Fix: `seo_title` is now consistently present in the optimizer feature map across settings import, the legacy 2.2.7 upgrade migration, and the cron/asset fallback maps (it was silently dropped on those paths, defaulting SEO-title automation to off). Settings import also no longer silently re-enables Orphan pages.
+* Content page: the per-row Generate / Apply buttons are hardened against clicks landing on inner nodes, and the table/pagination lookups are null-guarded.
+* Sitemap page: the "Open settings" button now scrolls to the XML-sitemap toggle (the target anchor previously had no matching element).
+* Coexistence: the duplicate-tag fail-safe now also recognizes SEO plugins BinaryPH has no adapter for — SEOPress, The SEO Framework, Slim SEO, SmartCrawl (plus a `bps_detected_foreign_seo_plugin` filter to register others). Running one of those in Standalone mode previously slipped past detection and produced duplicate canonical/OG/schema tags.
+* Coexistence: BinaryPH no longer serves its own XML sitemap when a third-party SEO plugin is active in Standalone/Override mode — it defers to that plugin's sitemap. Fixes a collision with All in One SEO, which also serves /sitemap.xml.
+* Coexistence: the duplicate-tag admin notice is now mode-aware (Override mode shows an informational "this is expected" message instead of an error, names the detected plugin even when it's one without an adapter, and mentions the sitemap). Corrected the misleading `primary()` doc-comment that claimed Override "ignores other SEO plugins" — Override in fact writes your values into every active SEO plugin's fields ("write everywhere") and lets that plugin render them.
+* Housekeeping: full PHP 8.3 lint pass on every touched file.
 
 = 2.6.6 =
 * New: Apply button on every orphan-pages suggestion (Tools → Orphans). Click "Find similar pages" or "AI suggestions" and each row now has its own **Apply** action that wires the source-post → orphan auto-link and (on first use) enables the global Orphan auto-link feature. No more guessing whether suggestions were already wired or not.

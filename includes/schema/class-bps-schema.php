@@ -20,11 +20,18 @@ class BPS_Schema {
         if (!self::should_emit()) return;
         $graph = [];
 
-        if (get_option('bps_schema_org_enabled', '1') === '1') {
+        $org_enabled = get_option('bps_schema_org_enabled', '1') === '1';
+        $article_enabled = is_singular('post') && get_option('bps_schema_article_enabled', '1') === '1';
+
+        // The Article node references the Organization node by @id as its publisher. If
+        // Article is emitted but Organization is disabled, that reference dangles and Google
+        // flags the Article as missing a valid publisher (name/logo). So emit the
+        // Organization node whenever it's enabled OR an Article needs it as its publisher.
+        if ($org_enabled || $article_enabled) {
             $graph[] = self::organization();
         }
 
-        if (is_singular('post') && get_option('bps_schema_article_enabled', '1') === '1') {
+        if ($article_enabled) {
             $graph[] = self::article();
         }
 

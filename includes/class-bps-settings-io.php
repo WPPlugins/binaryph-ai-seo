@@ -125,11 +125,16 @@ class BPS_Settings_IO {
         if ($key === 'bps_opt_features') {
             if (!is_array($value)) return null;
             $valid = ['heuristic', 'ai', 'off'];
-            $feats = class_exists('BPS_Optimizer') ? BPS_Optimizer::FEATURES : ['focus_kw','meta_desc','image_alt','orphans'];
+            // Use the optimizer's own feature list as the source of truth (includes seo_title)
+            // and default a missing/invalid feature to the same per-feature default
+            // resolve_features() uses — 'off' for orphans, 'heuristic' otherwise — so importing
+            // a config can't silently re-enable orphan auto-linking or drop seo_title.
+            $feats = class_exists('BPS_Optimizer') ? BPS_Optimizer::FEATURES : ['focus_kw','meta_desc','seo_title','image_alt','orphans'];
             $out = [];
             foreach ($feats as $f) {
-                $v = isset($value[$f]) && is_string($value[$f]) ? $value[$f] : 'heuristic';
-                $out[$f] = in_array($v, $valid, true) ? $v : 'heuristic';
+                $default = ($f === 'orphans') ? 'off' : 'heuristic';
+                $v = isset($value[$f]) && is_string($value[$f]) ? $value[$f] : $default;
+                $out[$f] = in_array($v, $valid, true) ? $v : $default;
             }
             return $out;
         }

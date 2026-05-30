@@ -36,6 +36,7 @@
     function load() {
         var tbody = document.getElementById('bps-content-rows');
         var table = document.getElementById('bps-content-table');
+        if (!tbody) return;
         if (table) table.setAttribute('aria-busy', 'true');
         tbody.innerHTML = ''
             + '<tr><td colspan="6" style="padding:0">'
@@ -52,7 +53,8 @@
                 } else {
                     tbody.innerHTML = res.items.map(rowTpl).join('');
                 }
-                document.getElementById('bps-pagination').textContent = res.total + ' items · page ' + state.page + ' of ' + Math.max(1, state.pages);
+                var pg = document.getElementById('bps-pagination');
+                if (pg) pg.textContent = res.total + ' items · page ' + state.page + ' of ' + Math.max(1, state.pages);
                 if (table) table.setAttribute('aria-busy', 'false');
             })
             .catch(function (e) { if (table) table.setAttribute('aria-busy', 'false'); BPS.toast(e.message || 'Failed to load', 'error'); });
@@ -188,29 +190,37 @@
     }
 
     document.addEventListener('click', function (e) {
-        if (e.target.classList.contains('bps-row-generate')) {
-            e.target.disabled = true;
-            generateRow(e.target.closest('tr')).finally(function(){ e.target.disabled = false; });
+        // Guard against clicks landing on non-element nodes (text nodes have no closest/classList).
+        var node = e.target;
+        if (!node || node.nodeType !== 1) return;
+
+        var genBtn = node.closest('.bps-row-generate');
+        if (genBtn) {
+            genBtn.disabled = true;
+            generateRow(genBtn.closest('tr')).finally(function(){ genBtn.disabled = false; });
+            return;
         }
-        if (e.target.classList.contains('bps-row-apply')) {
-            e.target.disabled = true;
-            applyRow(e.target.closest('tr')).finally(function(){ e.target.disabled = false; });
+        var applyBtn = node.closest('.bps-row-apply');
+        if (applyBtn) {
+            applyBtn.disabled = true;
+            applyRow(applyBtn.closest('tr')).finally(function(){ applyBtn.disabled = false; });
+            return;
         }
-        if (e.target.id === 'bps-bulk-cancel') {
+        if (node.id === 'bps-bulk-cancel') {
             if (!bulk.running || bulk.finished) return;
             bulk.cancelled = true;
-            e.target.disabled = true;
-            e.target.textContent = 'Stopping…';
+            node.disabled = true;
+            node.textContent = 'Stopping…';
             // Surface stopped state IMMEDIATELY — in-flight row will resolve into a no-op.
             finishBulk('Stopped — ' + bulk.ok + ' / ' + bulk.total + ' done', 'info');
         }
-        if (e.target.id === 'bps-bulk-generate') {
+        if (node.id === 'bps-bulk-generate') {
             if (bulk.running) return BPS.toast('A bulk action is already running', 'warning');
             var rows = Array.from(document.querySelectorAll('.bps-row-check:checked')).map(function (cb) { return cb.closest('tr'); });
             if (!rows.length) return BPS.toast('Select rows first', 'warning');
             runBulk('Generating', rows, generateRow, 'Generated');
         }
-        if (e.target.id === 'bps-bulk-apply') {
+        if (node.id === 'bps-bulk-apply') {
             if (bulk.running) return BPS.toast('A bulk action is already running', 'warning');
             var rows2 = Array.from(document.querySelectorAll('.bps-row-check:checked')).map(function (cb) { return cb.closest('tr'); });
             if (!rows2.length) return BPS.toast('Select rows first', 'warning');

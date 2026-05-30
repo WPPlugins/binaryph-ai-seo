@@ -112,6 +112,11 @@ class BPS_Term_SEO {
     }
 
     public static function filter_title($title) {
+        // Stay silent unless our Native adapter is the active SEO source. In defer/supplement
+        // mode (or when a third-party SEO plugin is active alongside Standalone), the third
+        // party owns the term-archive title — emitting ours too would duplicate/override it,
+        // especially after the migrator copies their term SEO into our _bps_* term meta.
+        if (!class_exists('BPS_Native_Output') || !BPS_Native_Output::active()) return $title;
         if (!is_category() && !is_tag() && !is_tax()) return $title;
         $term = get_queried_object();
         if (!$term || empty($term->term_id)) return $title;
@@ -120,6 +125,10 @@ class BPS_Term_SEO {
     }
 
     public static function emit_meta() {
+        // Same coexistence gate as BPS_Native_Output / BPS_Schema: only emit our term-archive
+        // description/canonical/robots when Native is the active source, otherwise the
+        // third-party SEO plugin's tags would be duplicated on category/tag/tax archives.
+        if (!class_exists('BPS_Native_Output') || !BPS_Native_Output::active()) return;
         if (!is_category() && !is_tag() && !is_tax()) return;
         $term = get_queried_object();
         if (!$term || empty($term->term_id)) return;

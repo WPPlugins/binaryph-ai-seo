@@ -406,15 +406,3 @@ function bps_log_ai_call($provider, $model, $pt, $ct, $cents, $success) {
     ]);
 }
 
-add_action('wp_ajax_binaryph_ai_seo_fetch_keyword', 'binaryph_ai_seo_fetch_keyword');
-function binaryph_ai_seo_fetch_keyword() {
-    check_ajax_referer('binaryph_ai_seo_nonce', 'nonce');
-    if (!BPS_Capabilities::user_can()) wp_send_json_error('Unauthorized', 403);
-    if (!isset($_POST['post_id'])) wp_send_json_error('Post ID not provided.', 400);
-
-    $post_id = intval($_POST['post_id']);
-    $title = get_the_title($post_id);
-    $platform = get_option('bps_default_ai', get_option('binaryph_ai_seo_default_ai', 'pollinations'));
-    $keyword = binaryph_ai_seo_get_focus_keywords($title, $platform);
-    wp_send_json_success($keyword !== '' ? $keyword : 'No keyword found');
-}
