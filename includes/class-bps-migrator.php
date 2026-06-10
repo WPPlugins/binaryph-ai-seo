@@ -627,6 +627,10 @@ class BPS_Migrator {
             $source = rtrim($source, '/') . '/';
             $target = (string) $r->url_to;
             $code = (int) $r->header_code ?: 301;
+            // '/' = homepage rule (or an empty source normalized to '/'). This path
+            // writes directly to the table, bypassing BPS_Redirects::add()'s
+            // homepage-lockout guard — skip it here, and rows with no target.
+            if ($source === '/' || $target === '') { $summary['redirects_skipped']++; continue; }
 
             if (!$dry_run) {
                 // INSERT IGNORE-style: use INSERT ... ON DUPLICATE KEY UPDATE on the unique source key.
@@ -714,8 +718,10 @@ class BPS_Migrator {
 
         $rt = $wpdb->prefix . 'aioseo_redirects';
         if (self::table_exists($rt)) {
+            // NULL `enabled` counts as enabled — keeps this in sync with the scan
+            // preview query, which would otherwise over-report what gets imported.
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $redir = $wpdb->get_results("SELECT source_url, target_url, type, hits FROM $rt WHERE enabled = 1");
+            $redir = $wpdb->get_results("SELECT source_url, target_url, type, hits FROM $rt WHERE enabled IS NULL OR enabled = 1");
             $dest = $wpdb->prefix . 'bps_redirects';
             $j = 0;
             foreach ($redir as $r) {
@@ -724,7 +730,9 @@ class BPS_Migrator {
                 $source = rtrim($source, '/') . '/';
                 $target = (string) $r->target_url;
                 $code = (int) $r->type ?: 301;
-                if (!$source || !$target) { $summary['redirects_skipped']++; continue; }
+                // '/' = empty source_url normalized, or an explicit homepage rule —
+                // this direct INSERT bypasses add()'s homepage-lockout guard.
+                if ($source === '/' || $target === '') { $summary['redirects_skipped']++; continue; }
                 if (!$dry_run) {
                     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->query($wpdb->prepare(

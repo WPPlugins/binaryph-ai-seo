@@ -12,7 +12,9 @@
     --bps-accent-soft: #f5f0ff;
 
     /* Semantic */
-    --bps-success: #15803d;
+    /* green-800: green-700 (#15803d) on --bps-success-soft was 4.49:1, a hair
+       under the 4.5:1 normal-text threshold for status pills/badges. */
+    --bps-success: #166534;
     --bps-success-soft: #e7f6ec;
     --bps-warning: #b45309;
     --bps-warning-soft: #fdf3d4;

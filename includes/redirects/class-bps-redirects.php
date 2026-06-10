@@ -89,6 +89,12 @@ class BPS_Redirects {
 
         $target = $row->target;
 
+        // Capture the redirect host from the rule as STORED, before any regex
+        // back-reference substitution below — a target like `$1` would otherwise
+        // carry a visitor-controlled host, turning the allowed-hosts whitelist
+        // into an open redirect.
+        $stored_target_host = wp_parse_url((string) $row->target, PHP_URL_HOST);
+
         // For regex rows, support back-references in the target (e.g. /old/(.+) -> /new/$1).
         // We MUST run preg_replace against the same raw path the row was matched against
         // (current_raw_path), not the normalized $req — otherwise a regex with a `$` anchor
@@ -127,6 +133,18 @@ class BPS_Redirects {
         }
 
         if (strpos($target, 'http') !== 0) $target = home_url($target);
+        // wp_safe_redirect() only allows same-host targets and silently falls
+        // back to admin_url() for anything else — which would send visitors of
+        // an external-domain redirect to the wp-login screen instead. Targets
+        // are admin-entered and sanitized at save time, so whitelist the host
+        // from the stored rule while keeping wp_safe_redirect's validation
+        // (a substituted host that differs from the stored one is refused).
+        if ($stored_target_host) {
+            add_filter('allowed_redirect_hosts', function ($hosts) use ($stored_target_host) {
+                $hosts[] = $stored_target_host;
+                return $hosts;
+            });
+        }
         wp_safe_redirect($target, $code);
         exit;
     }
@@ -412,9 +430,11 @@ class BPS_Redirects {
             if ($source === '') return false;
         }
 
-        // De-dupe on exact source. Pattern-match rows can have repeats in theory (two
-        // "contains 'x'" rules with different targets) so we don't enforce uniqueness on
-        // them, only on exact-match paths.
+        // De-dupe on exact source up front (friendlier than relying on the DB error).
+        // Pattern-match rows are also unique-by-source — the UNIQUE KEY on source(191)
+        // applies to every row, the migrator's ON-DUPLICATE-KEY imports depend on it,
+        // and two rules with the same needle would be ambiguous anyway (only one could
+        // fire) — so a duplicate pattern insert fails below and we return false.
         if ($match_type === 'exact' && self::find($source)) return false;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching

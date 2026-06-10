@@ -4,6 +4,13 @@
 
     var btn = document.getElementById('bps-optimize-btn');
     var preview = document.getElementById('bps-optimize-preview');
+    var i18n = (window.bpsCore && window.bpsCore.i18n) || {};
+
+    function esc(s) {
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' }[c];
+        });
+    }
 
     function buildProgressUI(state) {
         var total = state.total || 0;
@@ -15,8 +22,8 @@
             + '<div class="bps-card-meta" style="margin-top:6px">' + done + ' / ' + total + ' · ' + pct + '%</div></div>'
             + '<div class="bps-ticker" id="bps-ticker"></div>'
             + '<div style="display:flex;gap:8px;margin-top:12px">'
-            + '<button type="button" class="bps-btn" id="bps-pause">Pause</button>'
-            + '<button type="button" class="bps-btn bps-btn-danger" id="bps-cancel">Cancel</button>'
+            + '<button type="button" class="bps-btn" id="bps-pause">' + esc(i18n.pause || 'Pause') + '</button>'
+            + '<button type="button" class="bps-btn bps-btn-danger" id="bps-cancel">' + esc(i18n.cancel || 'Cancel') + '</button>'
             + '<span class="bps-spacer" style="flex:1"></span>'
             + '<span class="bps-card-meta" id="bps-score-live">Score: ' + (state.score || 0) + '</span>'
             + '</div>';
@@ -36,10 +43,30 @@
 
     function runOptimizer(modalRef) {
         var stopped = false;
+        var paused = false;
+        var inFlight = false;
         var pauseBtn = document.getElementById('bps-pause');
         var cancelBtn = document.getElementById('bps-cancel');
         if (pauseBtn) pauseBtn.addEventListener('click', function () {
-            BPS.rest('/optimize/pause', { method: 'POST' }).then(function () { BPS.toast('Paused', 'info', 2000); });
+            if (!paused) {
+                // Flip client-side first so the in-flight /step response stops the loop
+                // immediately; the server-side pause makes further steps no-ops.
+                paused = true;
+                pauseBtn.textContent = i18n.resume || 'Resume';
+                BPS.rest('/optimize/pause', { method: 'POST' })
+                    .then(function () { BPS.toast('Paused', 'info', 2000); })
+                    .catch(function () {});
+            } else {
+                paused = false;
+                pauseBtn.textContent = i18n.pause || 'Pause';
+                BPS.rest('/optimize/resume', { method: 'POST' })
+                    .then(function () { BPS.toast('Resumed', 'info', 2000); tick(); })
+                    .catch(function (e) {
+                        paused = true;
+                        pauseBtn.textContent = i18n.resume || 'Resume';
+                        BPS.toast((e && e.message) || 'Could not resume', 'error');
+                    });
+            }
         });
         if (cancelBtn) cancelBtn.addEventListener('click', function () {
             BPS.rest('/optimize/cancel', { method: 'POST' }).then(function () {
@@ -56,8 +83,10 @@
         var POLL_INTERVAL_MS = 750;
 
         function tick() {
-            if (stopped) return;
+            if (stopped || paused || inFlight) return;
+            inFlight = true;
             BPS.rest('/optimize/step', { method: 'POST', data: { count: BATCH_SIZE } }).then(function (res) {
+                inFlight = false;
                 if (stopped) return;
                 var items = (res.items && res.items.length) ? res.items : (res.item ? [res.item] : []);
                 items.forEach(appendTicker);
@@ -73,7 +102,12 @@
                 var live = document.getElementById('bps-score-live');
                 if (live) live.textContent = 'Score: ' + (state.score || 0);
 
-                if (state.remaining > 0 && !state.paused) {
+                // Gate on the client-side paused flag only. A step response that
+                // was in flight when the user paused-then-quickly-resumed still
+                // reports the stale server paused state — trusting it would
+                // strand the loop while the button reads "Pause". If the server
+                // really is paused, step() just no-ops until our resume lands.
+                if (state.remaining > 0 && !paused) {
                     setTimeout(tick, POLL_INTERVAL_MS);
                 } else if (state.cancelled) {
                     BPS.rest('/optimize/cleanup', { method: 'POST' }).catch(function () {});
@@ -88,6 +122,7 @@
                     setTimeout(function(){ window.location.reload(); }, 1200);
                 }
             }).catch(function (e) {
+                inFlight = false;
                 BPS.toast(e.message || 'Optimization stopped', 'error');
             });
         }
@@ -466,7 +501,7 @@
                 if (rows.length) {
                     html += '<table class="bps-table"><thead><tr><th>Title</th><th>Will fill</th></tr></thead><tbody>';
                     rows.slice(0, 25).forEach(function (r) {
-                        html += '<tr><td>' + (r.title || '#' + r.post_id) + '</td><td>' + (r.fields || []).join(', ') + '</td></tr>';
+                        html += '<tr><td>' + esc(r.title || '#' + r.post_id) + '</td><td>' + esc((r.fields || []).join(', ')) + '</td></tr>';
                     });
                     html += '</tbody></table>';
                     if (rows.length > 25) html += '<p>...and ' + (rows.length - 25) + ' more.</p>';

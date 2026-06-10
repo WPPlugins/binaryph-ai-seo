@@ -61,46 +61,69 @@ class BPS_Find_Replace {
                 $where_or[] = "`$col` LIKE %s";
             }
             $like = '%' . $wpdb->esc_like($find) . '%';
-            $params = array_fill(0, count($post_columns), $like);
             $where_clause = implode(' OR ', $where_or);
-            // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT ID, post_title, post_content, post_excerpt FROM {$wpdb->posts}
-                 WHERE post_status IN ('publish','draft','pending','private')
-                   AND post_type NOT IN ('revision','attachment','nav_menu_item','customize_changeset','oembed_cache','user_request')
-                   AND ($where_clause)",
-                $params
-            ));
-            // phpcs:enable
-            foreach ($rows as $row) {
-                $changed_any = false;
-                $update = [];
-                foreach ($post_columns as $col) {
-                    $original = (string) $row->$col;
-                    $new = self::do_replace($original, $find, $replace, $regex, $count);
-                    if ($new !== null && $new !== $original) {
-                        $update[$col] = $new;
-                        $stats['replacements'] += $count;
-                        $changed_any = true;
-                        if (count($stats['samples']) < $sample_max) {
-                            $stats['samples'][] = [
-                                'id'     => (int) $row->ID,
-                                'field'  => $col,
-                                'before' => mb_substr($original, 0, 160),
-                                'after'  => mb_substr($new, 0, 160),
-                            ];
+            // A regex pattern can't be pre-filtered with LIKE — the literal
+            // pattern text ("colou?r", "\d{4}") almost never appears in
+            // content — so regex mode scans every row in ID-cursor batches and
+            // lets do_replace() decide what matches.
+            $batch_size = 200;
+            $last_id = 0;
+            do {
+                // The non-regex branch builds N `%s` placeholders inside the interpolated
+                // $where_clause plus two literal %d's, matched by array_merge($params, [...]).
+                // PHPCS can't see the interpolated placeholders, so ReplacementsWrongNumber
+                // miscounts — the runtime counts are correct.
+                // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                if ($regex) {
+                    $rows = $wpdb->get_results($wpdb->prepare(
+                        "SELECT ID, post_title, post_content, post_excerpt FROM {$wpdb->posts}
+                         WHERE post_status IN ('publish','draft','pending','private')
+                           AND post_type NOT IN ('revision','attachment','nav_menu_item','customize_changeset','oembed_cache','user_request')
+                           AND ID > %d ORDER BY ID ASC LIMIT %d",
+                        $last_id, $batch_size
+                    ));
+                } else {
+                    $params = array_fill(0, count($post_columns), $like);
+                    $rows = $wpdb->get_results($wpdb->prepare(
+                        "SELECT ID, post_title, post_content, post_excerpt FROM {$wpdb->posts}
+                         WHERE post_status IN ('publish','draft','pending','private')
+                           AND post_type NOT IN ('revision','attachment','nav_menu_item','customize_changeset','oembed_cache','user_request')
+                           AND ($where_clause) AND ID > %d ORDER BY ID ASC LIMIT %d",
+                        array_merge($params, [$last_id, $batch_size])
+                    ));
+                }
+                // phpcs:enable
+                foreach ($rows as $row) {
+                    $last_id = (int) $row->ID;
+                    $changed_any = false;
+                    $update = [];
+                    foreach ($post_columns as $col) {
+                        $original = (string) $row->$col;
+                        $new = self::do_replace($original, $find, $replace, $regex, $count);
+                        if ($new !== null && $new !== $original) {
+                            $update[$col] = $new;
+                            $stats['replacements'] += $count;
+                            $changed_any = true;
+                            if (count($stats['samples']) < $sample_max) {
+                                $stats['samples'][] = [
+                                    'id'     => (int) $row->ID,
+                                    'field'  => $col,
+                                    'before' => mb_substr($original, 0, 160),
+                                    'after'  => mb_substr($new, 0, 160),
+                                ];
+                            }
+                        }
+                    }
+                    if ($changed_any) {
+                        $stats['matched_posts']++;
+                        if (!$dry_run) {
+                            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- core $wpdb->update on $wpdb->posts; cache busted via clean_post_cache below.
+                            $wpdb->update($wpdb->posts, $update, ['ID' => (int) $row->ID]);
+                            clean_post_cache((int) $row->ID);
                         }
                     }
                 }
-                if ($changed_any) {
-                    $stats['matched_posts']++;
-                    if (!$dry_run) {
-                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- core $wpdb->update on $wpdb->posts; cache busted via clean_post_cache below.
-                        $wpdb->update($wpdb->posts, $update, ['ID' => (int) $row->ID]);
-                        clean_post_cache((int) $row->ID);
-                    }
-                }
-            }
+            } while (count($rows) === $batch_size);
         }
 
         // Image alt
@@ -134,61 +157,90 @@ class BPS_Find_Replace {
 
     private static function replace_postmeta($wpdb, $meta_key, $find, $replace, $regex, $dry_run, &$stats, $sample_max) {
         $like = '%' . $wpdb->esc_like($find) . '%';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- direct query needed to enumerate matches; update_post_meta() handles the cache.
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT meta_id, post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value LIKE %s",
-            $meta_key, $like
-        ));
-        foreach ($rows as $row) {
-            $new = self::do_replace($row->meta_value, $find, $replace, $regex, $count);
-            if ($new !== null && $new !== $row->meta_value) {
-                if (!$dry_run) {
-                    update_post_meta((int) $row->post_id, $meta_key, $new);
-                }
-                $stats['matched_posts']++;
-                $stats['replacements'] += $count;
-                if (count($stats['samples']) < $sample_max) {
-                    $stats['samples'][] = [
-                        'id'     => (int) $row->post_id,
-                        'field'  => $meta_key,
-                        'before' => mb_substr($row->meta_value, 0, 160),
-                        'after'  => mb_substr($new, 0, 160),
-                    ];
+        $batch_size = 500;
+        $last_meta_id = 0;
+        do {
+            // LIKE can't pre-filter a regex pattern, so regex mode scans every
+            // row for this meta key in cursor batches (see run()).
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- direct query needed to enumerate matches; update_post_meta() handles the cache.
+            if ($regex) {
+                $rows = $wpdb->get_results($wpdb->prepare(
+                    "SELECT meta_id, post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_id > %d ORDER BY meta_id ASC LIMIT %d",
+                    $meta_key, $last_meta_id, $batch_size
+                ));
+            } else {
+                $rows = $wpdb->get_results($wpdb->prepare(
+                    "SELECT meta_id, post_id, meta_value FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value LIKE %s AND meta_id > %d ORDER BY meta_id ASC LIMIT %d",
+                    $meta_key, $like, $last_meta_id, $batch_size
+                ));
+            }
+            // phpcs:enable
+            foreach ($rows as $row) {
+                $last_meta_id = (int) $row->meta_id;
+                $new = self::do_replace($row->meta_value, $find, $replace, $regex, $count);
+                if ($new !== null && $new !== $row->meta_value) {
+                    if (!$dry_run) {
+                        update_post_meta((int) $row->post_id, $meta_key, $new);
+                    }
+                    $stats['matched_posts']++;
+                    $stats['replacements'] += $count;
+                    if (count($stats['samples']) < $sample_max) {
+                        $stats['samples'][] = [
+                            'id'     => (int) $row->post_id,
+                            'field'  => $meta_key,
+                            'before' => mb_substr($row->meta_value, 0, 160),
+                            'after'  => mb_substr($new, 0, 160),
+                        ];
+                    }
                 }
             }
-        }
+        } while (count($rows) === $batch_size);
     }
 
     private static function replace_attachment_field($wpdb, $col, $find, $replace, $regex, $dry_run, &$stats, $sample_max) {
         // $col is hard-coded by the caller (post_title or post_excerpt only) — never user input.
         if (!in_array($col, ['post_title', 'post_excerpt'], true)) return;
         $like = '%' . $wpdb->esc_like($find) . '%';
-        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $rows = $wpdb->get_results($wpdb->prepare(
-            "SELECT ID, `$col` FROM {$wpdb->posts} WHERE post_type='attachment' AND `$col` LIKE %s",
-            $like
-        ));
-        // phpcs:enable
-        foreach ($rows as $row) {
-            $original = (string) $row->$col;
-            $new = self::do_replace($original, $find, $replace, $regex, $count);
-            if ($new !== null && $new !== $original) {
-                if (!$dry_run) {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- core table update; clean_post_cache busts caches below.
-                    $wpdb->update($wpdb->posts, [$col => $new], ['ID' => (int) $row->ID]);
-                    clean_post_cache((int) $row->ID);
-                }
-                $stats['matched_posts']++;
-                $stats['replacements'] += $count;
-                if (count($stats['samples']) < $sample_max) {
-                    $stats['samples'][] = [
-                        'id'     => (int) $row->ID,
-                        'field'  => 'attachment_' . $col,
-                        'before' => mb_substr($original, 0, 160),
-                        'after'  => mb_substr($new, 0, 160),
-                    ];
+        $batch_size = 500;
+        $last_id = 0;
+        do {
+            // LIKE can't pre-filter a regex pattern, so regex mode scans all
+            // attachments in cursor batches (see run()).
+            // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            if ($regex) {
+                $rows = $wpdb->get_results($wpdb->prepare(
+                    "SELECT ID, `$col` FROM {$wpdb->posts} WHERE post_type='attachment' AND ID > %d ORDER BY ID ASC LIMIT %d",
+                    $last_id, $batch_size
+                ));
+            } else {
+                $rows = $wpdb->get_results($wpdb->prepare(
+                    "SELECT ID, `$col` FROM {$wpdb->posts} WHERE post_type='attachment' AND `$col` LIKE %s AND ID > %d ORDER BY ID ASC LIMIT %d",
+                    $like, $last_id, $batch_size
+                ));
+            }
+            // phpcs:enable
+            foreach ($rows as $row) {
+                $last_id = (int) $row->ID;
+                $original = (string) $row->$col;
+                $new = self::do_replace($original, $find, $replace, $regex, $count);
+                if ($new !== null && $new !== $original) {
+                    if (!$dry_run) {
+                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- core table update; clean_post_cache busts caches below.
+                        $wpdb->update($wpdb->posts, [$col => $new], ['ID' => (int) $row->ID]);
+                        clean_post_cache((int) $row->ID);
+                    }
+                    $stats['matched_posts']++;
+                    $stats['replacements'] += $count;
+                    if (count($stats['samples']) < $sample_max) {
+                        $stats['samples'][] = [
+                            'id'     => (int) $row->ID,
+                            'field'  => 'attachment_' . $col,
+                            'before' => mb_substr($original, 0, 160),
+                            'after'  => mb_substr($new, 0, 160),
+                        ];
+                    }
                 }
             }
-        }
+        } while (count($rows) === $batch_size);
     }
 }

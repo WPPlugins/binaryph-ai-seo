@@ -118,7 +118,10 @@ function bps_has_any_provider_configured() {
 
         $stored = get_option("bps_{$p}_api_key", '');
         if (!$stored) $stored = get_option("binaryph_ai_seo_{$p}_api_key", '');
-        if ($stored) return true;
+        // A stored key only counts if it's usable: an encrypted blob that no
+        // longer decrypts (salt rotation, migrated DB) would otherwise make the
+        // dashboard AI toggles claim a provider exists while every call fails.
+        if ($stored && (BPS_Crypto::decrypt($stored) !== '' || !BPS_Crypto::is_encrypted($stored))) return true;
     }
     return false;
 }
@@ -173,7 +176,14 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
         $api_key_raw = get_option("binaryph_ai_seo_{$ai_platform}_api_key", '');
     }
     $api_key = $api_key_raw ? BPS_Crypto::decrypt($api_key_raw) : '';
-    if (!$api_key && $api_key_raw) $api_key = $api_key_raw; // legacy plaintext
+    // decrypt() returns non-prefixed values unchanged, so a falsy result for a
+    // non-empty raw value can only mean an encrypted blob that failed to open
+    // (salt rotation, migrated DB). Sending that ciphertext as the Bearer token
+    // would produce a misleading "provider rejected your key" — treat it as a
+    // missing key instead; decrypt() has flagged the undecryptable-keys notice.
+    if (!$api_key && $api_key_raw && !BPS_Crypto::is_encrypted($api_key_raw)) {
+        $api_key = $api_key_raw; // legacy plaintext
+    }
 
     // Ollama runs locally and needs no key. Every other provider requires one.
     // Only surface the admin notice when this provider was the *primary* — fallback-chain

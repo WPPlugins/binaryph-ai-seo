@@ -219,8 +219,18 @@ class BPS_Page_Dashboard {
 
         <script>
         (function () {
-            var mount = document.getElementById('bps-score-mount');
-            if (mount && window.BPS) BPS.renderScoreRing(mount, <?php echo (int) $score; ?>, { size: 160, stroke: 14 });
+            // This inline script runs during page parsing — BEFORE the
+            // footer-enqueued bps-core.js defines window.BPS — so defer the
+            // actual render to DOMContentLoaded (footer scripts run first).
+            function draw() {
+                var mount = document.getElementById('bps-score-mount');
+                if (mount && window.BPS) BPS.renderScoreRing(mount, <?php echo (int) $score; ?>, { size: 160, stroke: 14 });
+            }
+            if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', draw);
+            } else {
+                draw();
+            }
         })();
         </script>
         <?php

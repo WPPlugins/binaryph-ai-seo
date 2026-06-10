@@ -111,10 +111,20 @@ class BPS_Sitemap {
         echo '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
         foreach ($q->posts as $p) {
             $url = get_permalink($p);
-            $lastmod = mysql2date('c', $p->post_modified_gmt);
-            echo "<url><loc>" . esc_url($url) . "</loc><lastmod>" . esc_html($lastmod) . "</lastmod></url>\n";
+            $lastmod = self::gmt_to_w3c($p->post_modified_gmt);
+            echo "<url><loc>" . esc_url($url) . "</loc>" . ($lastmod ? "<lastmod>" . esc_html($lastmod) . "</lastmod>" : '') . "</url>\n";
         }
         echo '</urlset>';
+    }
+
+    /**
+     * Format a MySQL GMT datetime as W3C/ISO-8601. mysql2date('c', $gmt) would
+     * interpret the naive GMT string as site-local time and stamp it with the
+     * site's UTC offset — every timestamp wrong by the offset on non-UTC sites.
+     */
+    private static function gmt_to_w3c($gmt) {
+        $ts = $gmt ? strtotime($gmt . ' +0000') : false;
+        return $ts ? gmdate('c', $ts) : '';
     }
 
     /**
@@ -162,7 +172,7 @@ class BPS_Sitemap {
         global $wpdb;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- per-request aggregate; see count() above.
         $r = $wpdb->get_var($wpdb->prepare("SELECT MAX(post_modified_gmt) FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'publish'", $type));
-        return $r ? mysql2date('c', $r) : '';
+        return $r ? self::gmt_to_w3c($r) : '';
     }
 
     public static function flush_rules() {

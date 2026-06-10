@@ -45,27 +45,43 @@ class BPS_Media_Alt {
         $batch_size = 4;
         $like_image = $wpdb->esc_like('image/') . '%';
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // Dry-run mode stages alt text in shadow meta instead of writing the
+        // real key (same contract as the optimizer/cron). The candidate pool
+        // must then also exclude already-staged rows — the real alt key stays
+        // missing, so without this every batch would re-pick the same images.
+        $dry_run = get_option('bps_dry_run_mode', '0') === '1';
+        $not_exists = "NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key='_wp_attachment_image_alt' AND pm.meta_value <> '')";
+        if ($dry_run) {
+            $not_exists .= " AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm2 WHERE pm2.post_id = p.ID AND pm2.meta_key='_bps_proposed_image_alt' AND pm2.meta_value <> '')";
+        }
+
+        // $not_exists is built from hard-coded meta keys above (no user input, no
+        // placeholders). The single-line phpcs:ignore can't reach the interpolated
+        // line inside these multi-line prepare() calls, so disable across both.
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $rows = $wpdb->get_col($wpdb->prepare(
             "SELECT p.ID FROM {$wpdb->posts} p
              WHERE p.post_type='attachment' AND p.post_mime_type LIKE %s
-               AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key='_wp_attachment_image_alt' AND pm.meta_value <> '')
+               AND $not_exists
              LIMIT %d",
             $like_image, $batch_size
         ));
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $missing_now = (int) $wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM {$wpdb->posts} p
              WHERE p.post_type='attachment' AND p.post_mime_type LIKE %s
-               AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key='_wp_attachment_image_alt' AND pm.meta_value <> '')",
+               AND $not_exists",
             $like_image
         ));
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // A single-line phpcs:ignore can't reach the $wpdb call inside this multi-line
+        // prepare(), so disable/enable across the whole statement (same as the block above).
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $total_images = (int) $wpdb->get_var($wpdb->prepare(
             "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type='attachment' AND post_mime_type LIKE %s",
             $like_image
         ));
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
         // Lock the "what we set out to fill" count for the duration of this run,
         // so the progress denominator stays stable (e.g. 155, not the 966 total images).
@@ -102,9 +118,17 @@ class BPS_Media_Alt {
             } else {
                 $alt = self::fallback_alt($att_id);
             }
-            if ($alt) {
-                update_post_meta($att_id, '_wp_attachment_image_alt', sanitize_text_field($alt));
-                BPS_Audit_Logger::log($att_id, 'image_alt', '', $alt, 'media-bulk');
+            // Gate on the sanitized value: an alt that sanitizes to '' (e.g. a
+            // markup-only title) would write empty meta the candidate query still
+            // counts as missing — incrementing $done for it would loop forever.
+            $alt_clean = sanitize_text_field((string) $alt);
+            if ($alt_clean !== '') {
+                if ($dry_run) {
+                    update_post_meta($att_id, '_bps_proposed_image_alt', $alt_clean);
+                } else {
+                    update_post_meta($att_id, '_wp_attachment_image_alt', $alt_clean);
+                    BPS_Audit_Logger::log($att_id, 'image_alt', '', $alt_clean, 'media-bulk');
+                }
                 $done++;
             }
         }
@@ -120,6 +144,7 @@ class BPS_Media_Alt {
             'total_images' => $total_images,        // kept for context
             'missing_initial' => $initial,          // STABLE denominator for progress
             'remaining' => $remaining_after,
+            'dry_run' => $dry_run,                  // JS adjusts the completion toast
         ]);
     }
 

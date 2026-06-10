@@ -122,8 +122,15 @@
                 if (data.remaining > 0 && (data.done || 0) > 0) {
                     // 750ms gap between batches matches the optimizer pacing — easier on shared-hosting DBs.
                     setTimeout(step, 750);
+                } else if (data.remaining > 0) {
+                    // The batch made zero progress with items left (e.g. images with no
+                    // title and a missing file) — don't claim success for unprocessed items.
+                    BPS.toast('Stopped — ' + state.processed + ' added, ' + data.remaining + ' image' + (data.remaining === 1 ? '' : 's') + ' could not be processed automatically.', 'warning', 6000);
+                    finish(null, null, true);
                 } else {
-                    BPS.toast('Done — ' + state.processed + ' alt texts added', 'success');
+                    BPS.toast(data.dry_run
+                        ? 'Done — ' + state.processed + ' alt texts staged (dry-run mode, nothing applied)'
+                        : 'Done — ' + state.processed + ' alt texts added', 'success');
                     finish(null, null, true);
                 }
             }).catch(function (e) {

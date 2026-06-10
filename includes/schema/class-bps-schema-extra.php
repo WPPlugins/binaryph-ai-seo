@@ -91,6 +91,13 @@ class BPS_Schema_Extra {
 
     public static function product($post_id) {
         if (function_exists('wc_get_product') && get_post_type($post_id) === 'product') {
+            // WooCommerce core already emits Product JSON-LD on single product
+            // pages via WC_Structured_Data — a second competing Product node
+            // gets flagged by Google's rich-result validator. Filter returns
+            // false to force our node anyway (e.g. if WC's output was unhooked).
+            if (class_exists('WC_Structured_Data') && apply_filters('bps_schema_product_skip_when_wc', true)) {
+                return null;
+            }
             return self::product_from_wc($post_id);
         }
         $manual = get_post_meta($post_id, '_bps_product', true);
@@ -205,7 +212,9 @@ class BPS_Schema_Extra {
                 'availability' => 'https://schema.org/InStock',
             ];
         }
-        return array_filter($out, function ($v) { return $v !== null && $v !== ''; });
+        // $v !== false matters: get_the_post_thumbnail_url() returns false when
+        // there's no featured image, and Google rejects "image": false.
+        return array_filter($out, function ($v) { return $v !== null && $v !== '' && $v !== false; });
     }
 
     /* ---------------- Course ---------------- */

@@ -966,8 +966,11 @@ class BPS_Page_Redirects {
                 if ($ok) {
                     add_settings_error('bps', 'bps_redirect', __('Redirect added.', 'binaryph-ai-seo'), 'updated');
                 } else {
-                    // The most common reasons add() returns false: homepage-source guard, or duplicate exact source.
-                    add_settings_error('bps', 'bps_redirect_failed', __('Could not add redirect. The homepage cannot be redirected, and an exact-match source must be unique.', 'binaryph-ai-seo'), 'error');
+                    // The most common reasons add() returns false: homepage/system-path
+                    // source guard, or a duplicate source (the DB enforces unique sources
+                    // across all match types — two rules with the same source would be
+                    // ambiguous since only one could ever fire).
+                    add_settings_error('bps', 'bps_redirect_failed', __('Could not add redirect. Each source must be unique, and the homepage or WordPress system paths cannot be redirected.', 'binaryph-ai-seo'), 'error');
                 }
             }
         }

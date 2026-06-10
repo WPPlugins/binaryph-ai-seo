@@ -111,9 +111,9 @@ class BPS_Installer {
         // v2.6.0 added match_type / ignore_case / active / activate_at / deactivate_at to
         // bring us to feature parity with Rank Math's match-type / status / scheduling UX.
         // dbDelta detects the new columns from this CREATE TABLE statement and ALTERs the
-        // live table in place. The UNIQUE KEY on source(191) only meaningfully constrains
-        // exact-match rows in practice — match_type='contains' rows like `oranges` won't
-        // collide with each other because their source strings are arbitrary needles.
+        // live table in place. The UNIQUE KEY on source(191) constrains ALL rows, pattern
+        // types included — intentional: the migrator's ON-DUPLICATE-KEY imports depend on
+        // it, and two rules with an identical source would be ambiguous (only one fires).
         dbDelta("CREATE TABLE $redirects (
             id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
             source VARCHAR(255) NOT NULL,

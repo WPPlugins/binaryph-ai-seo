@@ -21,6 +21,10 @@ class BPS_Admin_UI {
      * wp_kses_post() before output as a defense-in-depth guard.
      */
     public static function page_header($title, $actions_html = '') {
+        // Custom admin.php?page= screens never auto-print $wp_settings_errors
+        // (core only does that on options pages), so flush our queued
+        // save/error notices here where every plugin page renders its header.
+        settings_errors('bps');
         echo '<div class="bps-page-header">';
         echo '<h1>' . esc_html($title) . '</h1>';
         if ($actions_html) {

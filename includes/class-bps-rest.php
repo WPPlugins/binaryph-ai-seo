@@ -731,10 +731,19 @@ class BPS_REST {
             $slug = sanitize_title($value);
             if ($slug) {
                 $old = get_post_field('post_name', $post_id);
+                $old_permalink = get_permalink($post_id);
                 wp_update_post(['ID' => $post_id, 'post_name' => $slug]);
                 BPS_Audit_Logger::log($post_id, 'slug', $old, $slug, 'manual');
                 if (get_option('bps_redirect_404_logging', '1') === '1' && $old && $old !== $slug) {
-                    BPS_Redirects::add_auto('/' . $old . '/', '/' . $slug . '/');
+                    // Build both sides from real permalinks — '/' . slug . '/'
+                    // only matches flat /%postname%/ structures and produces a
+                    // dead redirect for child pages or date/category permalinks.
+                    $new_permalink = get_permalink($post_id);
+                    $old_path = $old_permalink ? (string) wp_parse_url($old_permalink, PHP_URL_PATH) : '';
+                    $new_path = $new_permalink ? (string) wp_parse_url($new_permalink, PHP_URL_PATH) : '';
+                    if ($old_path && $new_path && $old_path !== $new_path) {
+                        BPS_Redirects::add_auto($old_path, $new_path);
+                    }
                 }
             }
         } else {

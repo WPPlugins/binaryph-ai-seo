@@ -146,6 +146,9 @@
         return { find: find, replace: replace, regex: regex, scopes: scopes };
     }
     function frResultHtml(r, dry) {
+        if (r && r.error) {
+            return '<div style="color:var(--bps-error)">' + esc(r.error) + '</div>';
+        }
         var html = '';
         var banner = '<div class="bps-stats-banner">' +
             '<div><div class="bps-stat-num">' + (r.matched_posts || 0) + '</div><div class="bps-stat-name">Rows touched</div></div>' +

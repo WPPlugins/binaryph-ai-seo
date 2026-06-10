@@ -90,8 +90,15 @@ class BPS_Assets {
         if ($on_post_edit) {
             $css = 'assets/css/pages/metabox.css';
             $js  = 'assets/js/pages/metabox.js';
-            wp_enqueue_style('bps-metabox', BINARYPH_AI_SEO_URL . $css, ['bps-core'], self::v($css));
-            wp_enqueue_script('bps-metabox', BINARYPH_AI_SEO_URL . $js, ['bps-core'], self::v($js), true);
+            // Same existence guard as the page assets above — the CSS file ships
+            // only when the metabox needs styles beyond core.css; enqueueing it
+            // blindly produced a 404 stylesheet request on every post edit.
+            if (file_exists(BINARYPH_AI_SEO_PATH . $css)) {
+                wp_enqueue_style('bps-metabox', BINARYPH_AI_SEO_URL . $css, ['bps-core'], self::v($css));
+            }
+            if (file_exists(BINARYPH_AI_SEO_PATH . $js)) {
+                wp_enqueue_script('bps-metabox', BINARYPH_AI_SEO_URL . $js, ['bps-core'], self::v($js), true);
+            }
         }
     }
 

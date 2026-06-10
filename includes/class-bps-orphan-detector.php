@@ -251,7 +251,11 @@ class BPS_Orphan_Detector {
             $suggestions[] = [
                 'id'      => (int) $row->ID,
                 'title'   => (string) $row->post_title,
-                'url'     => (string) get_edit_post_link($row->ID, 'raw'),
+                // Public permalink, matching the AI path's shape — the metabox
+                // "Copy link" feature pastes this URL into post content, so an
+                // edit_post_link here would publish a wp-admin URL to visitors.
+                'url'      => (string) get_permalink($row->ID),
+                'edit_url' => (string) get_edit_post_link($row->ID, 'raw'),
                 'anchor'  => $title,
                 'reason'  => sprintf(
                     /* translators: %d: number of matching keywords from the orphan's title */
@@ -330,8 +334,8 @@ class BPS_Orphan_Detector {
             $id = (int) ($o['id'] ?? 0);
             if ($id <= 0) continue;
             // Larger pool when autolink is on so ensure_targets has fallback candidates
-            // when popular source posts hit the per-source cap. Pool is capped server-side
-            // at min(50, limit*5) inside similar_pages so this stays bounded.
+            // when popular source posts hit the per-source cap. The candidate scan is
+            // capped server-side at min(200, limit*5) inside similar_pages.
             $pool_limit = $autolink_on ? 50 : 5;
             $sugs = self::similar_pages($id, $pool_limit);
             $sugs = is_array($sugs) ? array_values($sugs) : [];

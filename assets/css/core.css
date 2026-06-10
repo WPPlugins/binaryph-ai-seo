@@ -767,8 +767,10 @@
     outline: none;
     background: #fff;
 }
+/* slate-500, not --bps-text-subtle (#94a3b8): that's 2.56:1 on the white
+   input background — placeholder hints were effectively unreadable. */
 .bps-form-row input::placeholder,
-.bps-form-row textarea::placeholder { color: var(--bps-text-subtle); }
+.bps-form-row textarea::placeholder { color: #64748b; }
 .bps-form-row input[type="checkbox"] { margin-right: 6px; width: auto; min-height: 0; }
 .bps-form-row label:has(input[type="checkbox"]) { font-weight: 500; color: var(--bps-text); cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
 
@@ -1671,6 +1673,23 @@
     font-family: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
     font-size: 12px; line-height: 1.6;
     white-space: pre-wrap; word-break: break-word;
+}
+
+/* === Text selection ===
+   Chrome/Safari keep the author's text color and paint a light-blue default
+   highlight (~#b4d5fe): white text (buttons, badges, active wizard steps)
+   drops to 1.51:1 when drag-selected, and the light llms.txt code text to
+   1.23:1 — invisible exactly when the user selects it to copy. Define an
+   explicit selection palette so highlighted text always stays readable. */
+.bps-page ::selection,
+.bps-metabox ::selection {
+    background: var(--bps-primary);
+    color: #fff;
+}
+.bps-codeview::selection,
+.bps-codeview ::selection {
+    background: #e2e8f0;
+    color: #0f172a;
 }
 
 /* === Settings/Tools tabs — wrap and scroll on narrow screens === */

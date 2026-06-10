@@ -79,8 +79,10 @@ class BPS_Schema {
             '@id'           => get_permalink($post) . '#article',
             'headline'      => get_the_title($post),
             'description'   => $desc,
-            'datePublished' => mysql2date('c', $post->post_date_gmt),
-            'dateModified'  => mysql2date('c', $post->post_modified_gmt),
+            // gmdate over mysql2date: the *_gmt columns are naive UTC strings;
+            // mysql2date('c', ...) would stamp them with the site's UTC offset.
+            'datePublished' => gmdate('c', strtotime($post->post_date_gmt . ' +0000')),
+            'dateModified'  => gmdate('c', strtotime($post->post_modified_gmt . ' +0000')),
             'mainEntityOfPage' => ['@type' => 'WebPage', '@id' => get_permalink($post)],
             'publisher' => ['@id' => home_url('/#organization')],
         ];

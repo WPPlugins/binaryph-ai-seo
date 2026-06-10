@@ -18,7 +18,13 @@ class BPS_Page_Tools {
             'llms'          => __('llms.txt preview', 'binaryph-ai-seo'),
             'settings-io'   => __('Settings export/import', 'binaryph-ai-seo'),
         ];
-        if (!isset($tabs[$tab])) $tab = 'import';
+        // These tabs drive REST endpoints that require manage_options (migrate,
+        // find-replace, settings IO, CSV import) — rendering them for a user who
+        // only holds bps_manage_seo would just produce 403s on every button.
+        if (!current_user_can('manage_options')) {
+            unset($tabs['import'], $tabs['redirects-csv'], $tabs['find-replace'], $tabs['settings-io']);
+        }
+        if (!isset($tabs[$tab])) $tab = isset($tabs['import']) ? 'import' : 'orphans';
         ?>
         <div class="wrap bps-page">
             <?php BPS_Admin_UI::page_header(__('Tools', 'binaryph-ai-seo')); ?>

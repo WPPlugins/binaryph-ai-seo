@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 2.6.7
+Stable tag: 2.6.8
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -94,6 +94,30 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.6.8 =
+* Fix: redirects to external domains actually arrive now. `wp_safe_redirect()` silently rewrote any cross-domain target to wp-admin (sending visitors to the login screen, and letting browsers cache that as the 301). The rule's saved target host is whitelisted at redirect time while keeping scheme validation.
+* Fix: Find & Replace regex mode matched nothing. The SQL pre-filter searched for the literal pattern text (`colou?r`, `\d{4}`), so no candidate rows ever reached the regex engine. Regex mode now scans rows in batches and lets the regex decide; an invalid pattern also reports its error in the result panel instead of a silent "0 rows touched".
+* Fix: the dashboard SEO Health Score ring never rendered — the inline boot script ran before footer-enqueued core.js defined `window.BPS`. It now defers to DOMContentLoaded.
+* Fix: save/error notices ("Saved.", "Redirect added.", "Could not add redirect…", "404 log cleared.") were queued but never displayed — custom admin pages don't auto-print settings errors. They now render above every plugin page header, so a failed redirect add is no longer silent.
+* Fix: pausing 1-Click Optimize was a dead end — nothing ever called the resume endpoint. The Pause button now toggles to Resume and restarts the run; both labels are translatable.
+* Fix: regex redirect rows imported via CSV using the documented `~...~` shorthand (including the placeholder example) were stored as exact matches that could never fire. The wrapper is now auto-detected when no match_type column is present.
+* Fix: heuristic internal-link suggestions returned wp-admin *edit* URLs; the metabox "Copy link" button pasted those into post content (broken, login-walled links for visitors). Suggestions now carry the public permalink, matching AI mode.
+* Fix: the auto-redirect created on slug rename assumed a flat `/%postname%/` permalink structure — dead redirects for child pages and date/category permalinks. Both sides are now derived from the real permalinks.
+* Fix: sitemap `<lastmod>` and Article `datePublished`/`dateModified` carried the site's UTC offset applied to an already-UTC timestamp (wrong by up to ±14 hours). Now emitted as true UTC.
+* Fix: Media → bulk alt text now honors Dry-run mode (stages to shadow meta like the optimizer/cron instead of writing live), and the completion toast no longer claims success when items could not be processed.
+* Fix: Event schema could emit `"image": false` when the post had no featured image (Google rejects it) — false values are now dropped, matching the Recipe emitter.
+* Fix: duplicate Product JSON-LD on WooCommerce product pages — WooCommerce core already emits one; ours now stands down (filter `bps_schema_product_skip_when_wc` to override).
+* Fix: an API key that can no longer be decrypted (salt rotation, migrated DB) was sent to the provider as a literal `bps_enc_v1:` ciphertext Bearer token, producing a misleading "provider rejected your key" error. It's now treated as missing and the existing "re-enter your keys" notice is raised.
+* Fix: uninstall now removes `_bps_*` term meta (term-level SEO fields previously survived uninstall) and clears the pending one-shot optimizer cron event on deactivate/uninstall.
+* Fix: AIOSEO migration preview counted redirect rows with NULL `enabled` but the import skipped them — both paths now agree.
+* Fix: the "Could not add redirect" error message now correctly describes the actual constraints (unique source across all match types; homepage/system paths blocked).
+* Tools: tabs whose endpoints require administrator rights (Import, Redirects CSV, Find & Replace, Settings export/import) are hidden from users who only hold the `bps_manage_seo` capability — their buttons could only ever return 403.
+* Accessibility/contrast: post-list SEO score pills (white on amber was 2.2:1) and the dashboard-widget score (CSS `orange` on white was 2:1) now use darker token-aligned colors; form placeholders darkened from 2.6:1 to 4.8:1; success-state text nudged to green-800 (the soft-background pairing was a hair under 4.5:1); explicit `::selection` colors added so highlighted text stays readable — including the llms.txt code preview, where selected text was effectively invisible (1.2:1).
+* Fix: a stylesheet that doesn't ship with the plugin was enqueued on every post-edit screen, producing a 404 request per page load — now existence-guarded like the other page assets.
+* Fix: importing redirects from Rank Math/AIOSEO could write a homepage (`/`) redirect rule directly into the table, bypassing the homepage-lockout guard every other entry point honors. Such rows (and rows with no target) are now skipped and counted.
+* Fix: the "has provider" check (dashboard AI toggles) no longer counts an API key that can't be decrypted as a configured provider.
+* Hardening: optimizer preview modal now HTML-escapes post titles; decrypt failures consistently flag the undecryptable-keys admin notice; the external-redirect host whitelist is derived from the rule as stored, so a regex target built from back-references can't be steered to a visitor-controlled domain.
 
 = 2.6.7 =
 * Compatibility: tested up to WordPress 7.0. Replaced the deprecated `add_submenu_page(null, …)` pattern (hidden Setup wizard + legacy redirect routes) with an empty-string parent, eliminating the PHP 8.1+ "passing null to non-nullable" notices WordPress core emits for a null parent slug. Hidden-page routing is unchanged.

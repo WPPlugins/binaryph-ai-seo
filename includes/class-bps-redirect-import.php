@@ -77,6 +77,12 @@ class BPS_Redirect_Import {
                 $mt = strtolower($mt);
                 if (in_array($mt, BPS_Redirects::MATCH_TYPES, true)) $opts['match_type'] = $mt;
             }
+            // The documented `~...~` regex shorthand (and pre-2.6 exports) carries no
+            // match_type column — without this, such rows would be stored as exact
+            // matches with a slash-mangled source that can never match a request.
+            if (!isset($opts['match_type']) && preg_match('/^~.+~$/s', $src)) {
+                $opts['match_type'] = 'regex';
+            }
             $ic = $get('ignore_case');
             if ($ic !== null && $ic !== '')   $opts['ignore_case'] = self::truthy($ic) ? 1 : 0;
             $ac = $get('active');

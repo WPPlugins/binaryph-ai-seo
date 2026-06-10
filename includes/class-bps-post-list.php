@@ -38,7 +38,9 @@ class BPS_Post_List {
     public static function render_column($column, $post_id) {
         if ($column !== 'bps_score') return;
         $score = self::per_post_score($post_id);
-        $color = $score >= 80 ? '#00a32a' : ($score >= 50 ? '#dba617' : '#d63638');
+        // Darker greens/ambers than WP's palette: white 11px text on #00a32a is
+        // 3.35:1 and on #dba617 only 2.22:1 — both fail WCAG for normal text.
+        $color = $score >= 80 ? '#166534' : ($score >= 50 ? '#b45309' : '#d63638');
         echo '<span title="' . esc_attr__('Click to edit and improve', 'binaryph-ai-seo') . '" style="display:inline-block;min-width:36px;padding:2px 6px;border-radius:999px;background:' . esc_attr($color) . ';color:#fff;font-weight:600;font-size:11px;text-align:center">' . (int) $score . '</span>';
     }
 

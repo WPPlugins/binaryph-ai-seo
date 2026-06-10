@@ -51,11 +51,21 @@ class BPS_Crypto {
         }
         try {
             $bin = base64_decode(substr($value, strlen(self::PREFIX)), true);
-            if ($bin === false || strlen($bin) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES) return '';
+            if ($bin === false || strlen($bin) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES) {
+                set_transient('bps_crypto_undecryptable', 1, DAY_IN_SECONDS);
+                return '';
+            }
             $nonce = substr($bin, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
             $cipher = substr($bin, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
             $plain = sodium_crypto_secretbox_open($cipher, $nonce, self::key());
-            return $plain === false ? '' : $plain;
+            if ($plain === false) {
+                // Ciphertext present but the key no longer opens it (wp_salt
+                // rotation, DB migrated to another install). Same remedy as the
+                // libsodium-missing case: re-enter the keys — so flag the same notice.
+                set_transient('bps_crypto_undecryptable', 1, DAY_IN_SECONDS);
+                return '';
+            }
+            return $plain;
         } catch (Throwable $e) {
             return '';
         }
