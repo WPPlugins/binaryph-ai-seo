@@ -76,7 +76,7 @@
         if (run) {
             BPS.modal({
                 title: (i18n.import_confirm_title || 'Import from') + ' ' + source.charAt(0).toUpperCase() + source.slice(1) + '?',
-                body: (i18n.import_confirm_body || '<p>This will copy SEO fields, redirects, and 404 logs into BinaryPH AI SEO. Your original plugin\'s data is left untouched. Existing BinaryPH AI SEO values for the same posts <strong>will be overwritten</strong>. Continue?</p>'),
+                body: '<p>' + (i18n.import_confirm_body || 'This will copy SEO fields, redirects, and 404 logs into BinaryPH AI SEO. Your original plugin\'s data is left untouched. Existing BinaryPH AI SEO values for the same posts <strong>will be overwritten</strong>. Continue?') + '</p>',
                 okLabel: i18n.import_confirm_ok || 'Run import',
                 cancelLabel: i18n.cancel || 'Cancel',
                 onOk: function (close) {
@@ -190,7 +190,7 @@
         if (e.target.id === 'bps-fr-apply') {
             BPS.modal({
                 title: i18n.fr_confirm_title || 'Apply find & replace?',
-                body: i18n.fr_confirm_body || '<p>This will modify your database. Run a dry-run first if you have not. Continue?</p>',
+                body: '<p>' + (i18n.fr_confirm_body || 'This will modify your database. Run a dry-run first if you have not. Continue?') + '</p>',
                 okLabel: i18n.fr_confirm_ok || 'Apply changes',
                 cancelLabel: i18n.cancel || 'Cancel',
                 onOk: function (close) { close(true); frRun(false); },

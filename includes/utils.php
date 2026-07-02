@@ -97,18 +97,29 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
  */
 function bps_staged_changes_count() {
     global $wpdb;
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-    return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key LIKE '\\_bps\\_proposed\\_%'");
+    $like = $wpdb->esc_like('_bps_proposed_') . '%';
+    // Bulk maintenance count over shadow meta; no core API exists for this aggregate and the
+    // result is rendered once per admin page, so caching would only go stale on Apply/Discard.
+    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    $count = (int) $wpdb->get_var($wpdb->prepare(
+        "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key LIKE %s",
+        $like
+    ));
+    // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    return $count;
 }
 
 function bps_apply_staged_changes($limit = 2000) {
     global $wpdb;
     $limit = max(1, min(5000, (int) $limit));
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    $like = $wpdb->esc_like('_bps_proposed_') . '%';
+    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
     $rows = $wpdb->get_results($wpdb->prepare(
-        "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE meta_key LIKE '\\_bps\\_proposed\\_%' LIMIT %d",
+        "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE meta_key LIKE %s LIMIT %d",
+        $like,
         $limit
     ));
+    // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
     $applied = 0;
     // Read dry-run as OFF for the duration so bps_set_field writes the real fields
     // instead of re-staging the value we're trying to apply.
@@ -137,8 +148,13 @@ function bps_apply_staged_changes($limit = 2000) {
 
 function bps_discard_staged_changes() {
     global $wpdb;
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-    $deleted = (int) $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE '\\_bps\\_proposed\\_%'");
+    $like = $wpdb->esc_like('_bps_proposed_') . '%';
+    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    $deleted = (int) $wpdb->query($wpdb->prepare(
+        "DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE %s",
+        $like
+    ));
+    // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
     wp_cache_flush_group('post_meta');
     return $deleted;
 }

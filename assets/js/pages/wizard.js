@@ -38,7 +38,7 @@
         if (reset) {
             BPS.modal({
                 title: i18n.reset_defaults_title || 'Reset to defaults?',
-                body: i18n.reset_defaults_body || '<p>This wipes your customised settings and re-applies every default. <strong>Your AI keys are not touched.</strong></p><p>Continue?</p>',
+                body: '<p>' + (i18n.reset_defaults_body || 'This wipes your customised settings and re-applies every default. <strong>Your AI keys are not touched.</strong> Continue?') + '</p>',
                 okLabel: i18n.reset_defaults_ok || 'Yes, reset',
                 cancelLabel: i18n.cancel || 'Cancel',
                 onOk: function (close) {

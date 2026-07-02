@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 2.7.0
+Stable tag: 2.7.1
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -94,6 +94,13 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.7.1 =
+Plugin Check compliance fixes for the 2.7.0 release.
+
+* Fix: dry-run staged-changes queries now pass LIKE wildcards through `$wpdb->esc_like()` + prepared placeholders instead of interpolating them into the SQL.
+* Fix: translator comments added to all translatable strings with placeholders, and confirmation-dialog strings no longer wrap their text in HTML (the markup moved to the JS layer).
+* Fix: normalized mixed line endings in `class-bps-assets.php` introduced by the 2.7.0 i18n merge.
 
 = 2.7.0 =
 Install-and-forget release: a full audit of the four dashboard features (missing keyword / snippet / image alt / orphan pages), the automation pipeline, and the admin UI.
