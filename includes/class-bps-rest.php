@@ -159,11 +159,20 @@ class BPS_REST {
                 $force_reset = (bool) $req->get_param('reset');
                 BPS_Presets::apply_quick_setup($force_reset);
                 $third = BPS_Adapter_Factory::detected_third_party();
+                // Fixable-item estimate from the cheap cached totals — the old
+                // count(BPS_Optimizer::preview()) built the full queue including a
+                // 5000-post orphan scan, which timed out on large sites and made the
+                // wizard report "Setup failed" even though setup had succeeded.
+                $totals = BPS_Score::content_totals();
+                $preview = max(0, ($totals['posts'] ?? 0) - ($totals['with_kw'] ?? 0))
+                    + max(0, ($totals['posts'] ?? 0) - ($totals['with_desc'] ?? 0))
+                    + max(0, ($totals['posts'] ?? 0) - ($totals['with_title'] ?? 0))
+                    + max(0, ($totals['imgs'] ?? 0) - ($totals['imgs_with_alt'] ?? 0));
                 return rest_ensure_response([
                     'ok' => true,
                     'reset' => $force_reset,
                     'detected_third_party' => $third,
-                    'preview' => count(BPS_Optimizer::preview()),
+                    'preview' => $preview,
                     'has_provider' => bps_has_any_provider_configured(),
                     'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=providers'),
                 ]);
@@ -176,7 +185,8 @@ class BPS_REST {
             'callback' => function ($req) {
                 $id = sanitize_key($req->get_param('id'));
                 $ok = BPS_Presets::apply_preset($id);
-                return rest_ensure_response(['ok' => (bool)$ok]);
+                if (!$ok) return new WP_Error('bad_preset', __('Unknown preset.', 'binaryph-ai-seo'), ['status' => 400]);
+                return rest_ensure_response(['ok' => true, 'preset' => $id]);
             },
         ]);
 
@@ -262,6 +272,12 @@ class BPS_REST {
                 $faqs = ($mode === 'ai')
                     ? BPS_AI_Helpers::extract_faq($id)
                     : BPS_AI_Helpers::extract_faq_heuristic($id);
+                if (empty($faqs) && $mode === 'ai') {
+                    // Provider failed or returned unusable JSON — the heuristic extractor
+                    // still finds question-shaped headings, so the click isn't a dead end.
+                    $faqs = BPS_AI_Helpers::extract_faq_heuristic($id);
+                    if (!empty($faqs)) $mode = 'heuristic';
+                }
                 return rest_ensure_response(['faqs' => $faqs, 'mode' => $mode]);
             },
         ]);
@@ -275,6 +291,10 @@ class BPS_REST {
                 $slug = ($mode === 'ai')
                     ? BPS_AI_Helpers::optimize_slug($id)
                     : BPS_AI_Helpers::optimize_slug_heuristic($id);
+                if ($slug === '' && $mode === 'ai') {
+                    $slug = BPS_AI_Helpers::optimize_slug_heuristic($id);
+                    if ($slug !== '') $mode = 'heuristic';
+                }
                 return rest_ensure_response(['slug' => $slug, 'mode' => $mode]);
             },
         ]);
@@ -302,6 +322,11 @@ class BPS_REST {
                     ? BPS_AI_Helpers::internal_link_suggestions($id)
                     : BPS_Orphan_Detector::similar_pages($id, $autolink_on ? 50 : 5);
                 $sugs = is_array($sugs) ? array_values($sugs) : [];
+                if (empty($sugs) && $mode === 'ai') {
+                    // AI yielded nothing — heuristic fallback so the click still produces
+                    // suggestions (and wires the orphan when autolink is on).
+                    $sugs = array_values((array) BPS_Orphan_Detector::similar_pages($id, $autolink_on ? 50 : 5));
+                }
                 // Persist suggestion cache + write autolinks when the toggle is on so a single-row
                 // "Find similar / AI suggestions" click on the Tools page also fixes that orphan
                 // — not just the bulk button. Without this, clicking through orphans one by one
@@ -366,7 +391,10 @@ class BPS_REST {
             'callback' => function ($req) {
                 $body = $req->get_json_params();
                 $ids  = is_array($body['ids'] ?? null) ? array_map('intval', $body['ids']) : [];
-                $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
+                // The Tools page "Preview suggestions only" button passes wire:false —
+                // it must NOT write live auto-links (that's what the wire button is for).
+                $wire = !array_key_exists('wire', (array) $body) || !empty($body['wire']);
+                $autolink_on = $wire && class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
                 if ($autolink_on) BPS_Orphan_Autolink::suspend_cache_bust(true);
 
                 $results = [];
@@ -391,7 +419,7 @@ class BPS_REST {
                     BPS_Orphan_Autolink::suspend_cache_bust(false);
                     BPS_Orphan_Detector::invalidate();
                 }
-                return rest_ensure_response(['results' => $results]);
+                return rest_ensure_response(['results' => $results, 'wired' => $autolink_on]);
             },
         ]);
         // "Wire up auto-links for all orphans" — server-side batched bulk that operates on
@@ -483,7 +511,26 @@ class BPS_REST {
                 if ($id <= 0) return new WP_Error('bad_id', 'Missing redirect id', ['status' => 400]);
                 $data = (array) $req->get_param('data');
                 if (empty($data)) return new WP_Error('no_changes', 'No fields to update', ['status' => 400]);
-                $ok = BPS_Redirects::update($id, $data);
+                // Sanitize at the boundary: only known columns, typed values.
+                $clean = [];
+                if (isset($data['source'])) $clean['source'] = sanitize_text_field((string) $data['source']);
+                if (isset($data['target'])) $clean['target'] = sanitize_text_field((string) $data['target']);
+                if (isset($data['code'])) {
+                    $code = (int) $data['code'];
+                    $clean['code'] = in_array($code, [301, 302, 307, 410, 451], true) ? $code : 301;
+                }
+                if (isset($data['match_type'])) {
+                    $mt = sanitize_key((string) $data['match_type']);
+                    if (in_array($mt, ['exact', 'contains', 'starts', 'ends', 'regex'], true)) $clean['match_type'] = $mt;
+                }
+                foreach (['ignore_case', 'active'] as $flag) {
+                    if (isset($data[$flag])) $clean[$flag] = !empty($data[$flag]) ? 1 : 0;
+                }
+                foreach (['activate_at', 'deactivate_at'] as $dt) {
+                    if (array_key_exists($dt, $data)) $clean[$dt] = sanitize_text_field((string) $data[$dt]);
+                }
+                if (empty($clean)) return new WP_Error('no_changes', 'No valid fields to update', ['status' => 400]);
+                $ok = BPS_Redirects::update($id, $clean);
                 if (!$ok) return new WP_Error('update_failed', 'Could not update redirect (homepage source, duplicate source, or invalid data)', ['status' => 400]);
                 return rest_ensure_response(['ok' => true]);
             },
@@ -590,8 +637,10 @@ class BPS_REST {
         if (post_type_exists('product')) $allowed_types[] = 'product';
         $allowed_missing = ['', 'focus_kw', 'meta_desc', 'seo_title', 'canonical'];
 
-        $type = sanitize_key($req->get_param('type') ?: 'post');
-        if (!in_array($type, $allowed_types, true)) $type = 'post';
+        // 'all' spans every supported type — the dashboard cards count posts+pages(+products),
+        // so their "Fix now" links land here with type=all to show the same population.
+        $type_raw = sanitize_key($req->get_param('type') ?: 'post');
+        $type = ($type_raw === 'all') ? $allowed_types : (in_array($type_raw, $allowed_types, true) ? $type_raw : 'post');
 
         $missing = sanitize_key($req->get_param('missing') ?: '');
         if (!in_array($missing, $allowed_missing, true)) $missing = '';
@@ -671,17 +720,32 @@ class BPS_REST {
         $title = get_the_title($post_id);
         $platform = get_option('bps_default_ai', 'pollinations');
         $kw = bps_get_field($post_id, 'focus_kw');
+        // Interactive regenerate = "try again": bypass the 1-hour response cache so a
+        // second click can produce a different suggestion instead of the identical line.
+        $fresh = ['fresh' => true];
 
+        // AI branches fall back to the heuristic when the provider chain yields nothing,
+        // so a Generate click always produces a usable value. `fallback` is surfaced to
+        // the JS so the UI can tell the user a heuristic stood in for the AI.
+        $fallback = false;
         switch ($field) {
             case 'focus_kw':
                 $value = ($mode === 'ai')
-                    ? binaryph_ai_seo_get_focus_keywords($title, $platform)
+                    ? binaryph_ai_seo_get_focus_keywords($title, $platform, $fresh)
                     : BPS_Optimizer::heuristic_focus_kw($title);
+                if ($value === '' && $mode === 'ai') {
+                    $value = BPS_Optimizer::heuristic_focus_kw($title);
+                    $fallback = $value !== '';
+                }
                 break;
             case 'meta_desc':
                 if ($mode === 'ai') {
                     if (!$kw) $kw = binaryph_ai_seo_get_focus_keywords($title, $platform);
-                    $value = binaryph_ai_seo_get_meta_description($title, $kw, $platform);
+                    $value = $kw ? binaryph_ai_seo_get_meta_description($title, $kw, $platform, $fresh) : '';
+                    if ($value === '') {
+                        $value = BPS_Optimizer::heuristic_meta_desc($post_id);
+                        $fallback = $value !== '';
+                    }
                 } else {
                     $value = BPS_Optimizer::heuristic_meta_desc($post_id);
                 }
@@ -689,9 +753,13 @@ class BPS_REST {
             case 'seo_title':
                 if ($mode === 'ai') {
                     if (!$kw) $kw = binaryph_ai_seo_get_focus_keywords($title, $platform);
-                    $value = bps_get_seo_title($title, $kw, $platform);
+                    $value = $kw ? bps_get_seo_title($title, $kw, $platform, $fresh) : '';
+                    if ($value === '') {
+                        $value = BPS_Optimizer::heuristic_seo_title($post_id, $title);
+                        $fallback = $value !== '';
+                    }
                 } else {
-                    $value = $title;
+                    $value = BPS_Optimizer::heuristic_seo_title($post_id, $title);
                 }
                 break;
             case 'slug':
@@ -712,6 +780,7 @@ class BPS_REST {
             'value'        => $value,
             'mode'         => $mode,
             'downgraded'   => $downgraded,
+            'fallback'     => $fallback,
             'settings_url' => $downgraded ? admin_url('admin.php?page=binaryph-seo-settings&tab=providers') : '',
         ]);
     }
@@ -772,6 +841,15 @@ class BPS_REST {
 
     public static function test_provider($req) {
         $platform = sanitize_key($req->get_param('platform') ?: get_option('bps_default_ai', 'pollinations'));
+        // Same guards as real generation: the monthly budget cap applies to test pings too,
+        // and a short cooldown stops button-mashing from hammering the provider.
+        if (function_exists('bps_within_budget') && !bps_within_budget()) {
+            return new WP_Error('budget_reached', __('Monthly AI budget reached — test calls are paused too.', 'binaryph-ai-seo'), ['status' => 429]);
+        }
+        if (get_transient('bps_test_provider_cooldown_' . $platform)) {
+            return new WP_Error('too_fast', __('Please wait a few seconds between test calls.', 'binaryph-ai-seo'), ['status' => 429]);
+        }
+        set_transient('bps_test_provider_cooldown_' . $platform, 1, 5);
         $start = microtime(true);
         $r = binaryph_ai_seo_execute_api_call('Reply with the single word: ok', $platform);
         $ms = (int) ((microtime(true) - $start) * 1000);

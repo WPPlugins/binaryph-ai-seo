@@ -10,7 +10,7 @@ function binaryph_ai_seo_get_focus_keywords($title, $ai_platform = null, $opts =
         "Analyze this title and return ONE short SEO focus keyword (a single contiguous phrase, 1-5 words, taken from the title in original word order). Return ONLY the keyword. No quotes, no labels, no explanation.%s\n\nTitle: %s",
         $locale_hint, $title
     );
-    return bps_call_ai($prompt, $ai_platform, $opts);
+    return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 80);
 }
 
 function binaryph_ai_seo_get_meta_description($title, $keyword, $ai_platform = null, $opts = []) {
@@ -21,7 +21,7 @@ function binaryph_ai_seo_get_meta_description($title, $keyword, $ai_platform = n
         "Write a compelling meta description for an article titled \"%s\". Naturally include the keyword \"%s\". Maximum 155 characters. Return ONLY the description text. No quotes, no labels.%s",
         $title, $keyword, $locale_hint
     );
-    return bps_call_ai($prompt, $ai_platform, $opts);
+    return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 160);
 }
 
 function bps_get_seo_title($title, $keyword, $ai_platform = null, $opts = []) {
@@ -32,7 +32,24 @@ function bps_get_seo_title($title, $keyword, $ai_platform = null, $opts = []) {
         "Write a click-worthy SEO title for an article currently titled \"%s\" with focus keyword \"%s\". Maximum 60 characters. Include the keyword near the start. Return ONLY the title text.%s",
         $title, $keyword, $locale_hint
     );
-    return bps_call_ai($prompt, $ai_platform, $opts);
+    return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 70);
+}
+
+/**
+ * Defensive length clamp for AI output. Prompts ask for 155/60-char maximums but models
+ * routinely overrun; an over-long snippet gets truncated mid-word by Google anyway, so
+ * trim at a word boundary near the limit instead of persisting the overrun.
+ */
+function bps_clamp_ai_length($text, $max) {
+    if (!is_string($text) || $text === '') return '';
+    $len = function_exists('mb_strlen') ? mb_strlen($text) : strlen($text);
+    if ($len <= $max) return $text;
+    $cut = function_exists('mb_substr') ? mb_substr($text, 0, $max) : substr($text, 0, $max);
+    $last_space = function_exists('mb_strrpos') ? mb_strrpos($cut, ' ') : strrpos($cut, ' ');
+    if ($last_space !== false && $last_space > ($max / 2)) {
+        $cut = function_exists('mb_substr') ? mb_substr($cut, 0, $last_space) : substr($cut, 0, $last_space);
+    }
+    return rtrim($cut, " .,;:-—…");
 }
 
 function bps_get_image_alt($context, $image_url = '', $ai_platform = null) {
@@ -56,8 +73,13 @@ function bps_locale_hint() {
  */
 function bps_call_ai($prompt, $platform = null, $opts = []) {
     $cache_key = 'bps_ai_' . md5($prompt . '|' . ($opts['image_url'] ?? ''));
-    $cached = get_transient($cache_key);
-    if ($cached !== false) return $cached;
+    // opts.fresh bypasses the read side of the cache — used by the interactive
+    // "Regenerate" buttons, where clicking again means "give me a DIFFERENT take",
+    // not the same cached line for the next hour. The result is still written back.
+    if (empty($opts['fresh'])) {
+        $cached = get_transient($cache_key);
+        if ($cached !== false) return $cached;
+    }
 
     if (!bps_within_budget()) {
         bps_remember_admin_notice(__('Monthly AI budget reached. Generation paused.', 'binaryph-ai-seo'), 'warning');
@@ -150,9 +172,33 @@ add_action('admin_notices', function () {
     if (!$on_plugin_page) return;
 
     if (get_option('bps_dry_run_mode', '0') === '1' && BPS_Capabilities::user_can()) {
+        $staged = function_exists('bps_staged_changes_count') ? bps_staged_changes_count() : 0;
         echo '<div class="notice notice-warning"><p><strong>' . esc_html__('Dry-run mode is on.', 'binaryph-ai-seo') . '</strong> ';
-        echo esc_html__('Generated content is staged but not applied to your live site. Turn it off in Settings → Advanced.', 'binaryph-ai-seo');
+        echo esc_html__('Generated content is staged but not applied to your live site, and orphan auto-link rendering is paused.', 'binaryph-ai-seo') . ' ';
+        if ($staged > 0) {
+            /* translators: %d: number of staged dry-run values */
+            echo esc_html(sprintf(_n('%d value is staged for review.', '%d values are staged for review.', $staged, 'binaryph-ai-seo'), $staged)) . ' ';
+        }
+        echo '<a href="' . esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=advanced')) . '">' . esc_html__('Review in Settings → Advanced', 'binaryph-ai-seo') . '</a>';
         echo '</p></div>';
+    }
+
+    // WP-Cron health: the daily automation is the plugin's install-and-forget engine. If the
+    // event is queued but hours overdue, WP-Cron isn't firing (DISABLE_WP_CRON without a real
+    // cron job, or zero site traffic) — tell the user instead of silently doing nothing.
+    if (get_option('bps_schedule_enabled', '0') === '1' && BPS_Capabilities::user_can()) {
+        $next = wp_next_scheduled('binaryph_ai_seo_cron_hook');
+        if ($next && (time() - $next) > 6 * HOUR_IN_SECONDS) {
+            echo '<div class="notice notice-warning"><p><strong>' . esc_html__('[BinaryPH AI SEO] Scheduled automation appears stalled.', 'binaryph-ai-seo') . '</strong> ';
+            /* translators: %d: number of hours the scheduled run is overdue */
+            echo esc_html(sprintf(__('The daily run is %d+ hours overdue, which usually means WP-Cron is not firing on this host.', 'binaryph-ai-seo'), (int) floor((time() - $next) / HOUR_IN_SECONDS))) . ' ';
+            if (defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) {
+                echo esc_html__('DISABLE_WP_CRON is set — add a real cron job that requests wp-cron.php every few minutes.', 'binaryph-ai-seo');
+            } else {
+                echo esc_html__('Low-traffic sites may need a real cron job that requests wp-cron.php every few minutes.', 'binaryph-ai-seo');
+            }
+            echo '</p></div>';
+        }
     }
 
     $notices = get_transient('bps_admin_notices');

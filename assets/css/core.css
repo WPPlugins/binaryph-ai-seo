@@ -1,7 +1,7 @@
 /* BinaryPH AI SEO — Core component styles (refined light) */
 
 /* === Root scoping === */
-.bps-admin .wrap,
+.bps-admin .wrap.bps-page,
 .wrap.bps-page,
 .bps-page,
 .bps-metabox {

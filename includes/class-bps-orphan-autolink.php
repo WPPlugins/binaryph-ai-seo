@@ -49,7 +49,12 @@ class BPS_Orphan_Autolink {
      * @return string[]
      */
     public static function source_post_types() {
-        $types = (array) apply_filters('bps_orphan_autolink_source_post_types', ['post']);
+        $default = ['post'];
+        // Pages-only sites (brochure sites with zero published posts) would otherwise have
+        // no eligible sources at all — every orphan stays orphaned with no explanation.
+        $counts = wp_count_posts('post');
+        if (empty($counts->publish)) $default[] = 'page';
+        $types = (array) apply_filters('bps_orphan_autolink_source_post_types', $default);
         return array_values(array_filter(array_map('sanitize_key', $types)));
     }
 
@@ -92,9 +97,12 @@ class BPS_Orphan_Autolink {
     }
 
     /**
-     * Returns true when the feature is enabled by user setting.
+     * Returns true when the feature is enabled by user setting. Dry-run mode suspends it:
+     * auto-link was the only feature that still changed the live front-end while dry-run
+     * promised "staged but not applied". Toggling dry-run off restores everything as-is.
      */
     public static function enabled() {
+        if (get_option('bps_dry_run_mode', '0') === '1') return false;
         return get_option('bps_orphan_autolink_enabled', '0') === '1';
     }
 
@@ -127,6 +135,11 @@ class BPS_Orphan_Autolink {
         $source_post_id = (int) $source_post_id;
         $orphan_post_id = (int) $orphan_post_id;
         if ($source_post_id <= 0 || $orphan_post_id <= 0 || $source_post_id === $orphan_post_id) return false;
+
+        // Per-source capability check when a user context exists (REST/admin flows): a user
+        // holding bps_manage_seo shouldn't decorate posts they cannot edit. Cron runs with
+        // no user and skips the check — same policy as the optimizer's per-post gate.
+        if (is_user_logged_in() && !current_user_can('edit_post', $source_post_id)) return false;
 
         $existing = get_post_meta($source_post_id, self::META_KEY, true);
         if (!is_array($existing)) $existing = [];

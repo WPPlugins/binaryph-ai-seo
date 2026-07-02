@@ -6,25 +6,39 @@ if (!defined('ABSPATH')) exit;
 /**
  * Returns posts of $post_type that are missing key SEO data, optionally only those with focus keyword set.
  * Uses the primary SEO adapter to determine what fields to check.
+ *
+ * In dry-run mode, staged `_bps_proposed_*` values count as present — otherwise the daily
+ * cron re-generates (and re-bills) the exact same posts every run while dry-run is on.
+ * Bounded to $limit rows so a 100k-post site can't blow memory hydrating full post objects.
  */
-function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $include_existing = false, $strict_all_seo = false) {
+function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $include_existing = false, $strict_all_seo = false, $limit = 2000) {
+    $limit = max(1, min(5000, (int) $limit));
     if ($include_existing) {
         return get_posts([
             'post_type'      => $post_type,
             'post_status'    => 'publish',
-            'posts_per_page' => -1,
+            'posts_per_page' => $limit,
         ]);
     }
 
     global $wpdb;
     $adapter = BPS_Adapter_Factory::primary();
+    $dry = get_option('bps_dry_run_mode', '0') === '1';
     $kw_keys    = bps_meta_key_aliases('focus_kw',  $adapter);
     $desc_keys  = bps_meta_key_aliases('meta_desc', $adapter);
     $title_keys = bps_meta_key_aliases('seo_title', $adapter);
+    $alt_keys   = ['_wp_attachment_image_alt'];
+    if ($dry) {
+        $kw_keys[]    = '_bps_proposed_focus_kw';
+        $desc_keys[]  = '_bps_proposed_meta_desc';
+        $title_keys[] = '_bps_proposed_seo_title';
+        $alt_keys[]   = '_bps_proposed_image_alt';
+    }
 
     $kw_in    = "'" . implode("','", array_map('esc_sql', $kw_keys)) . "'";
     $desc_in  = "'" . implode("','", array_map('esc_sql', $desc_keys)) . "'";
     $title_in = "'" . implode("','", array_map('esc_sql', $title_keys)) . "'";
+    $alt_in   = "'" . implode("','", array_map('esc_sql', $alt_keys)) . "'";
 
     $where_cond = "(NOT EXISTS (
         SELECT 1 FROM {$wpdb->postmeta} pm_kw
@@ -52,7 +66,7 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
               AND NOT EXISTS (
                   SELECT 1 FROM {$wpdb->postmeta} pm_alt
                   WHERE pm_alt.post_id = CAST(pm_thumb.meta_value AS UNSIGNED)
-                    AND pm_alt.meta_key = '_wp_attachment_image_alt'
+                    AND pm_alt.meta_key IN ($alt_in)
                     AND pm_alt.meta_value <> ''
               )
         )";
@@ -61,8 +75,9 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
     // $where_cond is built above from hard-coded SQL fragments + esc_sql'd meta key whitelists; safe-by-construction.
     // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
     $post_ids = $wpdb->get_col($wpdb->prepare(
-        "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status = 'publish' AND ($where_cond) ORDER BY p.ID DESC",
-        $post_type
+        "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status = 'publish' AND ($where_cond) ORDER BY p.ID DESC LIMIT %d",
+        $post_type,
+        $limit
     ));
     // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
@@ -75,11 +90,69 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
     return $posts;
 }
 
+/**
+ * Dry-run staging: count / apply / discard `_bps_proposed_*` values. Dry-run stages every
+ * generated value into shadow meta; these are the reader side that earlier versions lacked
+ * (staged values piled up with no way to review, apply, or discard them).
+ */
+function bps_staged_changes_count() {
+    global $wpdb;
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    return (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key LIKE '\\_bps\\_proposed\\_%'");
+}
+
+function bps_apply_staged_changes($limit = 2000) {
+    global $wpdb;
+    $limit = max(1, min(5000, (int) $limit));
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    $rows = $wpdb->get_results($wpdb->prepare(
+        "SELECT post_id, meta_key, meta_value FROM {$wpdb->postmeta} WHERE meta_key LIKE '\\_bps\\_proposed\\_%' LIMIT %d",
+        $limit
+    ));
+    $applied = 0;
+    // Read dry-run as OFF for the duration so bps_set_field writes the real fields
+    // instead of re-staging the value we're trying to apply.
+    $force_off = function () { return '0'; };
+    add_filter('pre_option_bps_dry_run_mode', $force_off);
+    foreach ($rows as $r) {
+        $field = substr($r->meta_key, strlen('_bps_proposed_'));
+        if ($field === 'image_alt') {
+            $val = sanitize_text_field((string) $r->meta_value);
+            if ($val !== '') {
+                update_post_meta((int) $r->post_id, '_wp_attachment_image_alt', $val);
+                BPS_Audit_Logger::log((int) $r->post_id, 'image_alt', '', $val, 'staged-apply');
+                $applied++;
+            }
+        } elseif (in_array($field, ['focus_kw', 'meta_desc', 'seo_title', 'canonical'], true)) {
+            bps_set_field((int) $r->post_id, $field, maybe_unserialize($r->meta_value), 'staged-apply');
+            $applied++;
+        }
+        // Unknown staged fields are dropped rather than applied blindly.
+        delete_post_meta((int) $r->post_id, $r->meta_key);
+    }
+    remove_filter('pre_option_bps_dry_run_mode', $force_off);
+    if (class_exists('BPS_Score')) BPS_Score::bust_cache();
+    return $applied;
+}
+
+function bps_discard_staged_changes() {
+    global $wpdb;
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    $deleted = (int) $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE meta_key LIKE '\\_bps\\_proposed\\_%'");
+    wp_cache_flush_group('post_meta');
+    return $deleted;
+}
+
 function bps_meta_key_aliases($field, $adapter = null) {
     $native = ['focus_kw' => '_bps_focus_kw', 'meta_desc' => '_bps_meta_desc', 'seo_title' => '_bps_seo_title', 'canonical' => '_bps_canonical'];
     $yoast  = ['focus_kw' => '_yoast_wpseo_focuskw', 'meta_desc' => '_yoast_wpseo_metadesc', 'seo_title' => '_yoast_wpseo_title', 'canonical' => '_yoast_wpseo_canonical'];
     $rm     = ['focus_kw' => 'rank_math_focus_keyword', 'meta_desc' => 'rank_math_description', 'seo_title' => 'rank_math_title', 'canonical' => 'rank_math_canonical_url'];
-    $aliases = array_unique(array_filter([$native[$field] ?? null, $yoast[$field] ?? null, $rm[$field] ?? null]));
+    // AIOSEO keeps its primary data in custom tables but mirrors title/description into
+    // postmeta. Without these aliases, an AIOSEO site's existing titles/snippets read as
+    // "missing" to the score and dashboard cards. (Focus keyphrases have no postmeta
+    // mirror, so keyword counts remain approximate on AIOSEO sites.)
+    $aioseo = ['meta_desc' => '_aioseo_description', 'seo_title' => '_aioseo_title'];
+    $aliases = array_unique(array_filter([$native[$field] ?? null, $yoast[$field] ?? null, $rm[$field] ?? null, $aioseo[$field] ?? null]));
     return $aliases;
 }
 

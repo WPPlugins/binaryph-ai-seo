@@ -14,8 +14,8 @@ class BPS_Setup_Wizard {
         $active_preset = get_option('bps_active_preset', '');
         $preset_summaries = [
             'blog'        => __('Sets schedule to daily and turns on Article schema.', 'binaryph-ai-seo'),
-            'woocommerce' => __('Daily schedule, Article schema, image-vision alt-text, product-schema augment.', 'binaryph-ai-seo'),
-            'news'        => __('Hourly schedule, daily digest, Article schema.', 'binaryph-ai-seo'),
+            'woocommerce' => __('Daily schedule, Article schema, Product schema.', 'binaryph-ai-seo'),
+            'news'        => __('Hourly schedule, Article schema.', 'binaryph-ai-seo'),
         ];
         ?>
         <div class="wrap bps-page">
@@ -101,6 +101,46 @@ class BPS_Setup_Wizard {
                             <?php esc_html_e('Go to manual setup', 'binaryph-ai-seo'); ?>
                         </a>
                     </p>
+                </div>
+
+                <?php
+                // Everything else runs on safe defaults with zero input. These two are the only
+                // decisions the plugin won't make for the user: auto-link renders content on the
+                // PUBLIC site (needs consent), and AI needs the user's own API key.
+                $autolink_on    = get_option('bps_orphan_autolink_enabled', '0') === '1';
+                $autolink_count = ((int) get_option('bps_orphan_autolink_count', 1) === 3) ? 3 : 1;
+                $has_provider   = function_exists('bps_has_any_provider_configured') && bps_has_any_provider_configured();
+                ?>
+                <div class="bps-card" style="margin-top:24px">
+                    <h2><?php esc_html_e('Two choices only you can make', 'binaryph-ai-seo'); ?></h2>
+                    <p class="bps-card-meta"><?php esc_html_e('Everything else already runs on safe defaults. These two change what visitors see or need your own account, so we ask instead of assuming.', 'binaryph-ai-seo'); ?></p>
+
+                    <div style="display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-top:16px;padding:14px 16px;border:1px solid var(--bps-border);border-radius:10px">
+                        <div style="flex:1 1 320px;min-width:0">
+                            <strong><?php esc_html_e('1. Fix orphan pages automatically?', 'binaryph-ai-seo'); ?></strong>
+                            <p class="bps-card-meta" style="margin:4px 0 0"><?php esc_html_e('Orphan pages have no internal links pointing at them, so search engines struggle to find them. When on, a small "Related:" link block is appended to relevant posts on your public site. Your stored content is never modified — toggle off and the blocks disappear instantly.', 'binaryph-ai-seo'); ?></p>
+                        </div>
+                        <div class="bps-ai-toggle bps-autolink-toggle" data-state="<?php echo $autolink_on ? 'on' : 'off'; ?>" style="margin:0">
+                            <button type="button" id="bps-wizard-autolink-btn" class="bps-ai-toggle-switch" role="switch"
+                                aria-checked="<?php echo $autolink_on ? 'true' : 'false'; ?>"
+                                aria-label="<?php esc_attr_e('Toggle orphan auto-link', 'binaryph-ai-seo'); ?>">
+                                <span class="bps-ai-toggle-track"><span class="bps-ai-toggle-thumb"></span></span>
+                                <span class="bps-ai-toggle-text"><?php echo $autolink_on ? esc_html__('On', 'binaryph-ai-seo') : esc_html__('Off', 'binaryph-ai-seo'); ?></span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div style="display:flex;align-items:flex-start;gap:16px;flex-wrap:wrap;margin-top:12px;padding:14px 16px;border:1px solid var(--bps-border);border-radius:10px">
+                        <div style="flex:1 1 320px;min-width:0">
+                            <strong><?php esc_html_e('2. Use AI for higher-quality suggestions?', 'binaryph-ai-seo'); ?></strong>
+                            <p class="bps-card-meta" style="margin:4px 0 0"><?php esc_html_e('Without a key, every feature still works using built-in heuristics (free, instant). Add a free-tier API key and the daily automation upgrades to AI-written keywords, snippets, and alt text — with automatic heuristic fallback whenever the AI is unavailable.', 'binaryph-ai-seo'); ?></p>
+                        </div>
+                        <?php if ($has_provider): ?>
+                            <span class="bps-pill" data-state="ready" style="margin-top:4px"><?php esc_html_e('✓ Provider configured', 'binaryph-ai-seo'); ?></span>
+                        <?php else: ?>
+                            <a class="bps-btn" style="margin-top:4px" href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=providers')); ?>"><?php esc_html_e('Add a free API key →', 'binaryph-ai-seo'); ?></a>
+                        <?php endif; ?>
+                    </div>
                 </div>
 
                 <div id="bps-wizard-result" hidden style="margin-top:24px"></div>

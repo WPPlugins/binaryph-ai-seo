@@ -34,7 +34,7 @@ class BPS_Admin_UI {
     }
 
     public static function tip($text) {
-        echo '<span class="bps-help-tip" tabindex="0" title="' . esc_attr($text) . '">?</span>';
+        echo '<span class="bps-help-tip" tabindex="0" role="img" aria-label="' . esc_attr($text) . '" title="' . esc_attr($text) . '">?</span>';
     }
 
     /**
@@ -63,10 +63,10 @@ class BPS_Admin_UI {
     }
 
     /** Render a styled toggle switch tied to a checkbox <input>. */
-    public static function switch_input($name, $checked, $label = '', $desc = '') {
+    public static function switch_input($name, $checked, $label = '', $desc = '', $aria_label = '') {
         ?>
         <label class="bps-switch">
-            <input type="checkbox" name="<?php echo esc_attr($name); ?>" value="1" <?php checked($checked); ?>>
+            <input type="checkbox" name="<?php echo esc_attr($name); ?>" value="1" <?php checked($checked); ?><?php if ($aria_label !== ''): ?> aria-label="<?php echo esc_attr($aria_label); ?>"<?php endif; ?>>
             <span class="bps-switch-track" aria-hidden="true"></span>
             <?php if ($label || $desc): ?>
                 <span>
@@ -93,7 +93,7 @@ class BPS_Admin_UI {
                 </div>
                 <div class="bps-feature-toggle">
                     <label class="bps-switch">
-                        <input type="checkbox" name="<?php echo esc_attr($name); ?>" value="1" <?php checked($checked); ?>>
+                        <input type="checkbox" name="<?php echo esc_attr($name); ?>" value="1" <?php checked($checked); ?> aria-label="<?php echo esc_attr($title); ?>">
                         <span class="bps-switch-track" aria-hidden="true"></span>
                     </label>
                 </div>

@@ -2,6 +2,8 @@
     'use strict';
     if (!window.BPS) return;
 
+    var i18n = (window.bpsCore && window.bpsCore.i18n) || {};
+
     var state = { type: 'post', missing: '', search: '', page: 1, per_page: 20, total: 0, pages: 0 };
 
     function urlParams() {
@@ -16,12 +18,12 @@
 
     function rowTpl(item) {
         return '<tr data-id="' + item.id + '">' +
-            '<td><input type="checkbox" class="bps-row-check" aria-label="Select"></td>' +
-            '<td><a href="' + escapeHtml(item.edit_link || '#') + '" target="_blank">' + escapeHtml(item.title || '(no title)') + '</a></td>' +
+            '<td><input type="checkbox" class="bps-row-check" aria-label="' + escapeHtml(i18n.select_row || 'Select') + '"></td>' +
+            '<td><a href="' + escapeHtml(item.edit_link || '#') + '" target="_blank">' + escapeHtml(item.title || (i18n.no_title || '(no title)')) + '</a></td>' +
             '<td><input type="text" class="bps-input-kw" value="' + escapeHtml(item.focus_kw) + '" placeholder="—"></td>' +
             '<td><input type="text" class="bps-input-desc" value="' + escapeHtml(item.meta_desc) + '" placeholder="—" maxlength="160"></td>' +
-            '<td><span class="bps-pill" data-state="idle"><span class="bps-dot"></span><span class="bps-pill-label">Idle</span></span></td>' +
-            '<td><button type="button" class="bps-btn bps-row-generate">Generate</button> <button type="button" class="bps-btn bps-btn-primary bps-row-apply">Apply</button></td>' +
+            '<td><span class="bps-pill" data-state="idle"><span class="bps-dot"></span><span class="bps-pill-label">' + escapeHtml(i18n.idle || 'Idle') + '</span></span></td>' +
+            '<td><button type="button" class="bps-btn bps-row-generate">' + escapeHtml(i18n.generate || 'Generate') + '</button> <button type="button" class="bps-btn bps-btn-primary bps-row-apply">' + escapeHtml(i18n.apply || 'Apply') + '</button></td>' +
             '</tr>';
     }
 
@@ -40,7 +42,7 @@
         if (table) table.setAttribute('aria-busy', 'true');
         tbody.innerHTML = ''
             + '<tr><td colspan="6" style="padding:0">'
-            +   '<div class="bps-progress" role="progressbar" aria-label="Loading"><div class="bps-progress-bar"></div></div>'
+            +   '<div class="bps-progress" role="progressbar" aria-label="' + escapeHtml(i18n.loading || 'Loading') + '"><div class="bps-progress-bar"></div></div>'
             + '</td></tr>'
             + '<tr><td colspan="6" style="padding:14px"><span class="bps-skeleton bps-skeleton-line lg" style="width:40%"></span><span class="bps-skeleton bps-skeleton-line" style="width:75%"></span><span class="bps-skeleton bps-skeleton-line" style="width:55%"></span></td></tr>'
             + '<tr><td colspan="6" style="padding:14px"><span class="bps-skeleton bps-skeleton-line lg" style="width:35%"></span><span class="bps-skeleton bps-skeleton-line" style="width:80%"></span><span class="bps-skeleton bps-skeleton-line" style="width:50%"></span></td></tr>'
@@ -49,57 +51,91 @@
             .then(function (res) {
                 state.total = res.total; state.pages = res.pages;
                 if (!res.items.length) {
-                    tbody.innerHTML = '<tr><td colspan="6"><div class="bps-empty"><h3>You are all caught up</h3><p>No matching content found. Try a different filter.</p></div></td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="6"><div class="bps-empty"><h3>' + escapeHtml(i18n.all_caught_up_title || 'You are all caught up') + '</h3><p>' + escapeHtml(i18n.all_caught_up_body || 'No matching content found. Try a different filter.') + '</p></div></td></tr>';
                 } else {
                     tbody.innerHTML = res.items.map(rowTpl).join('');
                 }
                 var pg = document.getElementById('bps-pagination');
-                if (pg) pg.textContent = res.total + ' items · page ' + state.page + ' of ' + Math.max(1, state.pages);
+                if (pg) {
+                    var maxPages = Math.max(1, state.pages);
+                    var pgLabel = (i18n.pagination_label || '%total% items · page %page% of %pages%')
+                        .replace('%total%', res.total)
+                        .replace('%page%', state.page)
+                        .replace('%pages%', maxPages);
+                    pg.innerHTML = '<button type="button" class="bps-btn" id="bps-page-prev" aria-label="' + escapeHtml(i18n.prev_page || 'Previous page') + '"' + (state.page <= 1 ? ' disabled' : '') + '>&lsaquo;</button> '
+                        + '<span>' + escapeHtml(pgLabel) + '</span> '
+                        + '<button type="button" class="bps-btn" id="bps-page-next" aria-label="' + escapeHtml(i18n.next_page || 'Next page') + '"' + (state.page >= maxPages ? ' disabled' : '') + '>&rsaquo;</button>';
+                }
                 if (table) table.setAttribute('aria-busy', 'false');
             })
-            .catch(function (e) { if (table) table.setAttribute('aria-busy', 'false'); BPS.toast(e.message || 'Failed to load', 'error'); });
+            .catch(function (e) {
+                if (table) table.setAttribute('aria-busy', 'false');
+                tbody.innerHTML = '<tr><td colspan="6"><div class="bps-empty"><h3>' + escapeHtml(i18n.load_failed_title || 'Could not load content') + '</h3><p>' + escapeHtml(i18n.load_failed_body || 'Check your connection and reload the page.') + '</p></div></td></tr>';
+                BPS.toast(e.message || (i18n.load_failed || 'Failed to load'), 'error');
+            });
     }
 
     function generateRow(row) {
         var id = row.dataset.id;
-        setPill(row, 'generating', 'Generating');
+        setPill(row, 'generating', i18n.generating || 'Generating');
         var mode = (window.bpsCore && window.bpsCore.opt_mode) || 'heuristic';
+        var kwInput = row.querySelector('.bps-input-kw');
+        var descInput = row.querySelector('.bps-input-desc');
+        var downgraded = false;
+
+        function warnDowngrade(r) {
+            // The REST endpoint silently downgrades AI → heuristic when no provider is
+            // configured, and now reports it via `r.downgraded` + settings_url so the
+            // user knows AI didn't actually run. Show the modal once per session.
+            if (r && r.downgraded) downgraded = true;
+            if (r && r.downgraded && !window.__bps_no_provider_warned) {
+                window.__bps_no_provider_warned = true;
+                BPS.modal({
+                    title: i18n.no_provider_title || 'Add an AI provider for AI mode',
+                    body: '<p>' + escapeHtml(i18n.no_provider_body || 'You picked AI mode but no provider is configured, so this row was filled with the heuristic instead. Add a provider to use AI.') + '</p>',
+                    okLabel: i18n.open_settings || 'Open settings',
+                    cancelLabel: i18n.keep_heuristic || 'Keep heuristic',
+                    onOk: function (close) { window.location.href = r.settings_url; close(true); },
+                });
+            }
+        }
+
+        // Generate fills BOTH columns the row exposes: focus keyword, then the search
+        // snippet when its input is still empty. (Earlier versions only generated the
+        // keyword, so "Missing snippet → Fix now → Generate" never fixed the snippet.)
         return BPS.rest('/posts/' + id + '/regenerate', { method: 'POST', data: { field: 'focus_kw', mode: mode } })
             .then(function (r) {
-                // The REST endpoint silently downgrades AI → heuristic when no provider is
-                // configured, and now reports it via `r.downgraded` + settings_url so the
-                // user knows AI didn't actually run. Show the modal once per session.
-                if (r && r.downgraded && !window.__bps_no_provider_warned) {
-                    window.__bps_no_provider_warned = true;
-                    BPS.modal({
-                        title: 'Add an AI provider for AI mode',
-                        body: '<p>You picked AI mode but no provider is configured, so this row was filled with the heuristic instead. Add a provider to use AI.</p>',
-                        okLabel: 'Open settings',
-                        cancelLabel: 'Keep heuristic',
-                        onOk: function (close) { window.location.href = r.settings_url; close(true); },
+                warnDowngrade(r);
+                var kwOk = !!(r && r.ok);
+                if (kwOk && kwInput) kwInput.value = r.value;
+                var needDesc = descInput && !descInput.value.trim();
+                if (!needDesc) {
+                    setPill(row, kwOk ? (downgraded ? 'idle' : 'ready') : 'failed', kwOk ? (downgraded ? (i18n.heuristic || 'Heuristic') : (i18n.ready || 'Ready')) : (i18n.failed || 'Failed'));
+                    return kwOk;
+                }
+                return BPS.rest('/posts/' + id + '/regenerate', { method: 'POST', data: { field: 'meta_desc', mode: mode } })
+                    .then(function (r2) {
+                        warnDowngrade(r2);
+                        var descOk = !!(r2 && r2.ok);
+                        if (descOk && descInput) descInput.value = r2.value;
+                        var anyOk = kwOk || descOk;
+                        setPill(row, anyOk ? (downgraded ? 'idle' : 'ready') : 'failed', anyOk ? (downgraded ? (i18n.heuristic || 'Heuristic') : (i18n.ready || 'Ready')) : (i18n.failed || 'Failed'));
+                        return anyOk;
                     });
-                }
-                if (r.ok) {
-                    row.querySelector('.bps-input-kw').value = r.value;
-                    setPill(row, r.downgraded ? 'idle' : 'ready', r.downgraded ? 'Heuristic' : 'Ready');
-                    return true;
-                }
-                setPill(row, 'failed', 'Failed');
-                return false;
             })
-            .catch(function () { setPill(row, 'failed', 'Failed'); return false; });
+            .catch(function () { setPill(row, 'failed', i18n.failed || 'Failed'); return false; });
     }
 
     function applyRow(row) {
         var id = row.dataset.id;
         var kw = row.querySelector('.bps-input-kw').value.trim();
         var desc = row.querySelector('.bps-input-desc').value.trim();
-        setPill(row, 'saving', 'Saving');
+        setPill(row, 'saving', i18n.saving || 'Saving');
         var p = Promise.resolve();
         if (kw)   p = p.then(function () { return BPS.rest('/posts/' + id + '/save', { method: 'POST', data: { field: 'focus_kw', value: kw } }); });
         if (desc) p = p.then(function () { return BPS.rest('/posts/' + id + '/save', { method: 'POST', data: { field: 'meta_desc', value: desc } }); });
-        return p.then(function () { setPill(row, 'saved', 'Saved'); return true; })
-                .catch(function (e) { setPill(row, 'failed', 'Failed'); BPS.toast(e.message || 'Save failed', 'error'); return false; });
+        return p.then(function () { setPill(row, 'saved', i18n.saved || 'Saved'); return true; })
+                .catch(function (e) { setPill(row, 'failed', i18n.failed || 'Failed'); BPS.toast(e.message || (i18n.save_failed || 'Save failed'), 'error'); return false; });
     }
 
     document.addEventListener('change', function (e) {
@@ -130,9 +166,9 @@
         if (bar) bar.style.width = '0%';
         if (pr)  pr.setAttribute('aria-valuenow', '0');
         var lbl = document.getElementById('bps-bulk-progress-label');
-        if (lbl) lbl.textContent = label || 'Working…';
+        if (lbl) lbl.textContent = label || (i18n.working || 'Working…');
         var stop = document.getElementById('bps-bulk-cancel');
-        if (stop) { stop.disabled = false; stop.textContent = 'Stop'; }
+        if (stop) { stop.disabled = false; stop.textContent = i18n.stop || 'Stop'; }
     }
 
     function updateBulkProgress(done, total, label) {
@@ -172,10 +208,10 @@
             if (bulk.finished) return; // cancel already finalised
             if (bulk.cancelled || i >= rows.length) {
                 if (bulk.cancelled) {
-                    finishBulk('Stopped — ' + bulk.ok + ' / ' + rows.length + ' done', 'info');
+                    finishBulk((i18n.bulk_stopped || 'Stopped — %done% / %total% done').replace('%done%', bulk.ok).replace('%total%', rows.length), 'info');
                 } else {
                     var type = fail === 0 ? 'success' : (bulk.ok === 0 ? 'error' : 'warning');
-                    finishBulk(finishMsg + ' ' + bulk.ok + ' / ' + rows.length + (fail ? ' (' + fail + ' failed)' : ''), type);
+                    finishBulk(finishMsg + ' ' + bulk.ok + ' / ' + rows.length + (fail ? (i18n.bulk_failed_suffix || ' (%n% failed)').replace('%n%', fail) : ''), type);
                 }
                 return;
             }
@@ -206,25 +242,35 @@
             applyRow(applyBtn.closest('tr')).finally(function(){ applyBtn.disabled = false; });
             return;
         }
+        var prevBtn = node.closest('#bps-page-prev');
+        if (prevBtn) {
+            if (state.page > 1) { state.page--; load(); }
+            return;
+        }
+        var nextBtn = node.closest('#bps-page-next');
+        if (nextBtn) {
+            if (state.page < Math.max(1, state.pages)) { state.page++; load(); }
+            return;
+        }
         if (node.id === 'bps-bulk-cancel') {
             if (!bulk.running || bulk.finished) return;
             bulk.cancelled = true;
             node.disabled = true;
-            node.textContent = 'Stopping…';
+            node.textContent = i18n.stopping || 'Stopping…';
             // Surface stopped state IMMEDIATELY — in-flight row will resolve into a no-op.
-            finishBulk('Stopped — ' + bulk.ok + ' / ' + bulk.total + ' done', 'info');
+            finishBulk((i18n.bulk_stopped || 'Stopped — %done% / %total% done').replace('%done%', bulk.ok).replace('%total%', bulk.total), 'info');
         }
         if (node.id === 'bps-bulk-generate') {
-            if (bulk.running) return BPS.toast('A bulk action is already running', 'warning');
+            if (bulk.running) return BPS.toast(i18n.bulk_already_running || 'A bulk action is already running', 'warning');
             var rows = Array.from(document.querySelectorAll('.bps-row-check:checked')).map(function (cb) { return cb.closest('tr'); });
-            if (!rows.length) return BPS.toast('Select rows first', 'warning');
-            runBulk('Generating', rows, generateRow, 'Generated');
+            if (!rows.length) return BPS.toast(i18n.select_rows_first || 'Select rows first', 'warning');
+            runBulk(i18n.generating || 'Generating', rows, generateRow, i18n.generated || 'Generated');
         }
         if (node.id === 'bps-bulk-apply') {
-            if (bulk.running) return BPS.toast('A bulk action is already running', 'warning');
+            if (bulk.running) return BPS.toast(i18n.bulk_already_running || 'A bulk action is already running', 'warning');
             var rows2 = Array.from(document.querySelectorAll('.bps-row-check:checked')).map(function (cb) { return cb.closest('tr'); });
-            if (!rows2.length) return BPS.toast('Select rows first', 'warning');
-            runBulk('Saving', rows2, applyRow, 'Saved');
+            if (!rows2.length) return BPS.toast(i18n.select_rows_first || 'Select rows first', 'warning');
+            runBulk(i18n.saving || 'Saving', rows2, applyRow, i18n.saved || 'Saved');
         }
     });
 

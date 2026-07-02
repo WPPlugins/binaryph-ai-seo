@@ -12,7 +12,7 @@ class BPS_Page_Content {
         $type    = isset($_GET['type'])    ? sanitize_key(wp_unslash($_GET['type']))    : 'post';
         $missing = isset($_GET['missing']) ? sanitize_key(wp_unslash($_GET['missing'])) : '';
         // phpcs:enable WordPress.Security.NonceVerification.Recommended
-        $types = ['post' => __('Posts', 'binaryph-ai-seo'), 'page' => __('Pages', 'binaryph-ai-seo')];
+        $types = ['all' => __('All content', 'binaryph-ai-seo'), 'post' => __('Posts', 'binaryph-ai-seo'), 'page' => __('Pages', 'binaryph-ai-seo')];
         if (class_exists('WooCommerce')) $types['product'] = __('Products', 'binaryph-ai-seo');
         ?>
         <div class="wrap bps-page">

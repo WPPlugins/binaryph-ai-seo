@@ -29,9 +29,9 @@ class BPS_Page_Tools {
         <div class="wrap bps-page">
             <?php BPS_Admin_UI::page_header(__('Tools', 'binaryph-ai-seo')); ?>
 
-            <div class="bps-tabs" role="tablist">
+            <div class="bps-tabs">
                 <?php foreach ($tabs as $k => $label): ?>
-                    <a class="bps-tab" role="tab" aria-selected="<?php echo $tab === $k ? 'true' : 'false'; ?>" href="<?php echo esc_url(add_query_arg('t', $k)); ?>"><?php echo esc_html($label); ?></a>
+                    <a class="bps-tab" <?php echo $tab === $k ? 'aria-current="page" ' : ''; ?>href="<?php echo esc_url(add_query_arg('t', $k)); ?>"><?php echo esc_html($label); ?></a>
                 <?php endforeach; ?>
             </div>
 

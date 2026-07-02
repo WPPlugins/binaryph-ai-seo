@@ -9,14 +9,14 @@ function bps_cron_handler() {
     bps_run_automation('cron');
 }
 
-// Triggered ~60s after the user picks any AI feature on the dashboard. Same handler as the
-// recurring event so the user sees AI work begin within a minute instead of waiting until 03:00.
+// One-shot worker. Fired ~60s after the user picks AI features on the dashboard, ~10min
+// after activation (install-and-forget warmup), and ~1s after Settings → "Run now".
+// Same handler as the recurring event; the transient lock serialises overlapping runs.
+// Earlier versions bailed without AI features, which left heuristic-only installs idle
+// until the first 03:00 cron — a whole day of "install and forget" doing nothing.
 add_action('bps_optimize_first_run', 'bps_cron_first_run_handler');
 function bps_cron_first_run_handler() {
-    // Only do the work when AI is actually wanted; otherwise bail silently.
     if (!class_exists('BPS_Optimizer')) return;
-    $features = BPS_Optimizer::resolve_features();
-    if (!BPS_Optimizer::has_ai_feature($features)) return;
     bps_run_automation('first_run');
 }
 
@@ -38,9 +38,11 @@ function bps_run_automation($context = 'cron') {
     global $wpdb;
     // Atomic claim — add_option() relies on the UNIQUE option_name index for the no-lock case;
     // the stale-lock path uses a compare-and-swap UPDATE so a second worker that read the same
-    // stale timestamp can't blindly overwrite a successor's fresh lock. Locks older than 5 min
-    // (from a hard crash that skipped the shutdown handler) are forcibly reclaimed.
-    $lock_max_age = 5 * MINUTE_IN_SECONDS;
+    // stale timestamp can't blindly overwrite a successor's fresh lock. Locks from a hard crash
+    // (which skipped the shutdown handler) are forcibly reclaimed after 15 min — comfortably
+    // longer than a real AI run (up to ~200 calls × 5s pacing), so an in-progress run can't
+    // have its lock stolen mid-flight, which used to cause overlapping runs and duplicate spend.
+    $lock_max_age = 15 * MINUTE_IN_SECONDS;
     $existing_lock = (int) get_option('bps_cron_lock', 0);
     if ($existing_lock > 0) {
         if ((time() - $existing_lock) < $lock_max_age) {
@@ -84,9 +86,15 @@ function bps_run_automation($context = 'cron') {
     $score_before = class_exists('BPS_Score') ? BPS_Score::compute() : 0;
     $processed = 0;
     $calls = 0;
+    // Counts AI calls that came back empty and were rescued by the heuristic fallback.
+    // Surfaced on the dashboard so an unattended site with a broken provider is visible
+    // ("12 AI calls fell back") instead of failing silently overnight.
+    $fallbacks = 0;
 
     $platform = get_option('bps_default_ai', 'pollinations');
-    $delay = 5;
+    // Pause between AI calls (provider rate-limit courtesy). Filterable so fast/local
+    // providers (Ollama) or generous rate limits can shorten the run.
+    $delay = max(0, (int) apply_filters('bps_ai_call_delay', 5));
     $max_per_run = max(1, (int) get_option('bps_max_api_calls_per_run', 10));
 
     // Per-feature mode map (focus_kw / meta_desc / image_alt / orphans → 'heuristic'|'ai'|'off').
@@ -144,13 +152,31 @@ function bps_run_automation($context = 'cron') {
                 $desc = binaryph_ai_seo_get_existing_description($post->ID);
                 $thumb_id = get_post_thumbnail_id($post->ID);
                 $alt = $thumb_id ? get_post_meta($thumb_id, '_wp_attachment_image_alt', true) : 'N/A';
+                // Dry-run: a value already staged in shadow meta counts as existing, so the
+                // cron doesn't regenerate (and re-bill) the same post on every run while the
+                // user reviews staged changes.
+                if (get_option('bps_dry_run_mode', '0') === '1') {
+                    if ($keyword === '') $keyword = (string) get_post_meta($post->ID, '_bps_proposed_focus_kw', true);
+                    if ($desc === '')    $desc    = (string) get_post_meta($post->ID, '_bps_proposed_meta_desc', true);
+                    if ($thumb_id && empty($alt)) $alt = (string) get_post_meta($thumb_id, '_bps_proposed_image_alt', true);
+                }
                 $touched = false;
                 $did_ai_call = false;
 
+                // Every AI branch below falls back to the heuristic when the provider chain
+                // yields nothing (network down, bad key, empty response, monthly budget hit).
+                // Without the fallback an unattended site with a broken provider makes zero
+                // progress forever — install-and-forget requires the run to always fill
+                // SOMETHING. Budget-capped-this-run ($calls >= cap) is different: the field
+                // is deferred so tomorrow's run can still try AI first.
                 if (empty($keyword) && $kw_mode !== 'off') {
                     if ($kw_mode === 'ai' && $calls < $post_ai_cap) {
                         $keyword = binaryph_ai_seo_get_focus_keywords($title, $platform);
                         $calls++; $did_ai_call = true;
+                        if ($keyword === '') {
+                            $keyword = BPS_Optimizer::heuristic_focus_kw($title);
+                            $fallbacks++;
+                        }
                     } elseif ($kw_mode === 'heuristic') {
                         $keyword = BPS_Optimizer::heuristic_focus_kw($title);
                     }
@@ -165,7 +191,14 @@ function bps_run_automation($context = 'cron') {
                         if ($did_ai_call) sleep($delay);
                         $desc = binaryph_ai_seo_get_meta_description($title, $keyword, $platform);
                         $calls++; $did_ai_call = true;
-                    } elseif ($desc_mode === 'heuristic') {
+                        if ($desc === '') {
+                            $desc = BPS_Optimizer::heuristic_meta_desc($post->ID);
+                            $fallbacks++;
+                        }
+                    } elseif ($desc_mode === 'heuristic' || ($desc_mode === 'ai' && empty($keyword))) {
+                        // AI-mode snippets need a keyword for the prompt; when no keyword could
+                        // be derived at all the AI path can never run, so heuristic-fill now
+                        // instead of starving this post on every future run.
                         $desc = BPS_Optimizer::heuristic_meta_desc($post->ID);
                     }
                     if ($desc !== '') {
@@ -178,13 +211,20 @@ function bps_run_automation($context = 'cron') {
                 // instead of falling back to WP's default). Heuristic appends the brand and clamps
                 // to 60 chars; AI rewrites for click-through.
                 $existing_title = bps_get_field($post->ID, 'seo_title');
+                if ($existing_title === '' && get_option('bps_dry_run_mode', '0') === '1') {
+                    $existing_title = (string) get_post_meta($post->ID, '_bps_proposed_seo_title', true);
+                }
                 if ($existing_title === '' && $title_mode !== 'off') {
                     $st = '';
                     if ($title_mode === 'ai' && !empty($keyword) && $calls < $post_ai_cap) {
                         if ($did_ai_call) sleep($delay);
                         $st = bps_get_seo_title($title, $keyword, $platform);
                         $calls++; $did_ai_call = true;
-                    } elseif ($title_mode === 'heuristic') {
+                        if ($st === '') {
+                            $st = BPS_Optimizer::heuristic_seo_title($post->ID, $title);
+                            $fallbacks++;
+                        }
+                    } elseif ($title_mode === 'heuristic' || ($title_mode === 'ai' && empty($keyword))) {
                         $st = BPS_Optimizer::heuristic_seo_title($post->ID, $title);
                     }
                     if ($st !== '') {
@@ -193,10 +233,17 @@ function bps_run_automation($context = 'cron') {
                     }
                 }
 
-                // Image alt: copy keyword (or title) into the featured image when it lacks alt text.
-                // Honor dry-run by writing to shadow meta instead of the live alt key.
+                // Image alt: describe the featured image when it lacks alt text. AI mode uses the
+                // vision-capable provider path; heuristic (and any AI failure) falls back to the
+                // keyword or post title. Honor dry-run by writing to shadow meta.
                 if ($alt_mode !== 'off' && $thumb_id && empty($alt)) {
-                    $alt_value = $keyword ?: $title;
+                    $alt_value = '';
+                    if ($alt_mode === 'ai' && $calls < $post_ai_cap) {
+                        if ($did_ai_call) sleep($delay);
+                        $alt_value = bps_get_image_alt($title, (string) wp_get_attachment_url($thumb_id), $platform);
+                        $calls++; $did_ai_call = true;
+                    }
+                    if ($alt_value === '') $alt_value = $keyword ?: $title;
                     if ($alt_value !== '') {
                         $alt_clean = sanitize_text_field($alt_value);
                         if (get_option('bps_dry_run_mode', '0') === '1') {
@@ -216,6 +263,25 @@ function bps_run_automation($context = 'cron') {
 
                 if ($did_ai_call && $calls < $max_per_run) sleep($delay);
             }
+        }
+    }
+
+    // ---- Media library alt sweep ----
+    // The dashboard "missing image alt" card counts EVERY image attachment, but the post
+    // loop above only reaches featured images. Sweep the rest of the library here so the
+    // count converges to zero over daily runs with no user action. In AI mode only as many
+    // images as the remaining AI budget allows are touched (the rest wait for tomorrow's
+    // run, preserving AI quality); each AI miss falls back to the filename/title heuristic.
+    if ($alt_mode !== 'off' && class_exists('BPS_Media_Alt') && $items_done < $heuristic_cap) {
+        $media_ai_budget = ($alt_mode === 'ai') ? max(0, $post_ai_cap - $calls) : 0;
+        $media_limit = ($alt_mode === 'ai')
+            ? min($media_ai_budget, 25)
+            : min(100, $heuristic_cap - $items_done);
+        if ($media_limit > 0) {
+            $r = BPS_Media_Alt::process_batch($media_limit, $alt_mode, $media_ai_budget, $context, $delay);
+            $processed  += $r['filled'];
+            $items_done += $r['filled'];
+            $calls      += $r['calls'];
         }
     }
 
@@ -243,7 +309,7 @@ function bps_run_automation($context = 'cron') {
             if ($orphan_done >= $orphan_budget) break;
             $cached = get_post_meta((int) $o['id'], '_bps_orphan_suggestions', true);
             if (is_array($cached) && ($cached['mode'] ?? '') === $orphan_mode
-                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS) {
+                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < BPS_Orphan_Detector::SUGGESTION_TTL) {
                     if (!$autolink_on_for_cron || !empty($cached['autolink_attempted'])) {
                         continue;
                     }
@@ -254,6 +320,14 @@ function bps_run_automation($context = 'cron') {
                 ? BPS_AI_Helpers::internal_link_suggestions((int) $o['id'])
                 : BPS_Orphan_Detector::similar_pages((int) $o['id'], $autolink_on_for_cron ? 50 : 5);
             $sugs = array_values(is_array($sugs) ? $sugs : []);
+            if (empty($sugs) && $orphan_mode === 'ai') {
+                // AI yielded nothing (provider failure or unusable JSON). Without a fallback
+                // the empty list would be cached for 24h and — with autolink on — the orphan
+                // would stay unwired. Heuristic similar-pages keeps the run productive; the
+                // cache keeps mode 'ai' so tomorrow's refresh retries the provider.
+                $sugs = array_values((array) BPS_Orphan_Detector::similar_pages((int) $o['id'], $autolink_on_for_cron ? 50 : 5));
+                $fallbacks++;
+            }
             update_post_meta((int) $o['id'], '_bps_orphan_suggestions', [
                 'ts'          => time(),
                 'mode'        => $orphan_mode,
@@ -284,6 +358,7 @@ function bps_run_automation($context = 'cron') {
         'time' => current_time('mysql'),
         'processed' => $processed,
         'calls' => $calls,
+        'fallbacks' => $fallbacks,
         'score_before' => $score_before,
         'score_after' => $score_after,
     ]);

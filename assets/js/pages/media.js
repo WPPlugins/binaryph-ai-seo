@@ -83,12 +83,13 @@
             finish('Stopped — ' + state.processed + denom + ' alt texts added so far.', 'info');
         });
 
-        function step() {
+        function step(first) {
             if (state.finished) return;
             postFormUrlEncoded(window.bpsCore.ajax_url, {
                 action: 'bps_media_alt_step',
                 nonce: window.bpsCore.ajax_nonce,
-                mode:  state.mode || 'heuristic'
+                mode:  state.mode || 'heuristic',
+                reset: first ? 1 : 0
             }, { signal: state.abort ? state.abort.signal : undefined }).then(function (res) {
                 if (state.finished) return;
                 if (!res || !res.success) {
@@ -151,6 +152,6 @@
             if (reload) setTimeout(function () { window.location.reload(); }, 1200);
         }
 
-        step();
+        step(true);
     });
 })();

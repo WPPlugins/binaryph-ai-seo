@@ -54,7 +54,13 @@
                     input.value = r.value;
                     input.dispatchEvent(new Event('input', { bubbles: true }));
                 }
-                BPS.toast('Suggestion ready', 'success');
+                if (r.fallback) {
+                    BPS.toast('AI was unavailable — used the built-in heuristic instead', 'info', 5000);
+                } else if (r.downgraded) {
+                    BPS.toast('No AI provider configured — used the built-in heuristic', 'info', 5000);
+                } else {
+                    BPS.toast('Suggestion ready', 'success');
+                }
             })
             .catch(function (e) { BPS.toast(e.message || 'Failed', 'error'); })
             .then(function () {

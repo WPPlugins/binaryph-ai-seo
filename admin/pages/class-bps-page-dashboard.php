@@ -155,15 +155,15 @@ class BPS_Page_Dashboard {
 
             <div class="bps-grid" style="margin-top:24px">
                 <div class="bps-col-3">
-                    <?php self::stat(__('Missing keyword', 'binaryph-ai-seo'), $missing_kw, $missing_kw > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=focus_kw')); ?>
+                    <?php self::stat(__('Missing keyword', 'binaryph-ai-seo'), $missing_kw, $missing_kw > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=focus_kw&type=all')); ?>
                 </div>
                 <div class="bps-col-3">
-                    <?php self::stat(__('Missing snippet', 'binaryph-ai-seo'), $missing_desc, $missing_desc > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=meta_desc')); ?>
+                    <?php self::stat(__('Missing snippet', 'binaryph-ai-seo'), $missing_desc, $missing_desc > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=meta_desc&type=all')); ?>
                 </div>
                 <div class="bps-col-3">
                     <?php self::stat(__('Missing image alt', 'binaryph-ai-seo'), $missing_alt, $missing_alt > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-media')); ?>
                 </div>
-                <div class="bps-col-3" id="bps-orphan-stat-host" title="<?php esc_attr_e('Orphan pages aren\'t fixed by Optimize — they need internal links from other posts. Use Tools → Orphan pages.', 'binaryph-ai-seo'); ?>">
+                <div class="bps-col-3" id="bps-orphan-stat-host" title="<?php esc_attr_e('Orphan pages need internal links from other posts. With the Orphan auto-link toggle on, Optimize wires them automatically; Tools → Orphan pages gives per-page control.', 'binaryph-ai-seo'); ?>">
                     <?php
                     if ($orphans === null) {
                         // Render a lazy-load placeholder; dashboard.js will replace this stat.
@@ -203,6 +203,12 @@ class BPS_Page_Dashboard {
                             <p><strong><?php echo esc_html($last_run['time'] ?? ''); ?></strong></p>
                             <?php /* translators: 1: number of items processed; 2: number of AI API calls made */ ?>
                             <p><?php echo esc_html(sprintf(__('Processed: %1$d · API calls: %2$d', 'binaryph-ai-seo'), $last_run['processed'] ?? 0, $last_run['calls'] ?? 0)); ?></p>
+                            <?php if (!empty($last_run['fallbacks'])): ?>
+                                <p style="color:var(--bps-warning)"><?php
+                                    /* translators: %d: number of AI calls that returned nothing and were replaced by heuristics */
+                                    echo esc_html(sprintf(_n('%d AI call returned nothing — the heuristic filled in instead. Check Settings → AI Providers.', '%d AI calls returned nothing — heuristics filled in instead. Check Settings → AI Providers.', (int) $last_run['fallbacks'], 'binaryph-ai-seo'), (int) $last_run['fallbacks']));
+                                ?></p>
+                            <?php endif; ?>
                             <?php /* translators: 1: SEO score before this run; 2: SEO score after this run */ ?>
                             <p><?php echo esc_html(sprintf(__('Score: %1$d → %2$d', 'binaryph-ai-seo'), $last_run['score_before'] ?? 0, $last_run['score_after'] ?? 0)); ?></p>
                         <?php else: ?>

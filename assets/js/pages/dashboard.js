@@ -12,12 +12,20 @@
         });
     }
 
+    function fmt(tpl) {
+        var args = arguments;
+        return String(tpl).replace(/%(\d+)/g, function (m, n) {
+            var v = args[parseInt(n, 10)];
+            return v == null ? m : String(v);
+        });
+    }
+
     function buildProgressUI(state) {
         var total = state.total || 0;
         var done = state.done || 0;
         var pct = total ? Math.round((done / total) * 100) : 0;
         return ''
-            + '<div class="bps-form-row"><strong>' + (state.label || 'Optimizing...') + '</strong>'
+            + '<div class="bps-form-row"><strong>' + (state.label || i18n.optimizing || 'Optimizing...') + '</strong>'
             + '<div class="bps-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="' + pct + '"><div class="bps-progress-bar" style="width:' + pct + '%"></div></div>'
             + '<div class="bps-card-meta" style="margin-top:6px">' + done + ' / ' + total + ' · ' + pct + '%</div></div>'
             + '<div class="bps-ticker" id="bps-ticker"></div>'
@@ -25,7 +33,7 @@
             + '<button type="button" class="bps-btn" id="bps-pause">' + esc(i18n.pause || 'Pause') + '</button>'
             + '<button type="button" class="bps-btn bps-btn-danger" id="bps-cancel">' + esc(i18n.cancel || 'Cancel') + '</button>'
             + '<span class="bps-spacer" style="flex:1"></span>'
-            + '<span class="bps-card-meta" id="bps-score-live">Score: ' + (state.score || 0) + '</span>'
+            + '<span class="bps-card-meta" id="bps-score-live">' + esc(i18n.score || 'Score:') + ' ' + (state.score || 0) + '</span>'
             + '</div>';
     }
 
@@ -45,6 +53,8 @@
         var stopped = false;
         var paused = false;
         var inFlight = false;
+        var fails = 0;
+        var retryToasted = false;
         var pauseBtn = document.getElementById('bps-pause');
         var cancelBtn = document.getElementById('bps-cancel');
         if (pauseBtn) pauseBtn.addEventListener('click', function () {
@@ -54,17 +64,17 @@
                 paused = true;
                 pauseBtn.textContent = i18n.resume || 'Resume';
                 BPS.rest('/optimize/pause', { method: 'POST' })
-                    .then(function () { BPS.toast('Paused', 'info', 2000); })
+                    .then(function () { BPS.toast(i18n.paused || 'Paused', 'info', 2000); })
                     .catch(function () {});
             } else {
                 paused = false;
                 pauseBtn.textContent = i18n.pause || 'Pause';
                 BPS.rest('/optimize/resume', { method: 'POST' })
-                    .then(function () { BPS.toast('Resumed', 'info', 2000); tick(); })
+                    .then(function () { BPS.toast(i18n.resumed || 'Resumed', 'info', 2000); tick(); })
                     .catch(function (e) {
                         paused = true;
                         pauseBtn.textContent = i18n.resume || 'Resume';
-                        BPS.toast((e && e.message) || 'Could not resume', 'error');
+                        BPS.toast((e && e.message) || (i18n.could_not_resume || 'Could not resume'), 'error');
                     });
             }
         });
@@ -73,7 +83,7 @@
                 stopped = true;
                 BPS.rest('/optimize/cleanup', { method: 'POST' }).catch(function () {});
                 if (modalRef) modalRef.close(false);
-                BPS.toast('Cancelled', 'info');
+                BPS.toast(i18n.cancelled || 'Cancelled', 'info');
             });
         });
 
@@ -87,6 +97,8 @@
             inFlight = true;
             BPS.rest('/optimize/step', { method: 'POST', data: { count: BATCH_SIZE } }).then(function (res) {
                 inFlight = false;
+                fails = 0;
+                retryToasted = false;
                 if (stopped) return;
                 var items = (res.items && res.items.length) ? res.items : (res.item ? [res.item] : []);
                 items.forEach(appendTicker);
@@ -100,7 +112,7 @@
                 var meta = pr ? pr.parentNode.querySelector('.bps-card-meta') : null;
                 if (meta) meta.textContent = done + ' / ' + total + ' · ' + pct + '%';
                 var live = document.getElementById('bps-score-live');
-                if (live) live.textContent = 'Score: ' + (state.score || 0);
+                if (live) live.textContent = (i18n.score || 'Score:') + ' ' + (state.score || 0);
 
                 // Gate on the client-side paused flag only. A step response that
                 // was in flight when the user paused-then-quickly-resumed still
@@ -114,16 +126,30 @@
                     if (modalRef) modalRef.close(false);
                 } else if (state.remaining === 0) {
                     var delta = (state.score_after || state.score || 0) - (state.score_before || 0);
-                    var msg = 'Done! Your SEO score is now ' + (state.score_after || state.score || 0) + ' (' + (delta >= 0 ? '+' : '') + delta + ').';
+                    var msg = fmt(i18n.done_score || 'Done! Your SEO score is now %1 (%2).', (state.score_after || state.score || 0), (delta >= 0 ? '+' : '') + delta);
                     BPS.rest('/optimize/cleanup', { method: 'POST' }).catch(function () {});
                     BPS.toast(msg, 'success', 6000);
+                    if (state.capped) {
+                        BPS.toast(i18n.run_capped || 'This run hit the per-run cap — click Optimize again to keep going.', 'info', 7000);
+                    }
                     BPS.confetti();
                     if (modalRef) modalRef.close(true);
                     setTimeout(function(){ window.location.reload(); }, 1200);
                 }
             }).catch(function (e) {
                 inFlight = false;
-                BPS.toast(e.message || 'Optimization stopped', 'error');
+                fails++;
+                // Transient hiccup (shared-host timeout, blip): back off and retry
+                // instead of stranding the run. Give up after 5 consecutive failures.
+                if (fails <= 4 && !stopped && !paused) {
+                    if (!retryToasted) {
+                        retryToasted = true;
+                        BPS.toast(i18n.retrying || 'Connection hiccup — retrying…', 'info', 2500);
+                    }
+                    setTimeout(tick, 2000 * fails);
+                    return;
+                }
+                BPS.toast(e.message || (i18n.optimization_stopped || 'Optimization stopped'), 'error');
             });
         }
         tick();
@@ -131,6 +157,8 @@
 
     function startRunWithFeatures(features, itemsLimit) {
         BPS.rest('/optimize/start', { method: 'POST', data: { features: features, items_limit: itemsLimit } }).then(function (state) {
+            // /optimize/start persists the map server-side; mirror it into the page snapshot.
+            if (window.bpsCore && (!state || state.error !== 'no_provider')) window.bpsCore.opt_features = features;
             if (state && state.error === 'no_provider') {
                 BPS.modal({
                     title: 'Add an AI provider first',
@@ -178,8 +206,8 @@
         focus_kw:  { label: 'Missing keyword',    desc: 'Pulls 1–3 strong words from each post title.' },
         meta_desc: { label: 'Missing snippet',    desc: 'Uses the post excerpt or first 155 chars of content.' },
         seo_title: { label: 'Missing SEO title',  desc: 'Adds the brand suffix and clamps to 60 chars.' },
-        image_alt: { label: 'Missing image alt',  desc: 'Reuses the keyword (or post title) as featured-image alt text.' },
-        orphans:   { label: 'Orphan pages',       desc: 'Auto-link mode (Settings → Schema) actually fixes them. Otherwise just caches suggestions for the Orphans tab.' },
+        image_alt: { label: 'Missing image alt',  desc: 'Fills featured images now; the daily automation sweeps the rest of the media library.' },
+        orphans:   { label: 'Orphan pages',       desc: 'With the Orphan auto-link toggle on, each orphan gets a live Related: link. Otherwise caches suggestions for Tools → Orphans.' },
     };
     var FEATURE_LABELS_AI = {
         focus_kw:  'AI rewrites the title into a tight focus keyword.',
@@ -193,20 +221,24 @@
         var has = !!opts.hasProvider;
         var current = (opts.features && opts.features[key]) || 'heuristic';
         var count = parseInt(opts.counts[key] || 0, 10);
-        // Default to 'off' when there's nothing to fix for that feature, so the user isn't
-        // greeted with phantom "0 items will be optimized".
-        if (count === 0) current = 'off';
+        // Do NOT force zero-count features to 'off': the picker persists the map to the
+        // daily cron config, so a transient "nothing to fix today" used to permanently
+        // disable that feature for all FUTURE content. Keep the saved mode selected and
+        // just tell the user there's nothing to do right now.
         var aiAttr = has ? '' : ' disabled';
+        var zeroHint = count === 0
+            ? ' <span class="bps-card-meta">' + esc(i18n.nothing_now || 'Nothing to fix now — mode still applies to new content.') + '</span>'
+            : '';
         return ''
             + '<div class="bps-feature-row" data-feature="' + key + '">'
             +   '<div class="bps-feature-meta">'
             +     '<strong>' + FEATURE_LABELS[key].label + '</strong>'
             +     ' <span class="bps-pill" data-state="' + (count > 0 ? 'idle' : 'ready') + '">' + count + '</span>'
-            +     '<div class="bps-card-meta">' + FEATURE_LABELS[key].desc + '</div>'
+            +     '<div class="bps-card-meta">' + FEATURE_LABELS[key].desc + zeroHint + '</div>'
             +   '</div>'
             +   '<div class="bps-feature-modes">'
-            +     '<label><input type="radio" name="bps-feat-' + key + '" value="heuristic"' + (current === 'heuristic' ? ' checked' : '') + (count === 0 ? ' disabled' : '') + '> Heuristic</label>'
-            +     '<label title="' + FEATURE_LABELS_AI[key] + '"><input type="radio" name="bps-feat-' + key + '" value="ai"' + (current === 'ai' ? ' checked' : '') + aiAttr + (count === 0 ? ' disabled' : '') + '> AI <span class="bps-card-meta">(scheduled)</span></label>'
+            +     '<label><input type="radio" name="bps-feat-' + key + '" value="heuristic"' + (current === 'heuristic' ? ' checked' : '') + '> Heuristic</label>'
+            +     '<label title="' + FEATURE_LABELS_AI[key] + '"><input type="radio" name="bps-feat-' + key + '" value="ai"' + (current === 'ai' ? ' checked' : '') + aiAttr + '> AI <span class="bps-card-meta">(scheduled)</span></label>'
             +     '<label><input type="radio" name="bps-feat-' + key + '" value="off"' + (current === 'off' ? ' checked' : '') + '> Skip</label>'
             +   '</div>'
             + '</div>';
@@ -276,7 +308,10 @@
                 if (anyAi) {
                     // Save cap first so the cron's items-per-run is what the user picked here.
                     BPS.rest('/optimize/schedule', { method: 'POST', data: { features: picked, items_per_day: perDay } })
-                        .then(function () { startRunWithFeatures(picked, itemsLimit); })
+                        .then(function () {
+                            if (window.bpsCore) window.bpsCore.opt_features = picked;
+                            startRunWithFeatures(picked, itemsLimit);
+                        })
                         .catch(function (err) {
                             if (err && err.code === 'no_provider') {
                                 BPS.toast(err.message || 'Add an AI provider first', 'error');
@@ -306,14 +341,21 @@
 
     if (btn) {
         btn.addEventListener('click', function () {
+            // Busy state while the orphan count resolves — without it a double-click
+            // stacked two identical picker modals.
+            if (btn.disabled) return;
+            btn.disabled = true;
+            btn.setAttribute('aria-busy', 'true');
+            var releaseBtn = function () { btn.disabled = false; btn.removeAttribute('aria-busy'); };
             var needing = parseInt(btn.dataset.needing || '0', 10);
             resolveOrphanCount().then(function (orphanCount) {
+                releaseBtn();
                 if (needing === 0 && orphanCount === 0) {
-                    BPS.toast("You're all set — nothing to fix right now.", 'success');
+                    BPS.toast(i18n.all_set_nothing || "You're all set — nothing to fix right now.", 'success');
                     return;
                 }
                 showOptimizePicker();
-            });
+            }, releaseBtn);
         });
     }
 
@@ -339,6 +381,9 @@
         var features = { focus_kw: mode, meta_desc: mode, seo_title: mode, image_alt: mode, orphans: mode };
         BPS.rest('/optimize/schedule', { method: 'POST', data: { features: features } })
             .then(function () {
+                // Refresh the page-load snapshot — the picker reads it, so leaving it
+                // stale used to silently revert the toggle on the next Optimize run.
+                if (window.bpsCore) window.bpsCore.opt_features = features;
                 setToggleState(mode === 'ai' ? 'on' : 'off');
                 BPS.toast(mode === 'ai'
                     ? 'AI mode on — daily cron will use AI for every feature.'
@@ -409,9 +454,32 @@
         aiToggleBtn.addEventListener('click', function () {
             var prev = aiToggle.dataset.state || 'off';
             var hasProvider = aiToggle.dataset.hasProvider === '1';
-            // Going TO "off" from anywhere: just apply, no warning needed.
-            if (prev === 'on' || prev === 'mixed') {
+            // Going TO "off": from 'on' the blanket rewrite is correct, but from 'mixed'
+            // it must only downgrade 'ai' features — blanket-writing heuristic used to
+            // silently re-enable features the user had explicitly set to Skip.
+            if (prev === 'on') {
                 applyAiMode('heuristic', prev);
+                return;
+            }
+            if (prev === 'mixed') {
+                var saved = (window.bpsCore && window.bpsCore.opt_features) || {};
+                var downgraded = {};
+                var allHeuristic = true;
+                ['focus_kw', 'meta_desc', 'seo_title', 'image_alt', 'orphans'].forEach(function (k) {
+                    var v = saved[k] || 'heuristic';
+                    downgraded[k] = (v === 'ai') ? 'heuristic' : v;
+                    if (downgraded[k] !== 'heuristic') allHeuristic = false;
+                });
+                BPS.rest('/optimize/schedule', { method: 'POST', data: { features: downgraded } })
+                    .then(function () {
+                        if (window.bpsCore) window.bpsCore.opt_features = downgraded;
+                        setToggleState(allHeuristic ? 'off' : 'mixed');
+                        BPS.toast(i18n.ai_off_kept_skips || 'AI switched off — features you set to Skip stay skipped.', 'success', 5000);
+                    })
+                    .catch(function (err) {
+                        setToggleState(prev);
+                        BPS.toast((err && err.message) || (i18n.could_not_save_ai || 'Could not save AI mode.'), 'error');
+                    });
                 return;
             }
             // Going TO "on": needs a provider, then the cost warning.

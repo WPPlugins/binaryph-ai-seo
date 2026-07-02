@@ -10,6 +10,35 @@ class BPS_Media_Alt {
     public static function init() {
         add_action('wp_ajax_bps_media_alt_step',   [__CLASS__, 'ajax_step']);
         add_action('wp_ajax_bps_media_alt_cancel', [__CLASS__, 'ajax_cancel']);
+        // Alt text stored on the attachment never reaches images whose <img> markup is
+        // hard-coded in post_content with an empty/missing alt. Patch them at render time
+        // from the attachment meta the fixers fill — no post_content rewrite needed.
+        add_filter('the_content', [__CLASS__, 'fill_content_img_alt'], 20);
+    }
+
+    /**
+     * the_content filter: for <img> tags that reference a library attachment (wp-image-N
+     * class) and have an empty or missing alt attribute, inject the attachment's stored
+     * alt text. Cheap — get_post_meta is warm from the post-cache on rendered pages.
+     */
+    public static function fill_content_img_alt($content) {
+        if (is_admin() || $content === '' || strpos($content, '<img') === false) return $content;
+        return preg_replace_callback(
+            '/<img\b[^>]*>/i',
+            function ($m) {
+                $tag = $m[0];
+                if (!preg_match('/wp-image-(\d+)/', $tag, $idm)) return $tag;
+                $has_alt = preg_match('/\balt=([\'"])(.*?)\1/i', $tag, $altm);
+                if ($has_alt && trim($altm[2]) !== '') return $tag;
+                $alt = (string) get_post_meta((int) $idm[1], '_wp_attachment_image_alt', true);
+                if ($alt === '') return $tag;
+                $alt_attr = 'alt="' . esc_attr($alt) . '"';
+                return $has_alt
+                    ? preg_replace('/\balt=([\'"]).*?\1/i', $alt_attr, $tag, 1)
+                    : preg_replace('/^<img\b/i', '<img ' . $alt_attr, $tag, 1);
+            },
+            $content
+        );
     }
 
     public static function ajax_cancel() {
@@ -29,7 +58,23 @@ class BPS_Media_Alt {
             ? $mode_raw
             : get_option('bps_media_alt_ai_mode', 'heuristic');
         if (!in_array($mode, ['heuristic', 'ai'], true)) $mode = 'heuristic';
+        // Persist the explicit pick so the radio state survives a reload and the cron's
+        // media sweep uses the same preference the user last chose here.
+        if (in_array($mode_raw, ['heuristic', 'ai'], true)) {
+            update_option('bps_media_alt_ai_mode', $mode_raw);
+        }
         if ($mode === 'ai' && !bps_has_any_provider_configured()) $mode = 'heuristic';
+
+        // A NEW run (reset=1 on its first step) clears leftovers from a previous run: a
+        // stale cancel flag (5-min TTL) used to instantly kill the next run, and a stale
+        // initial-count transient skewed the next run's progress denominator.
+        if (!empty($_POST['reset'])) {
+            delete_transient(self::CANCEL_TRANSIENT);
+            delete_transient(self::INITIAL_TRANSIENT);
+        }
+
+        // AI batches (vision calls + image downloads) can outlive the default 30s limit.
+        if ($mode === 'ai') @set_time_limit(120); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
 
         // Honor cancel signal — stop before doing any work.
         if (get_transient(self::CANCEL_TRANSIENT)) {
@@ -95,6 +140,9 @@ class BPS_Media_Alt {
         $done = 0;
 
         foreach ($rows as $att_id) {
+            // Per-attachment capability: the route gate (bps_manage_seo) is plugin-wide;
+            // this keeps a restricted editor from retitling attachments they can't edit.
+            if (!current_user_can('edit_post', $att_id)) continue;
             // Check cancel between each item so a long batch can still be aborted mid-flight.
             if (get_transient(self::CANCEL_TRANSIENT)) {
                 delete_transient(self::CANCEL_TRANSIENT);
@@ -146,6 +194,65 @@ class BPS_Media_Alt {
             'remaining' => $remaining_after,
             'dry_run' => $dry_run,                  // JS adjusts the completion toast
         ]);
+    }
+
+    /**
+     * Fills alt text for up to $limit image attachments that lack it. Shared worker for
+     * the daily cron sweep (the admin-ajax bulk tool above keeps its own loop for
+     * cancel/progress bookkeeping). AI mode falls back to the heuristic per image when
+     * the provider yields nothing, so a broken key never stalls the sweep.
+     *
+     * @param int    $limit     Max attachments to process this call.
+     * @param string $mode      'heuristic'|'ai' (AI auto-downgrades when no provider).
+     * @param int    $ai_budget Max AI calls available to this batch (AI mode only).
+     * @param string $context   Audit-log source tag.
+     * @param int    $sleep     Seconds to pause between AI calls (cron rate limiting).
+     * @return array{filled:int, calls:int}
+     */
+    public static function process_batch($limit, $mode, $ai_budget = 0, $context = 'cron', $sleep = 0) {
+        global $wpdb;
+        $limit = max(1, (int) $limit);
+        if ($mode === 'ai' && !bps_has_any_provider_configured()) $mode = 'heuristic';
+
+        $dry_run = get_option('bps_dry_run_mode', '0') === '1';
+        $like_image = $wpdb->esc_like('image/') . '%';
+        $not_exists = "NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key='_wp_attachment_image_alt' AND pm.meta_value <> '')";
+        if ($dry_run) {
+            $not_exists .= " AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm2 WHERE pm2.post_id = p.ID AND pm2.meta_key='_bps_proposed_image_alt' AND pm2.meta_value <> '')";
+        }
+        // $not_exists is built from hard-coded meta keys (no user input); safe-by-construction.
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $rows = $wpdb->get_col($wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p
+             WHERE p.post_type='attachment' AND p.post_mime_type LIKE %s
+               AND $not_exists
+             LIMIT %d",
+            $like_image, $limit
+        ));
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+
+        $platform = get_option('bps_default_ai', 'pollinations');
+        $filled = 0;
+        $calls = 0;
+        foreach ($rows as $att_id) {
+            $alt = '';
+            if ($mode === 'ai' && $calls < $ai_budget) {
+                if ($calls > 0 && $sleep > 0) sleep($sleep);
+                $alt = bps_get_image_alt(self::context_for($att_id), (string) wp_get_attachment_url($att_id), $platform);
+                $calls++;
+            }
+            if (!$alt) $alt = self::fallback_alt($att_id);
+            $alt_clean = sanitize_text_field((string) $alt);
+            if ($alt_clean === '') continue;
+            if ($dry_run) {
+                update_post_meta($att_id, '_bps_proposed_image_alt', $alt_clean);
+            } else {
+                update_post_meta($att_id, '_wp_attachment_image_alt', $alt_clean);
+                BPS_Audit_Logger::log($att_id, 'image_alt', '', $alt_clean, $context);
+            }
+            $filled++;
+        }
+        return ['filled' => $filled, 'calls' => $calls];
     }
 
     private static function context_for($att_id) {

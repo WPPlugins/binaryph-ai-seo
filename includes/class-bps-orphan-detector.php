@@ -11,6 +11,10 @@ class BPS_Orphan_Detector {
 
     const CACHE_KEY = 'bps_orphan_pages';
     const CACHE_TTL = HOUR_IN_SECONDS;
+    // How long cached per-orphan suggestions stay authoritative. Must be comfortably longer
+    // than the cron period: at TTL == 24h the daily run found the head of the list stale
+    // again every day and re-processed the same ~25 orphans forever, starving the tail.
+    const SUGGESTION_TTL = WEEK_IN_SECONDS;
 
     public static function init() {
         // Invalidate cache when a post is saved/deleted.
@@ -25,9 +29,16 @@ class BPS_Orphan_Detector {
         add_action('deleted_post', [__CLASS__, 'drop_post_suggestions']);
     }
 
-    public static function invalidate() { delete_transient(self::CACHE_KEY); }
+    public static function invalidate($post_id = 0) {
+        // Autosaves/revisions fire save_post constantly while someone types in the editor —
+        // each one used to throw away the whole scan, forcing a 5000-post rebuild on the
+        // next dashboard load. Only a real save should invalidate.
+        if ($post_id && (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id))) return;
+        delete_transient(self::CACHE_KEY);
+    }
 
     public static function drop_post_suggestions($post_id) {
+        if (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id)) return;
         delete_post_meta((int) $post_id, '_bps_orphan_suggestions');
     }
 
@@ -79,7 +90,12 @@ class BPS_Orphan_Detector {
         $home = home_url();
         $home_host = wp_parse_url($home, PHP_URL_HOST);
         $linked = [];
-        $url_cache = [];
+        // url_to_postid() re-parses rewrite rules per call and dominates scan time. Persist
+        // the URL→ID map across scans — hrefs rarely change, so subsequent rebuilds resolve
+        // almost entirely from this cache.
+        $url_cache = get_transient('bps_url_postid_map');
+        if (!is_array($url_cache)) $url_cache = [];
+        $url_cache_dirty = false;
 
         // 2) Scan content for outbound internal links
         foreach ($posts as $p) {
@@ -100,9 +116,31 @@ class BPS_Orphan_Detector {
                 } else {
                     $target_id = url_to_postid($clean_url);
                     $url_cache[$clean_url] = $target_id;
+                    $url_cache_dirty = true;
                 }
-                if ($target_id) $linked[$target_id] = true;
+                // A post linking to itself is not an inbound link — counting it hid
+                // self-linking orphans forever.
+                if ($target_id && $target_id !== (int) $p->ID) $linked[$target_id] = true;
             }
+        }
+        if ($url_cache_dirty) {
+            if (count($url_cache) > 10000) $url_cache = array_slice($url_cache, -10000, null, true);
+            set_transient('bps_url_postid_map', $url_cache, DAY_IN_SECONDS);
+        }
+
+        // 2.4) Navigation menus count as inbound links — a page in the site's main menu is
+        // reachable from every page, so flagging it as an orphan was a false positive that
+        // made users distrust the whole feature.
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $menu_targets = $wpdb->get_col(
+            "SELECT pm.meta_value FROM {$wpdb->postmeta} pm
+             JOIN {$wpdb->posts} mi ON mi.ID = pm.post_id
+             WHERE pm.meta_key = '_menu_item_object_id' AND mi.post_type = 'nav_menu_item' AND mi.post_status = 'publish'"
+        );
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        foreach ($menu_targets as $mid) {
+            $mid = (int) $mid;
+            if ($mid > 0) $linked[$mid] = true;
         }
 
         // 2.5) Auto-link targets count as inbound links too. The "Related:" block is rendered by

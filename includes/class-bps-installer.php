@@ -15,6 +15,13 @@ class BPS_Installer {
 
         if (get_option('bps_schedule_enabled', '0') === '1') {
             self::schedule_cron();
+            // Install-and-forget warmup: first heuristic fills within ~10 minutes of
+            // activation instead of waiting for the first 03:00 run. The delay gives the
+            // user time to walk through the setup wizard first; whatever they configure
+            // there is what resolve_features() reads when the run actually fires.
+            if (!wp_next_scheduled('bps_optimize_first_run')) {
+                wp_schedule_single_event(time() + 10 * MINUTE_IN_SECONDS, 'bps_optimize_first_run');
+            }
         }
 
         update_option(self::DB_VERSION_OPTION, self::DB_VERSION);
@@ -194,6 +201,19 @@ class BPS_Installer {
         }
     }
 
+    /**
+     * Self-heal: re-register the recurring event if it vanished (cron-manager plugins,
+     * a restored database, a failed reschedule). Cheap — wp_next_scheduled() reads the
+     * cron array that's already in alloptions. Hooked on admin_init so any wp-admin
+     * visit repairs the schedule without the user touching settings.
+     */
+    public static function ensure_cron_scheduled() {
+        if (get_option('bps_schedule_enabled', '0') !== '1') return;
+        if (!wp_next_scheduled('binaryph_ai_seo_cron_hook')) {
+            self::schedule_cron();
+        }
+    }
+
     public static function schedule_cron() {
         if (wp_next_scheduled('binaryph_ai_seo_cron_hook')) return;
         $frequency = get_option('bps_schedule_frequency', 'daily');
@@ -207,12 +227,16 @@ class BPS_Installer {
     }
 
     public static function next_daily_timestamp($time_str) {
-        $now = current_time('timestamp');
-        $parts = explode(':', $time_str);
-        $hour = isset($parts[0]) ? (int)$parts[0] : 3;
-        $minute = isset($parts[1]) ? (int)$parts[1] : 0;
-        $next = mktime($hour, $minute, 0, (int)wp_date('n', $now), (int)wp_date('j', $now), (int)wp_date('Y', $now));
-        if ($next < $now) $next += 86400;
-        return $next;
+        // Compute the next occurrence of HH:MM in the SITE timezone and return a real UTC
+        // epoch (what wp_schedule_event expects). The old implementation mixed WP's local
+        // pseudo-timestamp with UTC mktime(), so "03:00" fired at 03:00 UTC on every
+        // non-UTC site — hours off from what the settings screen promised.
+        $parts = explode(':', (string) $time_str);
+        $hour   = isset($parts[0]) ? max(0, min(23, (int) $parts[0])) : 3;
+        $minute = isset($parts[1]) ? max(0, min(59, (int) $parts[1])) : 0;
+        $now  = new DateTimeImmutable('now', wp_timezone());
+        $next = $now->setTime($hour, $minute, 0);
+        if ($next <= $now) $next = $next->modify('+1 day');
+        return $next->getTimestamp();
     }
 }

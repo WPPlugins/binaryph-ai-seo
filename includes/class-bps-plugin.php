@@ -47,6 +47,10 @@ class BPS_Plugin {
             BPS_Setup_Wizard::init();
             BPS_Dashboard_Widget::init();
             BPS_Post_List::init();
+            // Install-and-forget: repair the recurring automation event if it vanished.
+            add_action('admin_init', ['BPS_Installer', 'ensure_cron_scheduled']);
+            // Settings POST handling must run before output so post/redirect/get works.
+            add_action('admin_init', ['BPS_Page_Settings', 'handle_post']);
         }
     }
 }

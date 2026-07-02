@@ -53,7 +53,7 @@ class BPS_Page_Media {
                         <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;margin-bottom:8px">
                             <input type="radio" name="bps-media-mode" value="heuristic"<?php checked($saved_mode, 'heuristic'); ?> style="margin-top:4px">
                             <span><strong><?php esc_html_e('Without AI', 'binaryph-ai-seo'); ?></strong> <span class="bps-pill" data-state="ready"><?php esc_html_e('recommended', 'binaryph-ai-seo'); ?></span><br>
-                                <span class="bps-card-meta"><?php esc_html_e('Builds alt text from the image filename and the post it appears in. Instant, free, no API calls.', 'binaryph-ai-seo'); ?></span></span>
+                                <span class="bps-card-meta"><?php esc_html_e('Builds alt text from the image title or filename. Instant, free, no API calls.', 'binaryph-ai-seo'); ?></span></span>
                         </label>
                         <label style="display:flex;gap:10px;align-items:flex-start;cursor:<?php echo $has_provider ? 'pointer' : 'not-allowed'; ?>;opacity:<?php echo $has_provider ? '1' : '.55'; ?>">
                             <input type="radio" name="bps-media-mode" value="ai"<?php checked($saved_mode, 'ai'); echo $has_provider ? '' : ' disabled'; ?> style="margin-top:4px">

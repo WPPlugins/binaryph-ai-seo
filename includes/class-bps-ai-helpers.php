@@ -119,7 +119,7 @@ class BPS_AI_Helpers {
         return ['score' => $score, 'tips' => self::heuristic_tips($body), 'flesch' => $score];
     }
 
-    private static function flesch_score($text) {
+    public static function flesch_score($text) {
         $text = preg_replace('/\s+/', ' ', wp_strip_all_tags($text));
         $sentences = max(1, preg_match_all('/[.!?]+(\s|$)/u', $text));
         $words_arr = preg_split('/\s+/', trim($text));
@@ -187,16 +187,24 @@ class BPS_AI_Helpers {
         $raw = self::call($prompt, 700);
         $json = $raw ? self::extract_json($raw) : null;
         if (!is_array($json) || empty($json['links'])) return [];
+        // Only accept IDs that were actually in the candidate list — models sometimes
+        // hallucinate IDs, and an invented ID would flow into ensure_targets and write
+        // autolink meta onto a nonexistent (or arbitrary) post. Candidate titles are
+        // authoritative; the AI copy of the title is ignored.
+        $by_id = [];
+        foreach ($candidates as $c) $by_id[(int) $c->ID] = $c;
         $out = [];
         foreach ($json['links'] as $l) {
             $id = (int)($l['id'] ?? 0);
-            if (!$id) continue;
+            if (!$id || $id === (int) $post_id || !isset($by_id[$id])) continue;
+            $url = get_permalink($id);
+            if (!$url) continue;
             $out[] = [
                 'id'     => $id,
-                'title'  => (string)($l['title'] ?? ''),
+                'title'  => (string) $by_id[$id]->post_title,
                 'anchor' => (string)($l['anchor'] ?? ''),
                 'reason' => (string)($l['reason'] ?? ''),
-                'url'    => get_permalink($id),
+                'url'    => $url,
             ];
         }
         return $out;

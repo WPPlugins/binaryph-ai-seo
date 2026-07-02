@@ -2,6 +2,8 @@
     'use strict';
     if (!window.BPS) return;
 
+    var i18n = (window.bpsCore && window.bpsCore.i18n) || {};
+
     function esc(s) {
         return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
             return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
@@ -10,25 +12,25 @@
 
     function summaryHtml(s) {
         var lines = [];
-        lines.push('<li>SEO fields: <strong>' + (s.posts_with_kw || 0) + '</strong> keyword · <strong>' + (s.posts_with_desc || 0) + '</strong> snippet · <strong>' + (s.posts_with_title || 0) + '</strong> title · <strong>' + (s.posts_with_canonical || 0) + '</strong> canonical</li>');
-        lines.push('<li>Hide-from-Google flags: <strong>' + (s.posts_with_noindex || 0) + '</strong></li>');
+        lines.push('<li>' + (i18n.scan_seo_fields || 'SEO fields:') + ' <strong>' + (s.posts_with_kw || 0) + '</strong> ' + (i18n.scan_keyword || 'keyword') + ' · <strong>' + (s.posts_with_desc || 0) + '</strong> ' + (i18n.scan_snippet || 'snippet') + ' · <strong>' + (s.posts_with_title || 0) + '</strong> ' + (i18n.scan_title || 'title') + ' · <strong>' + (s.posts_with_canonical || 0) + '</strong> ' + (i18n.scan_canonical || 'canonical') + '</li>');
+        lines.push('<li>' + (i18n.scan_noindex_flags || 'Hide-from-Google flags:') + ' <strong>' + (s.posts_with_noindex || 0) + '</strong></li>');
         if (s.posts_with_primary_cat > 0) {
-            lines.push('<li>Primary categories: <strong>' + s.posts_with_primary_cat + '</strong></li>');
+            lines.push('<li>' + (i18n.scan_primary_categories || 'Primary categories:') + ' <strong>' + s.posts_with_primary_cat + '</strong></li>');
         }
         if (s.term_meta_present > 0) {
-            lines.push('<li>Term-level SEO entries: <strong>' + s.term_meta_present + '</strong></li>');
+            lines.push('<li>' + (i18n.scan_term_meta || 'Term-level SEO entries:') + ' <strong>' + s.term_meta_present + '</strong></li>');
         }
         if (typeof s.redirects === 'number') {
-            lines.push('<li>Redirects: <strong>' + s.redirects + '</strong>' + (s.unsupported_redirects ? ' <span class="bps-card-meta">(' + s.unsupported_redirects + ' non-exact patterns will be skipped)</span>' : '') + '</li>');
+            lines.push('<li>' + (i18n.scan_redirects || 'Redirects:') + ' <strong>' + s.redirects + '</strong>' + (s.unsupported_redirects ? ' <span class="bps-card-meta">(' + s.unsupported_redirects + ' ' + (i18n.scan_unsupported_redirects || 'non-exact patterns will be skipped') + ')</span>' : '') + '</li>');
         }
         if (typeof s.logs_404 === 'number' && s.logs_404 > 0) {
-            lines.push('<li>404 log entries: <strong>' + s.logs_404 + '</strong></li>');
+            lines.push('<li>' + (i18n.scan_404_logs || '404 log entries:') + ' <strong>' + s.logs_404 + '</strong></li>');
         }
         if (s.schema_customizations && typeof s.schema_customizations === 'object') {
             var schemaTypes = Object.keys(s.schema_customizations);
             if (schemaTypes.length > 0) {
                 var parts = schemaTypes.map(function (t) { return esc(t) + ' ×' + s.schema_customizations[t]; });
-                lines.push('<li style="color:var(--bps-warn,#a16207)"><strong>Heads-up — not migrated:</strong> ' + parts.join(', ') + '. <span class="bps-card-meta">These per-post schema customizations stay in the source plugin\'s data; you will need to re-enter them in the BinaryPH metabox after switching to Standalone, or leave the source plugin active in Defer mode.</span></li>');
+                lines.push('<li style="color:var(--bps-warn,#a16207)"><strong>' + (i18n.scan_schema_headsup || 'Heads-up — not migrated:') + '</strong> ' + parts.join(', ') + '. <span class="bps-card-meta">' + (i18n.scan_schema_note || 'These per-post schema customizations stay in the source plugin\'s data; you will need to re-enter them in the BinaryPH metabox after switching to Standalone, or leave the source plugin active in Defer mode.') + '</span></li>');
             }
         }
         return '<ul style="margin:8px 0 0;padding-left:20px;font-size:12px">' + lines.join('') + '</ul>';
@@ -36,15 +38,15 @@
 
     function runResultHtml(r) {
         var lines = [];
-        lines.push('<li>SEO fields copied: <strong>' + (r.meta_copied || 0) + '</strong></li>');
-        lines.push('<li>Hide-from-Google flags copied: <strong>' + (r.noindex_copied || 0) + '</strong></li>');
+        lines.push('<li>' + (i18n.run_meta_copied || 'SEO fields copied:') + ' <strong>' + (r.meta_copied || 0) + '</strong></li>');
+        lines.push('<li>' + (i18n.run_noindex_copied || 'Hide-from-Google flags copied:') + ' <strong>' + (r.noindex_copied || 0) + '</strong></li>');
         if (r.term_meta_copied > 0) {
-            lines.push('<li>Term-level SEO entries copied: <strong>' + r.term_meta_copied + '</strong></li>');
+            lines.push('<li>' + (i18n.run_term_meta_copied || 'Term-level SEO entries copied:') + ' <strong>' + r.term_meta_copied + '</strong></li>');
         }
-        lines.push('<li>Redirects copied: <strong>' + (r.redirects_copied || 0) + '</strong>' + (r.redirects_skipped ? ' <span class="bps-card-meta">(' + r.redirects_skipped + ' skipped)</span>' : '') + '</li>');
-        lines.push('<li>404 log entries copied: <strong>' + (r.logs_404_copied || 0) + '</strong></li>');
+        lines.push('<li>' + (i18n.run_redirects_copied || 'Redirects copied:') + ' <strong>' + (r.redirects_copied || 0) + '</strong>' + (r.redirects_skipped ? ' <span class="bps-card-meta">(' + r.redirects_skipped + ' ' + (i18n.run_redirects_skipped || 'skipped') + ')</span>' : '') + '</li>');
+        lines.push('<li>' + (i18n.run_logs_copied || '404 log entries copied:') + ' <strong>' + (r.logs_404_copied || 0) + '</strong></li>');
         if (r.errors && r.errors.length) {
-            lines.push('<li style="color:var(--bps-error)">Errors: ' + esc(r.errors.join(', ')) + '</li>');
+            lines.push('<li style="color:var(--bps-error)">' + (i18n.run_errors || 'Errors:') + ' ' + esc(r.errors.join(', ')) + '</li>');
         }
         return '<ul style="margin:8px 0 0;padding-left:20px">' + lines.join('') + '</ul>';
     }
@@ -63,9 +65,9 @@
             btn.disabled = true; btn.setAttribute('aria-busy', 'true');
             BPS.rest('/migrate/scan', { method: 'POST', data: { source: source } }).then(function (s) {
                 if (scanHost) scanHost.innerHTML = summaryHtml(s);
-                BPS.toast('Preview ready', 'info');
+                BPS.toast(i18n.preview_ready || 'Preview ready', 'info');
             }).catch(function (err) {
-                BPS.toast(err.message || 'Scan failed', 'error');
+                BPS.toast(err.message || (i18n.scan_failed || 'Scan failed'), 'error');
             }).then(function () {
                 btn.disabled = false; btn.removeAttribute('aria-busy');
             });
@@ -73,10 +75,10 @@
 
         if (run) {
             BPS.modal({
-                title: 'Import from ' + source.charAt(0).toUpperCase() + source.slice(1) + '?',
-                body: '<p>This will copy SEO fields, redirects, and 404 logs into BinaryPH AI SEO. Your original plugin\'s data is left untouched. Existing BinaryPH AI SEO values for the same posts <strong>will be overwritten</strong>. Continue?</p>',
-                okLabel: 'Run import',
-                cancelLabel: 'Cancel',
+                title: (i18n.import_confirm_title || 'Import from') + ' ' + source.charAt(0).toUpperCase() + source.slice(1) + '?',
+                body: (i18n.import_confirm_body || '<p>This will copy SEO fields, redirects, and 404 logs into BinaryPH AI SEO. Your original plugin\'s data is left untouched. Existing BinaryPH AI SEO values for the same posts <strong>will be overwritten</strong>. Continue?</p>'),
+                okLabel: i18n.import_confirm_ok || 'Run import',
+                cancelLabel: i18n.cancel || 'Cancel',
                 onOk: function (close) {
                     close(true);
                     btn.disabled = true; btn.setAttribute('aria-busy', 'true');
@@ -92,18 +94,18 @@
 
                     if (scanHost) {
                         scanHost.innerHTML = ''
-                            + '<div class="bps-progress" role="progressbar" aria-label="Importing"><div class="bps-progress-bar"></div></div>'
+                            + '<div class="bps-progress" role="progressbar" aria-label="' + esc(i18n.importing_label || 'Importing') + '"><div class="bps-progress-bar"></div></div>'
                             + '<div style="display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap">'
-                            +   '<span class="bps-card-meta">Importing…</span>'
+                            +   '<span class="bps-card-meta">' + esc(i18n.importing || 'Importing…') + '</span>'
                             +   '<span class="bps-spacer" style="flex:1"></span>'
-                            +   '<button type="button" class="bps-btn bps-btn-danger bps-import-stop">Stop</button>'
+                            +   '<button type="button" class="bps-btn bps-btn-danger bps-import-stop">' + esc(i18n.stop || 'Stop') + '</button>'
                             + '</div>';
                         var stopBtn = scanHost.querySelector('.bps-import-stop');
                         if (stopBtn) stopBtn.addEventListener('click', function () {
                             if (importState.cancelled || importState.finished) return;
                             importState.cancelled = true;
                             stopBtn.disabled = true;
-                            stopBtn.textContent = 'Stopping…';
+                            stopBtn.textContent = i18n.stopping || 'Stopping…';
                             // Tell the server to abort at the next checkpoint.
                             BPS.rest('/migrate/cancel', { method: 'POST' }).catch(function () {});
                             // Surface stopped state immediately — the in-flight /migrate/run
@@ -186,8 +188,13 @@
     document.addEventListener('click', function (e) {
         if (e.target.id === 'bps-fr-preview') frRun(true);
         if (e.target.id === 'bps-fr-apply') {
-            if (!confirm('This will modify your database. Continue?')) return;
-            frRun(false);
+            BPS.modal({
+                title: i18n.fr_confirm_title || 'Apply find & replace?',
+                body: i18n.fr_confirm_body || '<p>This will modify your database. Run a dry-run first if you have not. Continue?</p>',
+                okLabel: i18n.fr_confirm_ok || 'Apply changes',
+                cancelLabel: i18n.cancel || 'Cancel',
+                onOk: function (close) { close(true); frRun(false); },
+            });
         }
     });
 
@@ -492,10 +499,16 @@
 
         updateBulkProgress(0, total, 0, 0);
 
+        // When auto-link is ON this button is labeled "Preview suggestions only" — it must
+        // never write live auto-links (the dedicated Wire button does that). wire:false
+        // tells the endpoint to compute + cache suggestions without touching targets.
+        var bulkBar = document.getElementById('bps-orphan-bulk-bar');
+        var previewOnly = !!(bulkBar && bulkBar.dataset.autolink === '1');
+
         function nextBatch() {
             if (orphanBulkState.cancelled || done >= total) return finish();
             var slice = ids.slice(done, done + batchSize);
-            BPS.rest('/orphans/similar/bulk', { method: 'POST', data: { ids: slice } })
+            BPS.rest('/orphans/similar/bulk', { method: 'POST', data: { ids: slice, wire: !previewOnly } })
                 .then(function (res) {
                     var results = (res && res.results) || {};
                     slice.forEach(function (id) {

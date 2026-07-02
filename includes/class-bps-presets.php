@@ -113,6 +113,9 @@ class BPS_Presets {
     }
 
     public static function presets() {
+        // Every option a preset writes MUST have a consumer — earlier versions shipped
+        // bps_image_vision_enabled / bps_product_schema_augment / bps_digest_enabled here,
+        // which nothing read, so the wizard promised features that didn't exist.
         return [
             'blog' => [
                 'label' => __('Blog', 'binaryph-ai-seo'),
@@ -124,20 +127,18 @@ class BPS_Presets {
             ],
             'woocommerce' => [
                 'label' => __('WooCommerce store', 'binaryph-ai-seo'),
-                'description' => __('Best for shops — adds product schema and image alt-text generation.', 'binaryph-ai-seo'),
+                'description' => __('Best for shops — daily automation, product schema, and image alt-text fills.', 'binaryph-ai-seo'),
                 'settings' => [
                     'bps_schedule_frequency' => 'daily',
                     'bps_schema_article_enabled' => '1',
-                    'bps_image_vision_enabled' => '1',
-                    'bps_product_schema_augment' => '1',
+                    'bps_schema_product_enabled' => '1',
                 ],
             ],
             'news' => [
                 'label' => __('News site', 'binaryph-ai-seo'),
-                'description' => __('Best for high-frequency publishing — hourly automation and daily digest.', 'binaryph-ai-seo'),
+                'description' => __('Best for high-frequency publishing — hourly automation.', 'binaryph-ai-seo'),
                 'settings' => [
                     'bps_schedule_frequency' => 'hourly',
-                    'bps_digest_enabled' => '1',
                     'bps_schema_article_enabled' => '1',
                 ],
             ],
@@ -156,9 +157,24 @@ class BPS_Presets {
                 update_option($k, $v);
             }
         }
+        // Reset means "back to factory": also forget the preset badge, or the wizard keeps
+        // marking the old profile as 'current' after everything it set was wiped.
+        if ($force_reset) delete_option('bps_active_preset');
+
+        // The wizard applies a preset FIRST, then chains quick-setup — whose first-run pass
+        // rewrites every default and silently clobbered the preset the user just picked
+        // (News → hourly reverted to daily). Re-apply the active preset's overrides last.
+        $active = get_option('bps_active_preset', '');
+        $presets = self::presets();
+        if ($active !== '' && isset($presets[$active])) {
+            foreach ($presets[$active]['settings'] as $k => $v) {
+                update_option($k, $v);
+            }
+        }
+
         update_option('bps_quick_setup_complete', '1');
         update_option('bps_quick_setup_at', current_time('mysql'));
-        BPS_Installer::schedule_cron();
+        self::reschedule_cron();
     }
 
     public static function apply_preset($preset_id) {
@@ -168,6 +184,19 @@ class BPS_Presets {
             update_option($k, $v);
         }
         update_option('bps_active_preset', $preset_id);
+        // Presets change bps_schedule_frequency — without a clear+reschedule the existing
+        // recurring event keeps its old interval forever (News preset kept running daily).
+        self::reschedule_cron();
         return true;
+    }
+
+    /**
+     * Clear + re-register the recurring event so frequency/time changes actually take effect.
+     */
+    private static function reschedule_cron() {
+        wp_clear_scheduled_hook('binaryph_ai_seo_cron_hook');
+        if (get_option('bps_schedule_enabled', '0') === '1') {
+            BPS_Installer::schedule_cron();
+        }
     }
 }

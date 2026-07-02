@@ -31,7 +31,7 @@ class BPS_Score {
         $robots_ok  = trim((string) get_option('bps_robots_txt', '')) !== '' ? 1.0 : 0.0;
         $org_ok     = trim((string) get_option('bps_org_name', '')) !== '' ? 1.0 : 0.0;
         $err404_ratio = self::err404_health();
-        $readability_ok = 1.0; // Placeholder until E1 ships in v2.1.
+        $readability_ok = self::readability_ratio();
 
         return [
             'focus_kw'      => ['label' => __('Focus keywords on posts', 'binaryph-ai-seo'), 'weight' => 20, 'ratio' => $kw_ratio],
@@ -97,6 +97,11 @@ class BPS_Score {
     }
 
     private static function err404_health() {
+        // Cached: compute() runs on every dashboard load and optimize poll, and this is a
+        // table scan on sites with bot traffic. 5 minutes matches the totals transient.
+        $cached = get_transient('bps_err404_ratio');
+        if ($cached !== false) return (float) $cached;
+
         global $wpdb;
         $table = $wpdb->prefix . 'bps_404s';
         $redirects = $wpdb->prefix . 'bps_redirects';
@@ -109,15 +114,51 @@ class BPS_Score {
                AND NOT EXISTS (SELECT 1 FROM $redirects r WHERE r.source = l.url)"
         );
         // phpcs:enable
-        if ($count === 0) return 1.0;
-        if ($count <= 5) return 0.9;
-        if ($count <= 20) return 0.7;
-        if ($count <= 50) return 0.5;
-        return 0.2;
+        $ratio = 0.2;
+        if ($count === 0) $ratio = 1.0;
+        elseif ($count <= 5) $ratio = 0.9;
+        elseif ($count <= 20) $ratio = 0.7;
+        elseif ($count <= 50) $ratio = 0.5;
+        set_transient('bps_err404_ratio', $ratio, 5 * MINUTE_IN_SECONDS);
+        return $ratio;
+    }
+
+    /**
+     * Real readability signal (was a hard-coded 1.0 placeholder): average Flesch reading
+     * ease over the 20 most recent posts, mapped so Flesch >= 60 ("plain English") earns
+     * full credit. Cached 6 hours; content edits bust it via bust_cache().
+     */
+    private static function readability_ratio() {
+        $cached = get_transient('bps_readability_ratio');
+        if ($cached !== false) return (float) $cached;
+
+        $ratio = 1.0; // No posts = nothing to penalise.
+        if (class_exists('BPS_AI_Helpers')) {
+            $posts = get_posts([
+                'post_type'      => 'post',
+                'post_status'    => 'publish',
+                'posts_per_page' => 20,
+                'orderby'        => 'date',
+                'order'          => 'DESC',
+            ]);
+            $scores = [];
+            foreach ($posts as $p) {
+                $text = wp_strip_all_tags(strip_shortcodes((string) $p->post_content));
+                if (str_word_count($text) < 50) continue; // too short to score meaningfully
+                $scores[] = BPS_AI_Helpers::flesch_score($text);
+            }
+            if (!empty($scores)) {
+                $avg = array_sum($scores) / count($scores);
+                $ratio = max(0.0, min(1.0, $avg / 60));
+            }
+        }
+        set_transient('bps_readability_ratio', $ratio, 6 * HOUR_IN_SECONDS);
+        return $ratio;
     }
 
     public static function bust_cache() {
         delete_transient('bps_content_totals');
+        delete_transient('bps_readability_ratio');
     }
 
     /**

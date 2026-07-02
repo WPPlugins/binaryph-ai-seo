@@ -68,12 +68,24 @@ class BPS_Settings_IO {
         }
         $allowed = array_flip(self::exportable_keys());
         $imported = 0;
+        $schedule_touched = false;
         foreach ($data['options'] as $k => $v) {
             if (!isset($allowed[$k])) continue;
             $clean = self::sanitize_imported_value($k, $v);
             if ($clean === null) continue; // type mismatch — skip rather than corrupt the option
             update_option($k, $clean);
             $imported++;
+            if (in_array($k, ['bps_schedule_enabled', 'bps_schedule_frequency', 'bps_schedule_time'], true)) {
+                $schedule_touched = true;
+            }
+        }
+        // Imported schedule settings must actually take effect — the recurring event keeps
+        // its registered interval/time until cleared and re-registered.
+        if ($schedule_touched) {
+            wp_clear_scheduled_hook('binaryph_ai_seo_cron_hook');
+            if (get_option('bps_schedule_enabled', '0') === '1') {
+                BPS_Installer::schedule_cron();
+            }
         }
         return ['ok' => true, 'imported' => $imported];
     }

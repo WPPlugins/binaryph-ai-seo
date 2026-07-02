@@ -7,7 +7,9 @@ class BPS_Page_Settings {
 
     public static function render() {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
-        self::handle_post();
+        // POST handling runs on admin_init (see BPS_Plugin::boot) — by render time the
+        // admin header is already sent, so the post/redirect/get redirect must have
+        // happened earlier. Nothing to do here.
 
         // Read-only tab navigation parameter; no state change, no nonce required.
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
@@ -26,9 +28,9 @@ class BPS_Page_Settings {
         <div class="wrap bps-page">
             <?php BPS_Admin_UI::page_header(__('Settings', 'binaryph-ai-seo')); ?>
 
-            <div class="bps-tabs" role="tablist">
+            <div class="bps-tabs">
                 <?php foreach ($tabs as $key => $label): ?>
-                    <a class="bps-tab" role="tab" aria-selected="<?php echo $tab === $key ? 'true' : 'false'; ?>" href="<?php echo esc_url(add_query_arg('tab', $key)); ?>"><?php echo esc_html($label); ?></a>
+                    <a class="bps-tab" <?php echo $tab === $key ? 'aria-current="page" ' : ''; ?>href="<?php echo esc_url(add_query_arg('tab', $key)); ?>"><?php echo esc_html($label); ?></a>
                 <?php endforeach; ?>
             </div>
 
@@ -52,11 +54,46 @@ class BPS_Page_Settings {
         <?php
     }
 
-    private static function handle_post() {
+    /**
+     * Runs on admin_init (BEFORE any output) so redirect_with_notice() can send headers.
+     * Hooked from BPS_Plugin::boot; bails unless the request targets this settings page.
+     */
+    public static function handle_post() {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing check only.
+        $page = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
+        if ($page !== 'binaryph-seo-settings') return;
+        if (!BPS_Capabilities::user_can()) return;
+
+        // Notices carried across the post/redirect/get round-trip (see redirect below).
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended -- read-only notice flags.
+        if (isset($_GET['bps_notice'])) {
+            $notice = sanitize_key(wp_unslash($_GET['bps_notice']));
+            $count  = isset($_GET['bps_count']) ? (int) $_GET['bps_count'] : 0;
+            $messages = [
+                'saved'            => __('Saved.', 'binaryph-ai-seo'),
+                'run_started'      => __('Automation run started in the background — refresh this page in a minute to see the result under "Last automation run".', 'binaryph-ai-seo'),
+                /* translators: %d: number of staged dry-run values applied */
+                'staged_applied'   => sprintf(_n('Applied %d staged change.', 'Applied %d staged changes.', $count, 'binaryph-ai-seo'), $count),
+                /* translators: %d: number of staged dry-run values discarded */
+                'staged_discarded' => sprintf(_n('Discarded %d staged change.', 'Discarded %d staged changes.', $count, 'binaryph-ai-seo'), $count),
+                'key_removed'      => __('API key removed.', 'binaryph-ai-seo'),
+            ];
+            if (isset($messages[$notice])) {
+                add_settings_error('bps', 'bps_' . $notice, $messages[$notice], 'updated');
+            }
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended
+
         if (!empty($_POST['bps_run_now']) && wp_verify_nonce(sanitize_key($_POST['bps_run_now_nonce'] ?? ''), 'bps_run_now')) {
             if (BPS_Capabilities::user_can()) {
-                bps_run_automation_manual();
-                add_settings_error('bps', 'bps_run_now', __('Automation run complete.', 'binaryph-ai-seo'), 'updated');
+                // Run in the background: a synchronous run (AI calls + sleep(5) pacing) routinely
+                // outlives PHP/proxy limits in an admin request. The one-shot event uses the same
+                // worker; the transient lock serialises it against the recurring cron.
+                if (!wp_next_scheduled('bps_optimize_first_run')) {
+                    wp_schedule_single_event(time() + 1, 'bps_optimize_first_run');
+                }
+                spawn_cron();
+                self::redirect_with_notice('run_started');
             }
         }
 
@@ -65,6 +102,16 @@ class BPS_Page_Settings {
         if (!BPS_Capabilities::user_can()) return;
 
         $tab = sanitize_key($_POST['bps_save_tab'] ?? 'general');
+
+        // Dry-run staged-changes actions (buttons inside the Advanced tab form).
+        $staged_action = sanitize_key($_POST['bps_staged_action'] ?? '');
+        if ($staged_action === 'apply') {
+            $n = bps_apply_staged_changes(2000);
+            self::redirect_with_notice('staged_applied', $n);
+        } elseif ($staged_action === 'discard') {
+            $n = bps_discard_staged_changes();
+            self::redirect_with_notice('staged_discarded', $n);
+        }
 
         if ($tab === 'general') {
             self::save_string('bps_org_name');
@@ -81,6 +128,14 @@ class BPS_Page_Settings {
 
         if ($tab === 'providers') {
             $providers = ['grok','gemini','openrouter','pollinations','ollama','openwebui'];
+            // Explicit key removal — blank input means "keep", so without this button a
+            // saved key could never be deleted from the UI.
+            $remove = isset($_POST['bps_remove_key']) ? sanitize_key(wp_unslash($_POST['bps_remove_key'])) : '';
+            if ($remove && in_array($remove, $providers, true)) {
+                delete_option('bps_' . $remove . '_api_key');
+                delete_option('binaryph_ai_seo_' . $remove . '_api_key');
+                self::redirect_with_notice('key_removed');
+            }
             foreach ($providers as $p) {
                 if (isset($_POST['bps_' . $p . '_api_key'])) {
                     $val = sanitize_text_field(wp_unslash($_POST['bps_' . $p . '_api_key']));
@@ -97,7 +152,11 @@ class BPS_Page_Settings {
         if ($tab === 'automation') {
             self::save_checkbox('bps_schedule_enabled');
             self::save_select('bps_schedule_frequency', ['hourly','daily','weekly']);
-            self::save_string('bps_schedule_time');
+            // Only accept a real HH:MM — garbage here would silently schedule midnight.
+            $time_raw = isset($_POST['bps_schedule_time']) ? sanitize_text_field(wp_unslash($_POST['bps_schedule_time'])) : '';
+            if (preg_match('/^([01]?\d|2[0-3]):[0-5]\d$/', $time_raw)) {
+                update_option('bps_schedule_time', $time_raw);
+            }
             self::save_int('bps_max_api_calls_per_run', 1, 200, 10);
             self::save_int('bps_optimizer_click_max', 1, 2000, 50);
             self::save_select('bps_optimizer_ai_mode', ['heuristic','ai']);
@@ -162,10 +221,17 @@ class BPS_Page_Settings {
             }
             self::save_checkbox('bps_llms_txt_enabled');
             self::save_textarea('bps_llms_txt_intro');
+            $autolink_was = get_option('bps_orphan_autolink_enabled', '0');
             self::save_checkbox('bps_orphan_autolink_enabled');
             // Validated select: only 1 or 3 are allowed.
             $autolink_count = isset($_POST['bps_orphan_autolink_count']) ? (int) $_POST['bps_orphan_autolink_count'] : 1;
             update_option('bps_orphan_autolink_count', in_array($autolink_count, [1, 3], true) ? $autolink_count : 1);
+            // Toggling auto-link changes whether autolink meta counts as inbound links in
+            // the orphan detector — bust its cache so counts update immediately (the REST
+            // toggle already does this; the Settings path was missing it).
+            if ($autolink_was !== get_option('bps_orphan_autolink_enabled', '0') && class_exists('BPS_Orphan_Detector')) {
+                BPS_Orphan_Detector::invalidate();
+            }
             // Make sure llms.txt rewrite rule is registered after enabling.
             flush_rewrite_rules(false);
         }
@@ -195,7 +261,27 @@ class BPS_Page_Settings {
             flush_rewrite_rules(false);
         }
 
-        add_settings_error('bps', 'bps_saved', __('Saved.', 'binaryph-ai-seo'), 'updated');
+        // Post/redirect/get: without this, refreshing after Save re-submits the form
+        // (and F5 after "Run now" used to re-run the whole automation).
+        self::redirect_with_notice('saved');
+    }
+
+    /**
+     * Redirects back to the current settings tab with a notice flag and exits.
+     * The flag is turned back into an admin notice at the top of handle_post().
+     */
+    private static function redirect_with_notice($notice, $count = 0) {
+        // phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- reading tab for redirect only; caller verified the nonce.
+        $tab = sanitize_key($_POST['bps_save_tab'] ?? ($_GET['tab'] ?? 'general'));
+        // phpcs:enable
+        $url = add_query_arg([
+            'page'       => 'binaryph-seo-settings',
+            'tab'        => $tab,
+            'bps_notice' => $notice,
+            'bps_count'  => (int) $count,
+        ], admin_url('admin.php'));
+        wp_safe_redirect($url);
+        exit;
     }
 
     // Nonce verification happens once in handle_post() before any of these save_* helpers run.
@@ -313,6 +399,8 @@ class BPS_Page_Settings {
                     <input type="password" id="bps_<?php echo esc_attr($p); ?>_api_key" name="bps_<?php echo esc_attr($p); ?>_api_key" value="" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved — leave blank to keep)', 'binaryph-ai-seo') : ''; ?>" style="flex:1">
                     <?php if ($has_key): ?>
                         <button type="button" class="bps-btn bps-test-provider" data-provider="<?php echo esc_attr($p); ?>"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
+                        <button type="submit" class="bps-btn bps-btn-danger" name="bps_remove_key" value="<?php echo esc_attr($p); ?>"
+                            title="<?php esc_attr_e('Deletes the saved key for this provider. You can paste a new one any time.', 'binaryph-ai-seo'); ?>"><?php esc_html_e('Remove key', 'binaryph-ai-seo'); ?></button>
                     <?php endif; ?>
                 </div>
             </div>
@@ -433,10 +521,17 @@ class BPS_Page_Settings {
                         <td>
                             <?php if ($next_ts): ?>
                                 <strong><?php echo esc_html(wp_date(get_option('date_format') . ' ' . get_option('time_format'), $next_ts)); ?></strong>
-                                <span class="bps-card-meta">
-                                    <?php /* translators: %s: human-readable time-until-next-run, e.g. "in 3 hours" */ ?>
-                                    <?php echo esc_html(sprintf(__('(in %s)', 'binaryph-ai-seo'), human_time_diff(time(), $next_ts))); ?>
-                                </span>
+                                <?php if ($next_ts < time()): ?>
+                                    <span style="color:var(--bps-warning)">
+                                        <?php /* translators: %s: how long the scheduled run is overdue, e.g. "3 hours" */ ?>
+                                        <?php echo esc_html(sprintf(__('(overdue by %s — WP-Cron may not be firing on this host)', 'binaryph-ai-seo'), human_time_diff($next_ts, time()))); ?>
+                                    </span>
+                                <?php else: ?>
+                                    <span class="bps-card-meta">
+                                        <?php /* translators: %s: human-readable time-until-next-run, e.g. "in 3 hours" */ ?>
+                                        <?php echo esc_html(sprintf(__('(in %s)', 'binaryph-ai-seo'), human_time_diff(time(), $next_ts))); ?>
+                                    </span>
+                                <?php endif; ?>
                             <?php elseif ($enabled): ?>
                                 <span style="color:var(--bps-error)"><?php esc_html_e('Not scheduled — click Save changes above to register the cron event.', 'binaryph-ai-seo'); ?></span>
                             <?php else: ?>
@@ -532,7 +627,21 @@ class BPS_Page_Settings {
         <?php self::checkbox_row('bps_audit_log_enabled', __('Keep an audit log of every change', 'binaryph-ai-seo'), ''); ?>
         <?php self::checkbox_row('bps_404_filter_noise', __('Filter bot-scan noise from the 404 log', 'binaryph-ai-seo'), __('Skips known attacker probes (/.env, /wp-config.bak, /xmlrpc.php, etc.) so the log only contains real broken URLs.', 'binaryph-ai-seo')); ?>
         <?php self::checkbox_row('bps_redirect_404_logging', __('Log 404s for redirect suggestions', 'binaryph-ai-seo'), ''); ?>
-        <?php self::checkbox_row('bps_dry_run_mode', __('Dry-run mode (preview only — no real saves)', 'binaryph-ai-seo'), ''); ?>
+        <?php self::checkbox_row('bps_dry_run_mode', __('Dry-run mode (preview only — no real saves)', 'binaryph-ai-seo'), __('Generated values are staged instead of applied. Review them below, then apply or discard.', 'binaryph-ai-seo')); ?>
+        <?php
+        $staged = function_exists('bps_staged_changes_count') ? bps_staged_changes_count() : 0;
+        if ($staged > 0):
+        ?>
+        <div class="bps-form-row" style="border:1px solid var(--bps-border);border-radius:10px;padding:12px 14px">
+            <strong><?php
+                /* translators: %d: number of staged dry-run values waiting for review */
+                echo esc_html(sprintf(_n('%d staged change from dry-run mode', '%d staged changes from dry-run mode', $staged, 'binaryph-ai-seo'), $staged));
+            ?></strong>
+            <p class="description" style="margin:4px 0 10px"><?php esc_html_e('Values generated while dry-run was on. Apply writes them to your live SEO fields (logged in the audit log); Discard deletes them.', 'binaryph-ai-seo'); ?></p>
+            <button type="submit" class="bps-btn bps-btn-primary" name="bps_staged_action" value="apply"><?php esc_html_e('Apply staged changes', 'binaryph-ai-seo'); ?></button>
+            <button type="submit" class="bps-btn bps-btn-danger" name="bps_staged_action" value="discard"><?php esc_html_e('Discard staged changes', 'binaryph-ai-seo'); ?></button>
+        </div>
+        <?php endif; ?>
         <?php self::checkbox_row('bps_locale_aware_prompts', __('Generate in site language', 'binaryph-ai-seo'), ''); ?>
         <?php
     }

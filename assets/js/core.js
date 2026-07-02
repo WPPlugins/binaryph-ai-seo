@@ -24,7 +24,8 @@
         el.className = 'bps-toast';
         el.dataset.type = type;
         el.setAttribute('role', type === 'error' ? 'alert' : 'status');
-        el.innerHTML = '<span class="bps-toast-msg"></span><button class="bps-toast-close" aria-label="Close">&times;</button>';
+        el.innerHTML = '<span class="bps-toast-msg"></span><button class="bps-toast-close">&times;</button>';
+        el.querySelector('.bps-toast-close').setAttribute('aria-label', i18n.close || 'Close');
         el.querySelector('.bps-toast-msg').textContent = msg;
         var closer = function () { if (el.parentNode) el.parentNode.removeChild(el); };
         el.querySelector('.bps-toast-close').addEventListener('click', closer);
@@ -52,24 +53,33 @@
     }
 
     // ---------- Modal ----------
+    var modalCounter = 0;
     function modal(opts) {
         opts = opts || {};
         var lastFocus = document.activeElement;
+        var titleId = 'bps-modal-title-' + (++modalCounter);
         var bd = document.createElement('div');
         bd.className = 'bps-modal-backdrop';
-        bd.innerHTML = '<div class="bps-modal" role="dialog" aria-modal="true">' +
-            '<h2></h2><div class="bps-modal-body"></div>' +
+        bd.innerHTML = '<div class="bps-modal" role="dialog" aria-modal="true" aria-labelledby="' + titleId + '">' +
+            '<h2 id="' + titleId + '"></h2><div class="bps-modal-body"></div>' +
             '<div class="bps-modal-actions">' +
             (opts.cancel !== false ? '<button class="bps-btn bps-modal-cancel" type="button"></button>' : '') +
             '<button class="bps-btn bps-btn-primary bps-modal-ok" type="button"></button>' +
             '</div></div>';
+        var dialog = bd.querySelector('[role="dialog"]');
         bd.querySelector('h2').textContent = opts.title || '';
         var body = bd.querySelector('.bps-modal-body');
         if (typeof opts.body === 'string') body.innerHTML = opts.body;
         else if (opts.body instanceof Node) body.appendChild(opts.body);
-        if (opts.cancel !== false) bd.querySelector('.bps-modal-cancel').textContent = opts.cancelLabel || 'Cancel';
-        bd.querySelector('.bps-modal-ok').textContent = opts.okLabel || 'OK';
+        if (opts.cancel !== false) bd.querySelector('.bps-modal-cancel').textContent = opts.cancelLabel || (i18n.cancel || 'Cancel');
+        bd.querySelector('.bps-modal-ok').textContent = opts.okLabel || (i18n.ok || 'OK');
 
+        function getFocusables() {
+            var nodes = dialog.querySelectorAll('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])');
+            return Array.prototype.filter.call(nodes, function (n) {
+                return !n.disabled && n.offsetParent !== null;
+            });
+        }
         function close(result) {
             document.body.removeChild(bd);
             document.removeEventListener('keydown', onKey);
@@ -77,7 +87,20 @@
             if (opts.onClose) opts.onClose(result);
         }
         function onKey(e) {
-            if (e.key === 'Escape') { e.preventDefault(); close(false); }
+            if (e.key === 'Escape') { e.preventDefault(); close(false); return; }
+            if (e.key === 'Tab') {
+                var focusables = getFocusables();
+                if (!focusables.length) { e.preventDefault(); return; }
+                var first = focusables[0];
+                var last = focusables[focusables.length - 1];
+                if (e.shiftKey && document.activeElement === first) {
+                    e.preventDefault();
+                    last.focus();
+                } else if (!e.shiftKey && document.activeElement === last) {
+                    e.preventDefault();
+                    first.focus();
+                }
+            }
         }
         document.addEventListener('keydown', onKey);
         if (opts.cancel !== false) bd.querySelector('.bps-modal-cancel').addEventListener('click', function(){ close(false); });

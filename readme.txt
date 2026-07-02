@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 2.6.8
+Stable tag: 2.7.0
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -94,6 +94,23 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.7.0 =
+Install-and-forget release: a full audit of the four dashboard features (missing keyword / snippet / image alt / orphan pages), the automation pipeline, and the admin UI.
+
+* Fix: every AI generation path now falls back to the built-in heuristic in the same run when the provider returns nothing (bad key, network failure, empty response, budget cap). An unattended site with a broken provider keeps making progress instead of stalling forever — this covers the daily cron (keyword, snippet, SEO title, image alt, orphan suggestions), the inline optimizer, the per-post Generate buttons, and the FAQ/slug/internal-link helpers. The dashboard's "Last automation run" card reports how many AI calls fell back.
+* Fix: "Missing image alt" can now actually reach zero unattended — the daily automation sweeps the whole media library (previously only featured images), AI mode really calls the vision provider on featured images, and stored alt text is injected into in-content `<img>` tags at render time.
+* Fix: orphan detection counts navigation-menu links as inbound (menu pages were false-positive orphans), no longer counts a post's link to itself, and caches URL lookups so rescans are fast. AI link suggestions validate returned post IDs against the real candidate list. Orphan suggestion caching now spans a week so daily runs work through the whole backlog instead of re-processing the same head of the list.
+* Fix: the Optimize picker no longer saves "Skip" for features that merely had nothing to fix that day — a transient zero-count used to permanently disable that feature's automation for future content. The lazily-loaded orphan count now reaches the picker, the AI toggle no longer silently reverts or overwrites per-feature Skip choices, and a mid-run connection hiccup retries instead of stranding the run.
+* Fix: the daily run fires at the configured site-local time (was 03:00 UTC on every non-UTC site). The cron self-heals if its event vanishes, a warning appears when WP-Cron is stalled or overdue, presets and settings-import reschedule the cron when they change frequency, and the Quick Setup no longer clobbers a just-picked profile.
+* New: dry-run mode is now reviewable — staged values are listed in Settings → Advanced with Apply / Discard buttons, count as "done" so the cron stops re-billing the same posts daily, and orphan auto-link (the one path that still changed the live site) is paused while dry-run is on.
+* New: first heuristic fills happen within ~10 minutes of activation (previously waited for the first 03:00 run); Settings → "Run now" executes in the background instead of timing out the page.
+* New: the setup wizard asks the two questions only the user can answer — orphan auto-link consent (it renders a Related: block on the public site) and the optional AI key — everything else runs on safe defaults.
+* Improved: AI output is length-clamped at word boundaries (snippets/titles), heuristic snippets decode entities and cut on word boundaries, Regenerate bypasses the response cache so a second click gives a fresh suggestion, and saved API keys can be removed from the UI.
+* Improved: Content page gained working pagination, an "All content" type filter matching the dashboard card counts, and row Generate now fills the snippet as well as the keyword.
+* Improved accessibility: modal focus trap + labelled dialogs, accessible names on toggle switches and help tips, correct nav semantics on tab bars, and ~120 admin JS strings are now translatable.
+* Improved security: per-post capability checks on media alt fill and orphan auto-link writes, sanitized redirect updates, budget-gated + rate-limited provider test calls.
+* Performance: bounded candidate queries, cached 404-rate and readability score components (readability is now a real Flesch sample instead of a hard-coded 100%), scan cache survives editor autosaves, and plugin CSS no longer bleeds into other admin screens.
 
 = 2.6.8 =
 * Fix: redirects to external domains actually arrive now. `wp_safe_redirect()` silently rewrote any cross-domain target to wp-admin (sending visitors to the login screen, and letting browsers cache that as the 301). The rule's saved target host is whitelisted at redirect time while keeping scheme validation.

@@ -104,11 +104,13 @@ class BPS_Optimizer {
 
         // Persist the map so the cron + future inline runs read the same thing.
         update_option('bps_opt_features', $features);
+        self::sync_legacy_mode($features);
 
         $split = self::split_features($features);
         // The inline queue only contains heuristic features (AI is cron-only — slow + tokens).
         $inline_features = array_fill_keys($split['inline'], 'heuristic');
-        $queue = self::build_queue($inline_features, $limit);
+        $capped = false;
+        $queue = self::build_queue($inline_features, $limit, $capped);
 
         // Stored as autoload=no — these are only read during an active run, never on
         // front-end pageviews. Storing them autoload=yes (the update_option default)
@@ -118,6 +120,7 @@ class BPS_Optimizer {
         add_option(self::QUEUE_OPT, $queue, '', 'no');
         add_option(self::STATE_OPT, [
             'started'      => current_time('mysql'),
+            'capped'       => $capped, // queue hit the per-run cap; JS tells the user to run again
             'total'        => count($queue),
             'done'         => 0,
             'failed'       => 0,
@@ -156,6 +159,7 @@ class BPS_Optimizer {
             ];
         }
         update_option('bps_opt_features', $features);
+        self::sync_legacy_mode($features);
 
         $split = self::split_features($features);
         if (!empty($split['scheduled'])) {
@@ -169,6 +173,16 @@ class BPS_Optimizer {
             'inline'    => $split['inline'],
             'next_run'  => wp_next_scheduled('binaryph_ai_seo_cron_hook'),
         ];
+    }
+
+    /**
+     * Keeps the legacy blanket mode (`bps_optimizer_ai_mode`) in step with the per-feature
+     * map. The metabox and Content-page Generate buttons read the legacy option (via
+     * bpsCore.opt_mode) — without this sync, flipping the dashboard AI toggle never made
+     * per-post generation use AI.
+     */
+    private static function sync_legacy_mode(array $features) {
+        update_option('bps_optimizer_ai_mode', self::has_ai_feature($features) ? 'ai' : 'heuristic');
     }
 
     /**
@@ -252,8 +266,18 @@ class BPS_Optimizer {
             return ['item' => null, 'items' => [], 'state' => self::status()];
         }
 
+        // Soft mutex: two dashboard tabs polling /step would both slice the same batch and
+        // double-process it. A contended tab gets an empty response and simply polls again.
+        if (get_transient('bps_optimize_step_lock')) {
+            return ['item' => null, 'items' => [], 'state' => self::status()];
+        }
+        set_transient('bps_optimize_step_lock', 1, 30);
+
         $queue = get_option(self::QUEUE_OPT, []);
-        if (empty($queue)) return ['item' => null, 'items' => [], 'state' => self::status()];
+        if (empty($queue)) {
+            delete_transient('bps_optimize_step_lock');
+            return ['item' => null, 'items' => [], 'state' => self::status()];
+        }
 
         // Slice the batch off the queue and persist the advanced queue BEFORE processing. If
         // a fatal hits during process_item, those items count as attempted (not retried infinitely).
@@ -270,11 +294,13 @@ class BPS_Optimizer {
         if ($autolink_active) BPS_Orphan_Autolink::suspend_cache_bust(true);
 
         $processed = [];
+        $done_inc = 0;
+        $failed_inc = 0;
         foreach ($batch as $item) {
             $result = self::process_item($item);
             $processed[] = array_merge($item, $result);
-            $state['done'] = ($state['done'] ?? 0) + 1;
-            if (!$result['ok']) $state['failed'] = ($state['failed'] ?? 0) + 1;
+            $done_inc++;
+            if (!$result['ok']) $failed_inc++;
         }
 
         if ($autolink_active) {
@@ -282,6 +308,12 @@ class BPS_Optimizer {
             if (class_exists('BPS_Orphan_Detector')) BPS_Orphan_Detector::invalidate();
         }
 
+        // Re-read state before writing: a pause/cancel request that landed while this
+        // batch was processing lives in the DB, not in our pre-batch snapshot — writing
+        // the snapshot back would silently clear the user's pause/cancel flag.
+        $state = get_option(self::STATE_OPT, []);
+        $state['done']   = ($state['done'] ?? 0) + $done_inc;
+        $state['failed'] = ($state['failed'] ?? 0) + $failed_inc;
         if (count($remaining_queue) === 0) {
             $state['finished'] = current_time('mysql');
             $state['score_after'] = BPS_Score::compute();
@@ -308,8 +340,9 @@ class BPS_Optimizer {
      * Features set to 'off' are skipped. Orphans get one item per orphan post.
      *
      * @param array<string,string>|string $features_map Map or legacy mode string.
+     * @param bool                         $capped       Out: true when the queue hit the per-run cap.
      */
-    private static function build_queue($features_map, $limit = null) {
+    private static function build_queue($features_map, $limit = null, &$capped = false) {
         // Legacy: string $scope was 'all'; we accept that and treat it as all-heuristic.
         if (!is_array($features_map)) {
             $features_map = array_fill_keys(self::FEATURES, 'heuristic');
@@ -339,7 +372,7 @@ class BPS_Optimizer {
 
             foreach ($types as $t) {
                 foreach (binaryph_ai_seo_get_posts_without_keywords($t, false, true) as $p) {
-                    if (count($queue) >= $hard_cap) return $queue;
+                    if (count($queue) >= $hard_cap) { $capped = true; return $queue; }
                     $missing = self::missing_fields($p->ID);
                     // Filter to fields the user actually opted into.
                     $missing = array_values(array_filter($missing, function ($field) use ($features_map) {
@@ -368,14 +401,14 @@ class BPS_Optimizer {
             $orphans = BPS_Orphan_Detector::find(2000);
             $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
             foreach ($orphans as $o) {
-                if (count($queue) >= $hard_cap) return $queue;
+                if (count($queue) >= $hard_cap) { $capped = true; return $queue; }
                 // Don't reprocess an orphan whose suggestions were cached recently in this mode —
                 // EXCEPT when autolink is on, because we need to (re)wire `_bps_autolink_targets`
                 // even when the suggestions themselves are already cached. process_orphan_item
                 // detects fresh cache and skips the AI call but still writes targets.
                 $cached = get_post_meta((int) $o['id'], '_bps_orphan_suggestions', true);
                 if (is_array($cached) && ($cached['mode'] ?? '') === $orphan_mode
-                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS) {
+                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < BPS_Orphan_Detector::SUGGESTION_TTL) {
                     // If autolink is ON, we only skip if the cache was built when autolink was ON
                     // (meaning we already tried to wire it and failed).
                     if (!$autolink_on || !empty($cached['autolink_attempted'])) {
@@ -397,11 +430,20 @@ class BPS_Optimizer {
     private static function missing_fields($post_id) {
         $missing = [];
         $a = BPS_Adapter_Factory::primary();
-        if ($a->get_focus_kw($post_id) === '')   $missing[] = 'focus_kw';
-        if ($a->get_meta_desc($post_id) === '')  $missing[] = 'meta_desc';
-        if ($a->get_seo_title($post_id) === '')  $missing[] = 'seo_title';
+        // In dry-run mode a staged _bps_proposed_* value counts as filled — otherwise every
+        // run re-generates (and re-bills) the same posts while their values sit staged.
+        $dry = get_option('bps_dry_run_mode', '0') === '1';
+        $staged = function ($field) use ($dry, $post_id) {
+            return $dry && get_post_meta($post_id, '_bps_proposed_' . $field, true) !== '';
+        };
+        if ($a->get_focus_kw($post_id) === ''  && !$staged('focus_kw'))  $missing[] = 'focus_kw';
+        if ($a->get_meta_desc($post_id) === '' && !$staged('meta_desc')) $missing[] = 'meta_desc';
+        if ($a->get_seo_title($post_id) === '' && !$staged('seo_title')) $missing[] = 'seo_title';
         $thumb = get_post_thumbnail_id($post_id);
-        if ($thumb && empty(get_post_meta($thumb, '_wp_attachment_image_alt', true))) $missing[] = 'image_alt';
+        if ($thumb && empty(get_post_meta($thumb, '_wp_attachment_image_alt', true))
+            && !($dry && get_post_meta($thumb, '_bps_proposed_image_alt', true) !== '')) {
+            $missing[] = 'image_alt';
+        }
         return $missing;
     }
 
@@ -431,17 +473,24 @@ class BPS_Optimizer {
         $platform = get_option('bps_default_ai', 'pollinations');
         $changed = [];
 
+        // Every AI branch falls back to the heuristic when the provider chain yields
+        // nothing — an AI failure must never leave a field empty that the heuristic
+        // could have filled (same contract as the cron worker).
         $kw = bps_get_field($post_id, 'focus_kw');
         if (in_array('focus_kw', $fields, true) && $kw === '') {
             $kw = ($mode_for('focus_kw') === 'ai')
                 ? binaryph_ai_seo_get_focus_keywords($title, $platform)
                 : self::heuristic_focus_kw($title);
+            if ($kw === '' && $mode_for('focus_kw') === 'ai') {
+                $kw = self::heuristic_focus_kw($title);
+            }
             if ($kw !== '') { bps_set_field($post_id, 'focus_kw', $kw, 'optimizer'); $changed[] = 'keyword'; }
         }
 
         if (in_array('meta_desc', $fields, true) && bps_get_field($post_id, 'meta_desc') === '') {
             if ($mode_for('meta_desc') === 'ai' && $kw !== '') {
                 $desc = binaryph_ai_seo_get_meta_description($title, $kw, $platform);
+                if ($desc === '') $desc = self::heuristic_meta_desc($post_id);
             } else {
                 $desc = self::heuristic_meta_desc($post_id);
             }
@@ -452,6 +501,7 @@ class BPS_Optimizer {
             $stmode = $mode_for('seo_title');
             if ($stmode === 'ai' && $kw !== '') {
                 $st = bps_get_seo_title($title, $kw, $platform);
+                if ($st === '') $st = self::heuristic_seo_title($post_id, $title);
             } else {
                 $st = self::heuristic_seo_title($post_id, $title);
             }
@@ -498,7 +548,7 @@ class BPS_Optimizer {
         $sugs = null;
         $cached = get_post_meta($post_id, '_bps_orphan_suggestions', true);
         $cache_fresh = is_array($cached) && ($cached['mode'] ?? '') === $mode
-            && !empty($cached['ts']) && (time() - (int) $cached['ts']) < DAY_IN_SECONDS
+            && !empty($cached['ts']) && (time() - (int) $cached['ts']) < BPS_Orphan_Detector::SUGGESTION_TTL
             && is_array($cached['suggestions'] ?? null);
         if ($cache_fresh) {
             // Only the HEURISTIC cache needs re-fetching when autolink is newly on: its list
@@ -519,6 +569,13 @@ class BPS_Optimizer {
                 ? BPS_AI_Helpers::internal_link_suggestions($post_id)
                 : BPS_Orphan_Detector::similar_pages($post_id, $autolink_on ? 50 : 5);
             $sugs = is_array($sugs) ? array_values($sugs) : [];
+            if (empty($sugs) && $mode === 'ai') {
+                // AI yielded nothing — heuristic fallback so the orphan still gets
+                // suggestions (and gets wired when autolink is on) instead of caching
+                // an empty list for 24h. Cache keeps mode 'ai' so the next refresh
+                // retries the provider.
+                $sugs = array_values((array) BPS_Orphan_Detector::similar_pages($post_id, $autolink_on ? 50 : 5));
+            }
             update_post_meta($post_id, '_bps_orphan_suggestions', [
                 'ts'          => time(),
                 'mode'        => $mode,
@@ -613,7 +670,10 @@ class BPS_Optimizer {
     }
 
     /**
-     * Meta description from post excerpt, falling back to first ~155 chars of stripped content.
+     * Meta description from post excerpt, falling back to first ~155 chars of stripped
+     * content, then to the post title (page-builder posts often have empty post_content).
+     * Entities are decoded (&amp; → &) and the cut lands on a word boundary — a mid-word
+     * chop looks broken in search results.
      */
     public static function heuristic_meta_desc($post_id) {
         $post = get_post($post_id);
@@ -624,15 +684,23 @@ class BPS_Optimizer {
             $content = preg_replace('/\s+/u', ' ', $content);
             $excerpt = trim((string) $content);
         }
+        if ($excerpt === '') {
+            $excerpt = trim(wp_strip_all_tags((string) $post->post_title));
+        }
+        $excerpt = wp_specialchars_decode($excerpt, ENT_QUOTES);
         $excerpt = preg_replace('/\s+/u', ' ', $excerpt);
         $excerpt = trim((string) $excerpt);
         if ($excerpt === '') return '';
-        if (function_exists('mb_substr')) return mb_substr($excerpt, 0, 155);
-        return substr($excerpt, 0, 155);
+        if (function_exists('bps_clamp_ai_length')) return bps_clamp_ai_length($excerpt, 155);
+        return function_exists('mb_substr') ? mb_substr($excerpt, 0, 155) : substr($excerpt, 0, 155);
     }
 
-    public static function preview($scope = 'all') {
-        $queue = self::build_queue($scope);
-        return $queue;
+    /**
+     * "See what will change first" — builds the same queue a real run would use, honoring
+     * the saved per-feature mode map (features set to 'off' are excluded). Earlier versions
+     * previewed an all-heuristic map, so the list disagreed with what Optimize actually did.
+     */
+    public static function preview($features = null) {
+        return self::build_queue(self::resolve_features(is_array($features) ? $features : null));
     }
 }
