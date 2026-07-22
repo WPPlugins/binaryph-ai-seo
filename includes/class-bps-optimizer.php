@@ -97,8 +97,8 @@ class BPS_Optimizer {
         if (self::has_ai_feature($features) && !bps_has_any_provider_configured()) {
             return [
                 'error' => 'no_provider',
-                'message' => __('AI mode needs an API key. Add one in Settings → AI Providers, or run without AI to use heuristics.', 'binaryph-ai-seo'),
-                'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=providers'),
+                'message' => __('AI mode needs an API key. Add one in Settings → AI & Search, or run without AI to use heuristics.', 'binaryph-ai-seo'),
+                'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=ai-search'),
             ];
         }
 
@@ -154,8 +154,8 @@ class BPS_Optimizer {
         if (self::has_ai_feature($features) && !bps_has_any_provider_configured()) {
             return [
                 'error' => 'no_provider',
-                'message' => __('AI mode needs an API key. Add one in Settings → AI Providers.', 'binaryph-ai-seo'),
-                'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=providers'),
+                'message' => __('AI mode needs an API key. Add one in Settings → AI & Search.', 'binaryph-ai-seo'),
+                'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=ai-search'),
             ];
         }
         update_option('bps_opt_features', $features);
@@ -228,7 +228,7 @@ class BPS_Optimizer {
         return $s;
     }
 
-    public static function pause()  { $s = get_option(self::STATE_OPT, []); $s['paused'] = true;  update_option(self::STATE_OPT, $s); return self::status(); }
+    public static function pause() { $s = get_option(self::STATE_OPT, []); $s['paused'] = true;  update_option(self::STATE_OPT, $s); return self::status(); }
     public static function resume() { $s = get_option(self::STATE_OPT, []); $s['paused'] = false; update_option(self::STATE_OPT, $s); return self::status(); }
     public static function cancel() {
         // Mark state cancelled briefly so the JS can read it once, then clean up — leaving
@@ -470,7 +470,8 @@ class BPS_Optimizer {
         $mode_for = function ($field) use ($modes, $legacy_mode) {
             return $modes[$field] ?? $legacy_mode;
         };
-        $platform = get_option('bps_default_ai', 'pollinations');
+        // Null platform = the load balancer picks the provider per call.
+        $platform = null;
         $changed = [];
 
         // Every AI branch falls back to the heuristic when the provider chain yields

@@ -10,6 +10,9 @@ function binaryph_ai_seo_get_focus_keywords($title, $ai_platform = null, $opts =
         "Analyze this title and return ONE short SEO focus keyword (a single contiguous phrase, 1-5 words, taken from the title in original word order). Return ONLY the keyword. No quotes, no labels, no explanation.%s\n\nTitle: %s",
         $locale_hint, $title
     );
+    // Text features are search-eligible: providers whose search toggle is on get
+    // live SERP context (native grounding or injected results). Image alt never does.
+    if (!isset($opts['search_query'])) $opts['search_query'] = $title;
     return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 80);
 }
 
@@ -21,6 +24,7 @@ function binaryph_ai_seo_get_meta_description($title, $keyword, $ai_platform = n
         "Write a compelling meta description for an article titled \"%s\". Naturally include the keyword \"%s\". Maximum 155 characters. Return ONLY the description text. No quotes, no labels.%s",
         $title, $keyword, $locale_hint
     );
+    if (!isset($opts['search_query'])) $opts['search_query'] = trim($title . ' ' . $keyword);
     return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 160);
 }
 
@@ -32,6 +36,7 @@ function bps_get_seo_title($title, $keyword, $ai_platform = null, $opts = []) {
         "Write a click-worthy SEO title for an article currently titled \"%s\" with focus keyword \"%s\". Maximum 60 characters. Include the keyword near the start. Return ONLY the title text.%s",
         $title, $keyword, $locale_hint
     );
+    if (!isset($opts['search_query'])) $opts['search_query'] = trim($title . ' ' . $keyword);
     return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 70);
 }
 
@@ -68,11 +73,19 @@ function bps_locale_hint() {
 }
 
 /**
- * High-level AI dispatch with: cache, budget gate, fallback chain, response cleanup.
+ * High-level AI dispatch with: cache, budget gate, load-balanced provider chain with
+ * failover (BPS_AI_Router), per-provider search context, response cleanup.
  * Returns string (cleaned) or '' on hard failure.
  */
 function bps_call_ai($prompt, $platform = null, $opts = []) {
-    $cache_key = 'bps_ai_' . md5($prompt . '|' . ($opts['image_url'] ?? ''));
+    // Cache key includes a config version (bumped when routing/search settings change —
+    // the same prompt can legitimately produce different output under a new config) and
+    // the search query, since injected SERP context changes the effective prompt.
+    $cache_key = 'bps_ai_' . md5(
+        $prompt . '|' . ($opts['image_url'] ?? '')
+        . '|' . ($opts['search_query'] ?? '')
+        . '|v' . (int) get_option('bps_ai_cache_ver', 1)
+    );
     // opts.fresh bypasses the read side of the cache — used by the interactive
     // "Regenerate" buttons, where clicking again means "give me a DIFFERENT take",
     // not the same cached line for the next hour. The result is still written back.
@@ -106,7 +119,15 @@ function bps_call_ai($prompt, $platform = null, $opts = []) {
     return '';
 }
 
+/**
+ * Ordered provider chain for one call. Delegates to the load balancer (strategy,
+ * rotation, cooldown-aware failover). Signature kept for back-compat — third-party
+ * code that calls this still gets a plain array of provider ids.
+ */
 function bps_provider_chain($preferred = null) {
+    if (class_exists('BPS_AI_Router')) {
+        return BPS_AI_Router::chain($preferred);
+    }
     $chain_str = (string) get_option('bps_fallback_chain', 'pollinations,openrouter,gemini');
     $chain = array_values(array_filter(array_map('trim', explode(',', $chain_str))));
     if ($preferred) array_unshift($chain, $preferred);
@@ -115,29 +136,22 @@ function bps_provider_chain($preferred = null) {
 
 /**
  * True when at least one provider that the user might actually use is configured.
- * Considers (in order): the user's chosen default AI, every provider in the fallback chain,
- * and every known provider with a saved key. Ollama counts as configured because it is local.
+ * Checks the load-balancer pool first, then every registry provider with a usable
+ * key. Local providers (ollama) only count when deliberately enabled/chosen, so the
+ * dashboard AI toggles don't claim AI works on a site that never set anything up.
  */
 function bps_has_any_provider_configured() {
-    $candidates = [];
+    // Anything enabled in the load-balancer pool is a yes — pool() already filters to
+    // providers whose credentials (or local endpoint) are in place, and a key-less
+    // local provider in the pool was deliberately enabled by the user.
+    if (!empty(BPS_AI_Router::pool())) return true;
 
     $default = (string) get_option('bps_default_ai', '');
-    if ($default !== '') $candidates[] = $default;
-
-    foreach (bps_provider_chain() as $p) {
-        if (!in_array($p, $candidates, true)) $candidates[] = $p;
-    }
-
-    // Final sweep across every known provider so a user who configured (e.g.) Grok but
-    // didn't add it to default-or-chain still counts as configured.
-    foreach (['pollinations', 'gemini', 'openrouter', 'grok', 'ollama', 'openwebui'] as $p) {
-        if (!in_array($p, $candidates, true)) $candidates[] = $p;
-    }
-
-    foreach ($candidates as $p) {
-        if ($p === 'ollama' && $p === $default) return true; // user explicitly chose local
-        if ($p === 'ollama') continue; // don't auto-claim ollama unless user picked it
-
+    foreach (BPS_Providers::ids() as $p) {
+        if ($p === 'ollama') {
+            if ($p === $default) return true; // user explicitly chose local
+            continue; // don't auto-claim ollama otherwise
+        }
         $stored = get_option("bps_{$p}_api_key", '');
         if (!$stored) $stored = get_option("binaryph_ai_seo_{$p}_api_key", '');
         // A stored key only counts if it's usable: an encrypted blob that no
@@ -213,96 +227,75 @@ add_action('admin_notices', function () {
 });
 
 /**
- * Low-level provider call. Returns ['raw text'] on success, [] on failure.
+ * Low-level provider call, registry-driven (BPS_Providers). Returns ['raw text'] on
+ * success, [] on failure. Handles per-provider search decoration:
+ *  - native: gemini google_search tool / groq compound model swap / openrouter web plugin
+ *  - external: BPS_Search results prepended to the prompt (cached, so chain failover
+ *    doesn't repeat the search)
+ * Failures feed the router's cooldown so the load balancer routes around sick providers.
  */
 function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
-    $api_key_raw = get_option("bps_{$ai_platform}_api_key", '');
-    if (!$api_key_raw) {
-        // Backward compat with v1.x option names
-        $api_key_raw = get_option("binaryph_ai_seo_{$ai_platform}_api_key", '');
-    }
-    $api_key = $api_key_raw ? BPS_Crypto::decrypt($api_key_raw) : '';
-    // decrypt() returns non-prefixed values unchanged, so a falsy result for a
-    // non-empty raw value can only mean an encrypted blob that failed to open
-    // (salt rotation, migrated DB). Sending that ciphertext as the Bearer token
-    // would produce a misleading "provider rejected your key" — treat it as a
-    // missing key instead; decrypt() has flagged the undecryptable-keys notice.
-    if (!$api_key && $api_key_raw && !BPS_Crypto::is_encrypted($api_key_raw)) {
-        $api_key = $api_key_raw; // legacy plaintext
-    }
+    $def = BPS_Providers::get($ai_platform);
+    if (!$def) return [];
 
-    // Ollama runs locally and needs no key. Every other provider requires one.
-    // Only surface the admin notice when this provider was the *primary* — fallback-chain
-    // skips for missing keys are an expected/healthy state and shouldn't spam the UI.
-    if (empty($api_key) && $ai_platform !== 'ollama') {
-        $primary_provider = get_option('bps_default_ai', 'pollinations');
-        if ($ai_platform === $primary_provider) {
+    $api_key = BPS_Providers::api_key($ai_platform);
+
+    // Local providers need no key. Every other provider requires one. Only surface the
+    // admin notice when this provider was the *primary* — fallback-chain skips for
+    // missing keys are an expected/healthy state and shouldn't spam the UI.
+    if ($api_key === '' && !empty($def['needs_key'])) {
+        if ($ai_platform === get_option('bps_default_ai', 'pollinations')) {
             bps_remember_admin_notice(sprintf(
                 /* translators: %s: name of the AI provider (e.g. "gemini", "openrouter") */
-                __('No API key set for %s. Add one in Settings → AI Providers.', 'binaryph-ai-seo'),
+                __('No API key set for %s. Add one in Settings → AI & Search.', 'binaryph-ai-seo'),
                 $ai_platform
             ), 'warning');
         }
         return [];
     }
 
-    // The user-set custom model only applies to their PRIMARY provider. When the fallback chain
-    // routes a request to a different provider (e.g. Gemini → OpenRouter), pass empty so each
-    // provider's own default model kicks in — otherwise the secondary provider would be sent a
-    // model name it doesn't recognise and the whole chain would fail.
-    $primary_provider = get_option('bps_default_ai', 'pollinations');
-    $ai_model = ($ai_platform === $primary_provider) ? get_option('bps_ai_model', '') : '';
-    $endpoint = '';
-    $headers = ['Content-Type' => 'application/json'];
-    $body = '';
+    $model = BPS_Providers::model_for($ai_platform);
     $image_url = $opts['image_url'] ?? '';
 
-    switch ($ai_platform) {
-        case 'grok':
-            $model = $ai_model ?: 'grok-3-latest';
-            $endpoint = 'https://api.x.ai/v1/chat/completions';
-            $headers['Authorization'] = "Bearer $api_key";
-            $body = wp_json_encode(['model' => $model, 'messages' => [['role' => 'user', 'content' => $prompt]]]);
-            break;
+    // Image calls need a vision-capable model — skip the provider instead of burning a
+    // doomed request when the cached model list says the selected model can't see.
+    if ($image_url && !BPS_Providers::model_supports_vision($ai_platform, $model)) {
+        return [];
+    }
 
+    // ---- Search decoration ----
+    $search_query = trim((string) ($opts['search_query'] ?? ''));
+    $search_mode = ($search_query !== '' && class_exists('BPS_AI_Router')) ? BPS_AI_Router::search_mode($ai_platform) : '';
+    $native_kind = ($search_mode === 'native') ? BPS_Providers::supports_native_search($ai_platform) : '';
+    if ($search_mode === 'external') {
+        $results = BPS_Search::query($search_query);
+        if (!empty($results)) {
+            $prompt = BPS_Search::format_for_prompt($results, $search_query) . $prompt;
+        }
+    }
+
+    $endpoint = $def['endpoint'];
+    $headers = ['Content-Type' => 'application/json'];
+    $body = '';
+
+    switch ($def['family']) {
         case 'gemini':
-            $model = $ai_model ?: 'gemini-2.0-flash';
-            // FIX C1: Gemini requires ?key=... query string, NOT Bearer auth.
-            $endpoint = "https://generativelanguage.googleapis.com/v1beta/models/{$model}:generateContent?key=" . rawurlencode($api_key);
+            $endpoint = str_replace('{model}', rawurlencode($model), $endpoint);
+            // Header auth (current docs) rather than ?key= — keeps the key out of URL logs.
+            $headers['x-goog-api-key'] = $api_key;
             $parts = [['text' => $prompt]];
             if ($image_url && ($img_data = bps_fetch_image_base64($image_url))) {
                 $parts[] = ['inline_data' => ['mime_type' => $img_data['mime'], 'data' => $img_data['data']]];
             }
-            $body = wp_json_encode(['contents' => [['parts' => $parts]]]);
-            break;
-
-        case 'openrouter':
-            $model = $ai_model ?: 'deepseek/deepseek-r1-0528-qwen3-8b:free';
-            $endpoint = 'https://openrouter.ai/api/v1/chat/completions';
-            $headers['Authorization'] = "Bearer $api_key";
-            $headers['HTTP-Referer'] = home_url('/');
-            $headers['X-Title'] = get_bloginfo('name');
-            $content = $image_url
-                ? [['type' => 'text', 'text' => $prompt], ['type' => 'image_url', 'image_url' => ['url' => $image_url]]]
-                : $prompt;
-            $body = wp_json_encode(['model' => $model, 'messages' => [['role' => 'user', 'content' => $content]]]);
-            break;
-
-        case 'pollinations':
-            // Per https://gen.pollinations.ai/docs — base is gen.pollinations.ai, OpenAI-compatible chat at /v1/chat/completions.
-            // All generation now requires a key from https://enter.pollinations.ai (sk_ for server-side, pk_ for client).
-            $model = $ai_model ?: 'openai-fast';
-            $endpoint = 'https://gen.pollinations.ai/v1/chat/completions';
-            if ($api_key) $headers['Authorization'] = "Bearer $api_key";
-            $content = $image_url
-                ? [['type' => 'text', 'text' => $prompt], ['type' => 'image_url', 'image_url' => ['url' => $image_url]]]
-                : $prompt;
-            $body = wp_json_encode(['model' => $model, 'messages' => [['role' => 'user', 'content' => $content]]]);
+            $payload = ['contents' => [['parts' => $parts]]];
+            if ($native_kind === 'gemini_tool') {
+                // Server-side Google Search grounding; empty object = default config.
+                $payload['tools'] = [['google_search' => new stdClass()]];
+            }
+            $body = wp_json_encode($payload);
             break;
 
         case 'ollama':
-            $model = $ai_model ?: 'llama2';
-            $endpoint = 'http://localhost:11434/api/generate';
             $payload = ['model' => $model, 'prompt' => $prompt, 'stream' => false];
             if ($image_url && ($img_data = bps_fetch_image_base64($image_url))) {
                 $payload['images'] = [$img_data['data']];
@@ -310,26 +303,42 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             $body = wp_json_encode($payload);
             break;
 
-        case 'openwebui':
-            $instance_url = get_option('bps_openwebui_instance_url', get_option('binaryph_ai_seo_openwebui_instance_url', ''));
-            if (empty($instance_url)) return [];
-            $model = $ai_model ?: 'llama3.1';
-            $endpoint = rtrim($instance_url, '/') . '/api/chat/completions';
-            $headers['Authorization'] = "Bearer $api_key";
-            $body = wp_json_encode(['model' => $model, 'messages' => [['role' => 'user', 'content' => $prompt]]]);
-            break;
-
+        case 'openai':
         default:
-            return [];
+            if ($ai_platform === 'openwebui') {
+                $instance_url = get_option('bps_openwebui_instance_url', get_option('binaryph_ai_seo_openwebui_instance_url', ''));
+                if (empty($instance_url)) return [];
+                $endpoint = rtrim($instance_url, '/') . '/api/chat/completions';
+            }
+            if ($api_key !== '') $headers['Authorization'] = "Bearer $api_key";
+            if ($ai_platform === 'openrouter') {
+                $headers['HTTP-Referer'] = home_url('/');
+                $headers['X-Title'] = get_bloginfo('name');
+            }
+            $content = $image_url
+                ? [['type' => 'text', 'text' => $prompt], ['type' => 'image_url', 'image_url' => ['url' => $image_url]]]
+                : $prompt;
+            $payload = ['messages' => [['role' => 'user', 'content' => $content]]];
+            if ($native_kind === 'groq_compound') {
+                // Groq's built-in web search IS the compound system — the request routes
+                // through it instead of the selected model (no tool definitions needed).
+                $payload['model'] = 'groq/compound-mini';
+            } else {
+                $payload['model'] = $model;
+            }
+            if ($native_kind === 'openrouter_plugin') {
+                // Note: the web plugin bills per request even on ':free' models.
+                $payload['plugins'] = [['id' => 'web', 'max_results' => (int) BPS_Search::config()['results']]];
+            }
+            $body = wp_json_encode($payload);
+            break;
     }
 
-    $start = microtime(true);
     $response = wp_remote_post($endpoint, [
         'headers' => $headers,
         'body'    => $body,
         'timeout' => 30,
     ]);
-    $duration = microtime(true) - $start;
 
     if (is_wp_error($response)) {
         $msg = $response->get_error_message();
@@ -337,7 +346,8 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             error_log("[binaryph-ai-seo] {$ai_platform} request failed: $msg"); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
         }
         bps_remember_admin_notice("$ai_platform: $msg", 'error');
-        bps_log_ai_call($ai_platform, $ai_model ?? '', 0, 0, 0, false);
+        bps_log_ai_call($ai_platform, $model, 0, 0, 0, false);
+        if (class_exists('BPS_AI_Router')) BPS_AI_Router::record_failure($ai_platform);
         return [];
     }
 
@@ -358,7 +368,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
         }
         if ($code === 401 || $code === 403) {
             /* translators: 1: AI provider name; 2: detailed error message returned by the provider */
-            $msg = sprintf(__('%1$s rejected the API key (%2$s). Check Settings → AI Providers.', 'binaryph-ai-seo'), $ai_platform, $msg);
+            $msg = sprintf(__('%1$s rejected the API key (%2$s). Check Settings → AI & Search.', 'binaryph-ai-seo'), $ai_platform, $msg);
         } elseif ($code === 402) {
             /* translators: %s: AI provider name */
             $msg = sprintf(__('%s reports insufficient balance. Top up at the provider dashboard.', 'binaryph-ai-seo'), $ai_platform);
@@ -367,7 +377,13 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             $msg = sprintf(__('%1$s error: %2$s', 'binaryph-ai-seo'), $ai_platform, $msg);
         }
         bps_remember_admin_notice($msg, 'error');
-        bps_log_ai_call($ai_platform, $ai_model ?? '', 0, 0, 0, false);
+        bps_log_ai_call($ai_platform, $model, 0, 0, 0, false);
+        if (class_exists('BPS_AI_Router')) {
+            // 429s carry Retry-After; honoring it makes the cooldown match the
+            // provider's own back-off expectation instead of a blind default.
+            $retry_after = ($code === 429) ? (int) wp_remote_retrieve_header($response, 'retry-after') : 0;
+            BPS_AI_Router::record_failure($ai_platform, $retry_after);
+        }
         return [];
     }
 
@@ -376,17 +392,16 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     $prompt_tokens = 0;
     $completion_tokens = 0;
 
-    switch ($ai_platform) {
-        case 'grok':
-        case 'openwebui':
-        case 'openrouter':
-        case 'pollinations':
-            $text = $data['choices'][0]['message']['content'] ?? '';
-            $prompt_tokens = $data['usage']['prompt_tokens'] ?? 0;
-            $completion_tokens = $data['usage']['completion_tokens'] ?? 0;
-            break;
+    switch ($def['family']) {
         case 'gemini':
-            $text = $data['candidates'][0]['content']['parts'][0]['text'] ?? '';
+            // parts is a repeated field — grounded (google_search) responses routinely
+            // split the answer across several text parts; reading only parts[0] silently
+            // truncates. Thought-summary parts (thinking models) are skipped.
+            $text = '';
+            foreach ((array) ($data['candidates'][0]['content']['parts'] ?? []) as $part) {
+                if (!empty($part['thought'])) continue;
+                if (isset($part['text'])) $text .= $part['text'];
+            }
             $prompt_tokens = $data['usageMetadata']['promptTokenCount'] ?? 0;
             $completion_tokens = $data['usageMetadata']['candidatesTokenCount'] ?? 0;
             break;
@@ -395,15 +410,34 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             $prompt_tokens = $data['prompt_eval_count'] ?? 0;
             $completion_tokens = $data['eval_count'] ?? 0;
             break;
+        default: // openai family
+            $text = $data['choices'][0]['message']['content'] ?? '';
+            // Grounded Gemini-style multi-part answers don't exist here, but some
+            // OpenAI-compatible providers return content as an array of parts.
+            if (is_array($text)) {
+                $joined = '';
+                foreach ($text as $part) {
+                    if (is_array($part) && ($part['type'] ?? '') === 'text') $joined .= (string) ($part['text'] ?? '');
+                    elseif (is_string($part)) $joined .= $part;
+                }
+                $text = $joined;
+            }
+            $prompt_tokens = $data['usage']['prompt_tokens'] ?? 0;
+            $completion_tokens = $data['usage']['completion_tokens'] ?? 0;
+            break;
     }
 
-    if ($text === '') {
-        bps_log_ai_call($ai_platform, $ai_model ?? '', $prompt_tokens, $completion_tokens, 0, false);
+    if (!is_string($text) || $text === '') {
+        bps_log_ai_call($ai_platform, $model, $prompt_tokens, $completion_tokens, 0, false);
         return [];
     }
 
-    $cost = bps_estimate_cost($ai_platform, $ai_model ?? '', $prompt_tokens, $completion_tokens);
-    bps_log_ai_call($ai_platform, $ai_model ?? '', $prompt_tokens, $completion_tokens, $cost, true);
+    $cost = bps_estimate_cost($ai_platform, $model, $prompt_tokens, $completion_tokens);
+    // The OpenRouter web plugin bills ~$0.005 per request even on ':free' models —
+    // without this surcharge the monthly budget gate could never see that spend.
+    if ($native_kind === 'openrouter_plugin') $cost += 0.5;
+    bps_log_ai_call($ai_platform, $model, $prompt_tokens, $completion_tokens, $cost, true);
+    if (class_exists('BPS_AI_Router')) BPS_AI_Router::record_success($ai_platform);
 
     return [$text];
 }
@@ -423,18 +457,28 @@ function bps_fetch_image_base64($url) {
  */
 function bps_price_per_1k($provider, $model) {
     $table = [
-        'gemini'    => ['gemini-2.0-flash' => ['in' => 0.0075, 'out' => 0.030], 'default' => ['in' => 0.05, 'out' => 0.15]],
+        'gemini'    => ['gemini-2.0-flash' => ['in' => 0.0075, 'out' => 0.030], 'gemini-2.5-flash' => ['in' => 0.0075, 'out' => 0.030], 'default' => ['in' => 0.05, 'out' => 0.15]],
         'grok'      => ['default' => ['in' => 0.20, 'out' => 1.50]],
         'openrouter' => ['default' => ['in' => 0.05, 'out' => 0.10]],
         // Pollinations is paid-tier as of 2025 (`enter.pollinations.ai`); leaving this at
         // zero meant the monthly budget cap could never trip on Pollinations usage.
         // Conservative ballpark — users can override via the `bps_price_per_1k` filter.
         'pollinations' => ['default' => ['in' => 0.05, 'out' => 0.10]],
+        // Groq/Cerebras/Mistral all have genuinely free rate-limited tiers, which is the
+        // configuration this plugin targets — the budget gate shouldn't count them.
+        // Users on paid plans can override via the filter below.
+        'groq'      => ['default' => ['in' => 0, 'out' => 0]],
+        'cerebras'  => ['default' => ['in' => 0, 'out' => 0]],
+        'mistral'   => ['default' => ['in' => 0, 'out' => 0]],
         'ollama'    => ['default' => ['in' => 0, 'out' => 0]],
         'openwebui' => ['default' => ['in' => 0, 'out' => 0]],
     ];
     $row = $table[$provider]['default'] ?? ['in' => 0, 'out' => 0];
     if (!empty($table[$provider][$model])) $row = $table[$provider][$model];
+    // Free ':free' OpenRouter variants cost nothing regardless of the provider default.
+    if ($provider === 'openrouter' && substr((string) $model, -5) === ':free') {
+        $row = ['in' => 0, 'out' => 0];
+    }
     return apply_filters('bps_price_per_1k', $row, $provider, $model);
 }
 
@@ -461,4 +505,3 @@ function bps_log_ai_call($provider, $model, $pt, $ct, $cents, $success) {
         'created_at' => current_time('mysql'),
     ]);
 }
-

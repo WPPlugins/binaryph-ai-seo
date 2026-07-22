@@ -32,7 +32,7 @@ class BPS_Crypto {
         if (!self::available()) return $plaintext;
         try {
             $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
-            $cipher = sodium_crypto_secretbox((string)$plaintext, $nonce, self::key());
+            $cipher = sodium_crypto_secretbox((string) $plaintext, $nonce, self::key());
             return self::PREFIX . base64_encode($nonce . $cipher);
         } catch (Throwable $e) {
             return $plaintext;
@@ -79,6 +79,8 @@ class BPS_Crypto {
         $keys = [
             'bps_grok_api_key', 'bps_gemini_api_key', 'bps_openrouter_api_key',
             'bps_ollama_api_key', 'bps_openwebui_api_key', 'bps_pollinations_api_key',
+            'bps_groq_api_key', 'bps_cerebras_api_key', 'bps_mistral_api_key',
+            'bps_brave_api_key', 'bps_google_pse_api_key',
         ];
         foreach ($keys as $k) {
             $v = get_option($k, '');
@@ -99,7 +101,7 @@ class BPS_Crypto {
     public static function undecryptable_warning() {
         if (!current_user_can('manage_options')) return;
         echo '<div class="notice notice-error"><p><strong>BinaryPH AI SEO:</strong> ';
-        echo esc_html__('Previously-encrypted API keys cannot be read because libsodium is no longer available. Re-enter your provider keys in Settings → AI Providers, or restore libsodium on the server.', 'binaryph-ai-seo');
+        echo esc_html__('Previously-encrypted API keys cannot be read because libsodium is no longer available. Re-enter your provider keys in Settings → AI & Search, or restore libsodium on the server.', 'binaryph-ai-seo');
         echo '</p></div>';
     }
 }

@@ -12,7 +12,7 @@ if (!defined('ABSPATH')) exit;
 
 if (!function_exists('binaryph_ai_seo_api_settings_page')) {
     function binaryph_ai_seo_api_settings_page() {
-        wp_safe_redirect(admin_url('admin.php?page=binaryph-seo-settings&tab=providers'));
+        wp_safe_redirect(admin_url('admin.php?page=binaryph-seo-settings&tab=ai-search'));
         exit;
     }
 }

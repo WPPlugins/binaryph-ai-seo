@@ -249,7 +249,7 @@
         var hasProvider = !!core.has_provider;
         var clickMax = Math.max(1, Math.min(2000, parseInt(core.click_max, 10) || 50));
         var schedMax = Math.max(1, Math.min(200, parseInt(core.sched_max, 10) || 10));
-        var providerUrl = core.providers_url || ((core.admin_url || '/wp-admin/') + 'admin.php?page=binaryph-seo-settings&tab=providers');
+        var providerUrl = core.providers_url || ((core.admin_url || '/wp-admin/') + 'admin.php?page=binaryph-seo-settings&tab=ai-search');
         var counts = {
             focus_kw:  parseInt(btn.dataset.missingKw || '0', 10),
             meta_desc: parseInt(btn.dataset.missingDesc || '0', 10),
@@ -487,10 +487,10 @@
                 BPS.modal({
                     title: 'Add an AI provider first',
                     body: '<p>You need a configured AI provider before turning AI mode on. Most providers offer a free tier — we have a list with sign-up links.</p>',
-                    okLabel: 'Open AI Providers',
+                    okLabel: 'Open AI & Search',
                     cancelLabel: 'Not now',
                     onOk: function (close) {
-                        var url = (window.bpsCore && window.bpsCore.providers_url) || ((window.bpsCore && window.bpsCore.admin_url) || '/wp-admin/') + 'admin.php?page=binaryph-seo-settings&tab=providers';
+                        var url = (window.bpsCore && window.bpsCore.providers_url) || ((window.bpsCore && window.bpsCore.admin_url) || '/wp-admin/') + 'admin.php?page=binaryph-seo-settings&tab=ai-search';
                         window.location.href = url;
                         close(true);
                     },

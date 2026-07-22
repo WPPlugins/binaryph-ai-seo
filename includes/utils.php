@@ -72,10 +72,18 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
         )";
     }
 
+    // Posts the cron flagged unfillable (empty/stopword-only titles — see the
+    // needs-manual logic in bps_run_automation) are excluded so they stop re-burning
+    // AI calls on every run. Editing the post clears the flag and re-includes it.
+    $needs_manual = " AND NOT EXISTS (
+        SELECT 1 FROM {$wpdb->postmeta} pm_nm
+        WHERE pm_nm.post_id = p.ID AND pm_nm.meta_key = '_bps_needs_manual' AND pm_nm.meta_value <> ''
+    )";
+
     // $where_cond is built above from hard-coded SQL fragments + esc_sql'd meta key whitelists; safe-by-construction.
     // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
     $post_ids = $wpdb->get_col($wpdb->prepare(
-        "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status = 'publish' AND ($where_cond) ORDER BY p.ID DESC LIMIT %d",
+        "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status = 'publish' AND ($where_cond)$needs_manual ORDER BY p.ID DESC LIMIT %d",
         $post_type,
         $limit
     ));

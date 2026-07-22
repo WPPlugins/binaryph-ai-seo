@@ -6,7 +6,7 @@ if (!defined('ABSPATH')) exit;
 /**
  * Thin AI feature helpers — build prompts and dispatch through bps_call_ai().
  * All features here run on the user's own AI account via the provider configured
- * under Settings → AI Providers.
+ * under Settings → AI & Search.
  */
 class BPS_AI_Helpers {
 
@@ -25,9 +25,10 @@ class BPS_AI_Helpers {
      */
     private static function call($prompt, $max_tokens = 600) {
         unset($max_tokens);
-        $platform = get_option('bps_default_ai', 'pollinations');
         if (function_exists('bps_call_ai')) {
-            $r = bps_call_ai($prompt, $platform);
+            // Null platform = the load balancer picks per call. Pinning to
+            // bps_default_ai here used to bypass the rotation for every helper feature.
+            $r = bps_call_ai($prompt, null);
             return is_string($r) ? $r : '';
         }
         return '';
@@ -60,8 +61,8 @@ class BPS_AI_Helpers {
         if (!$json || empty($json['faqs']) || !is_array($json['faqs'])) return [];
         $out = [];
         foreach ($json['faqs'] as $f) {
-            $q = trim((string)($f['q'] ?? ''));
-            $a = trim((string)($f['a'] ?? ''));
+            $q = trim((string) ($f['q'] ?? ''));
+            $a = trim((string) ($f['a'] ?? ''));
             if ($q !== '' && $a !== '') $out[] = ['q' => $q, 'a' => $a];
         }
         return array_slice($out, 0, 8);
@@ -112,7 +113,7 @@ class BPS_AI_Helpers {
         if (is_array($json) && isset($json['score'])) {
             return [
                 'score' => max(0, min(100, (int) $json['score'])),
-                'tips'  => array_slice(array_map('strval', (array)($json['tips'] ?? [])), 0, 5),
+                'tips'  => array_slice(array_map('strval', (array) ($json['tips'] ?? [])), 0, 5),
                 'flesch' => $score,
             ];
         }
@@ -195,15 +196,15 @@ class BPS_AI_Helpers {
         foreach ($candidates as $c) $by_id[(int) $c->ID] = $c;
         $out = [];
         foreach ($json['links'] as $l) {
-            $id = (int)($l['id'] ?? 0);
+            $id = (int) ($l['id'] ?? 0);
             if (!$id || $id === (int) $post_id || !isset($by_id[$id])) continue;
             $url = get_permalink($id);
             if (!$url) continue;
             $out[] = [
                 'id'     => $id,
                 'title'  => (string) $by_id[$id]->post_title,
-                'anchor' => (string)($l['anchor'] ?? ''),
-                'reason' => (string)($l['reason'] ?? ''),
+                'anchor' => (string) ($l['anchor'] ?? ''),
+                'reason' => (string) ($l['reason'] ?? ''),
                 'url'    => $url,
             ];
         }

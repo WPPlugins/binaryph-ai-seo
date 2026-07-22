@@ -4,6 +4,20 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Page_Dashboard {
+
+    /**
+     * Posts the automation flagged as unfillable (see cron.php needs-manual logic).
+     * Cheap COUNT over one meta key; explains why stat-card counts can stay nonzero
+     * even with every automation feature on.
+     */
+    private static function needs_manual_count() {
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        return (int) $wpdb->get_var(
+            "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_bps_needs_manual' AND meta_value <> ''"
+        );
+    }
+
     public static function render() {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
 
@@ -188,7 +202,7 @@ class BPS_Page_Dashboard {
                                 <?php /* translators: %d: weight value of this score component (0-100) */ ?>
                                 <li title="<?php echo esc_attr(sprintf(__('Weight: %d', 'binaryph-ai-seo'), $c['weight'])); ?>">
                                     <span style="min-width:160px"><?php echo esc_html($c['label']); ?></span>
-                                    <span class="bps-score-bar"><div style="width: <?php echo (int)$pct; ?>%"></div></span>
+                                    <span class="bps-score-bar"><div style="width: <?php echo (int) $pct; ?>%"></div></span>
                                     <span class="bps-pill" data-state="<?php echo $pct >= 80 ? 'saved' : ($pct >= 50 ? 'idle' : 'failed'); ?>"><?php echo (int) $pct; ?>%</span>
                                 </li>
                             <?php endforeach; ?>
@@ -199,20 +213,56 @@ class BPS_Page_Dashboard {
                 <div class="bps-col-4">
                     <div class="bps-card">
                         <h2><?php esc_html_e('Last automation run', 'binaryph-ai-seo'); ?></h2>
-                        <?php if ($last_run): ?>
-                            <p><strong><?php echo esc_html($last_run['time'] ?? ''); ?></strong></p>
+                        <?php if ($last_run):
+                            $run_status = $last_run['status'] ?? '';
+                            $status_labels = [
+                                'running'   => ['idle',   __('In progress…', 'binaryph-ai-seo')],
+                                'partial'   => ['failed', __('Interrupted (host timeout suspected) — the next run continues where this one stopped', 'binaryph-ai-seo')],
+                                'truncated' => ['saved',  __('Stopped at the time limit — remaining items roll into the next run', 'binaryph-ai-seo')],
+                            ];
+                        ?>
+                            <p><strong><?php echo esc_html($last_run['time'] ?? ''); ?></strong>
+                                <span class="bps-card-meta"> · <?php echo esc_html($last_run['context'] ?? 'cron'); ?></span></p>
+                            <?php if (isset($status_labels[$run_status])): ?>
+                                <p><span class="bps-pill" data-state="<?php echo esc_attr($status_labels[$run_status][0]); ?>"><?php echo esc_html($status_labels[$run_status][1]); ?></span></p>
+                            <?php endif; ?>
                             <?php /* translators: 1: number of items processed; 2: number of AI API calls made */ ?>
                             <p><?php echo esc_html(sprintf(__('Processed: %1$d · API calls: %2$d', 'binaryph-ai-seo'), $last_run['processed'] ?? 0, $last_run['calls'] ?? 0)); ?></p>
                             <?php if (!empty($last_run['fallbacks'])): ?>
                                 <p style="color:var(--bps-warning)"><?php
                                     /* translators: %d: number of AI calls that returned nothing and were replaced by heuristics */
-                                    echo esc_html(sprintf(_n('%d AI call returned nothing — the heuristic filled in instead. Check Settings → AI Providers.', '%d AI calls returned nothing — heuristics filled in instead. Check Settings → AI Providers.', (int) $last_run['fallbacks'], 'binaryph-ai-seo'), (int) $last_run['fallbacks']));
+                                    echo esc_html(sprintf(_n('%d AI call returned nothing — the heuristic filled in instead. Check Settings → AI & Search.', '%d AI calls returned nothing — heuristics filled in instead. Check Settings → AI & Search.', (int) $last_run['fallbacks'], 'binaryph-ai-seo'), (int) $last_run['fallbacks']));
                                 ?></p>
                             <?php endif; ?>
-                            <?php /* translators: 1: SEO score before this run; 2: SEO score after this run */ ?>
-                            <p><?php echo esc_html(sprintf(__('Score: %1$d → %2$d', 'binaryph-ai-seo'), $last_run['score_before'] ?? 0, $last_run['score_after'] ?? 0)); ?></p>
+                            <?php // Interrupted runs never computed score_after — showing "X → 0" would read as a catastrophe. ?>
+                            <?php if (!in_array($run_status, ['running', 'partial'], true)): ?>
+                                <?php /* translators: 1: SEO score before this run; 2: SEO score after this run */ ?>
+                                <p><?php echo esc_html(sprintf(__('Score: %1$d → %2$d', 'binaryph-ai-seo'), $last_run['score_before'] ?? 0, $last_run['score_after'] ?? 0)); ?></p>
+                            <?php endif; ?>
                         <?php else: ?>
                             <p class="bps-card-meta"><?php esc_html_e('No automation has run yet.', 'binaryph-ai-seo'); ?></p>
+                        <?php endif; ?>
+                        <?php
+                        $next_ts = wp_next_scheduled('binaryph_ai_seo_cron_hook');
+                        if (get_option('bps_schedule_enabled', '0') === '1' && $next_ts):
+                            if ($next_ts < time()): ?>
+                                <p style="color:var(--bps-warning)"><?php
+                                    /* translators: %s: how long the scheduled run is overdue, e.g. "3 hours" */
+                                    echo esc_html(sprintf(__('Next run is overdue by %s — WP-Cron only fires when the site gets traffic. Low-traffic sites need a real server cron hitting wp-cron.php.', 'binaryph-ai-seo'), human_time_diff($next_ts, time())));
+                                ?></p>
+                            <?php else: ?>
+                                <p class="bps-card-meta"><?php
+                                    /* translators: %s: human-readable time until the next run, e.g. "3 hours" */
+                                    echo esc_html(sprintf(__('Next run in %s.', 'binaryph-ai-seo'), human_time_diff(time(), $next_ts)));
+                                ?></p>
+                            <?php endif;
+                        endif;
+                        $needs_manual = self::needs_manual_count();
+                        if ($needs_manual > 0): ?>
+                            <p style="color:var(--bps-warning)"><?php
+                                /* translators: %d: number of posts automation could not fill (empty/stopword titles) */
+                                echo esc_html(sprintf(_n('%d post needs manual attention — automation could not generate anything from its title. Edit the post to retry.', '%d posts need manual attention — automation could not generate anything from their titles. Edit them to retry.', $needs_manual, 'binaryph-ai-seo'), $needs_manual));
+                            ?></p>
                         <?php endif; ?>
                         <p style="margin-top:16px"><a class="bps-btn" href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-audit')); ?>"><?php esc_html_e('View audit log', 'binaryph-ai-seo'); ?></a></p>
                     </div>

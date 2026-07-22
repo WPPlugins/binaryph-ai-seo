@@ -47,7 +47,7 @@ class BPS_Page_Media {
                     <?php
                     $saved_mode = get_option('bps_media_alt_ai_mode', 'heuristic');
                     $has_provider = function_exists('bps_has_any_provider_configured') ? bps_has_any_provider_configured() : false;
-                    $providers_url = admin_url('admin.php?page=binaryph-seo-settings&tab=providers');
+                    $providers_url = admin_url('admin.php?page=binaryph-seo-settings&tab=ai-search');
                     ?>
                     <div class="bps-form-row" style="margin-top:0">
                         <label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;margin-bottom:8px">

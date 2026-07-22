@@ -14,6 +14,36 @@ class BPS_Presets {
             'bps_default_ai'                  => 'pollinations',
             'bps_ai_model'                    => '',
             'bps_fallback_chain'              => 'pollinations,openrouter,gemini',
+            // AI load balancer (v2.8): free-tier providers enabled by default — pool()
+            // filters out anything without a saved key, so this is aspirational until
+            // the user adds credentials. Strategy prefers free-effective providers.
+            'bps_lb_ai'                       => [
+                'strategy'  => 'free_first',
+                'providers' => [
+                    ['id' => 'groq',         'enabled' => true,  'search' => 'off'],
+                    ['id' => 'gemini',       'enabled' => true,  'search' => 'off'],
+                    ['id' => 'cerebras',     'enabled' => true,  'search' => 'off'],
+                    ['id' => 'mistral',      'enabled' => true,  'search' => 'off'],
+                    ['id' => 'openrouter',   'enabled' => true,  'search' => 'off'],
+                    ['id' => 'pollinations', 'enabled' => true,  'search' => 'off'],
+                    ['id' => 'grok',         'enabled' => false, 'search' => 'off'],
+                    ['id' => 'ollama',       'enabled' => false, 'search' => 'off'],
+                    ['id' => 'openwebui',    'enabled' => false, 'search' => 'off'],
+                ],
+            ],
+            // Search-engine pool (v2.8): everything off until keys exist.
+            'bps_lb_search'                   => [
+                'strategy' => 'priority',
+                'engines'  => [
+                    ['id' => 'brave',         'enabled' => false],
+                    ['id' => 'google_pse',    'enabled' => false],
+                    ['id' => 'mistral_agent', 'enabled' => false],
+                ],
+                'results'  => 5,
+            ],
+            'bps_lb_cooldown_secs'            => 300,
+            'bps_ai_call_delay'               => 2,
+            'bps_ai_cache_ver'                => 1,
             'bps_coexistence_mode'            => $coexistence,
             'bps_seo_target'                  => 'auto',
             'bps_schedule_enabled'            => '1',

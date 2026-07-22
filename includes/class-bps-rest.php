@@ -61,11 +61,11 @@ class BPS_REST {
                 }
             }
             return rest_ensure_response(BPS_Optimizer::start('all', $mode ?: null, $limit, $features));
-        }]);
+        },]);
         register_rest_route(self::NS, '/optimize/step',   ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => function ($req) {
             $count = (int) $req->get_param('count') ?: 1;
             return rest_ensure_response(BPS_Optimizer::step($count));
-        }]);
+        },]);
         register_rest_route(self::NS, '/optimize/cleanup', ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => fn() => rest_ensure_response(BPS_Optimizer::cleanup())]);
         register_rest_route(self::NS, '/optimize/pause',  ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => fn() => rest_ensure_response(BPS_Optimizer::pause())]);
         register_rest_route(self::NS, '/optimize/resume', ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => fn() => rest_ensure_response(BPS_Optimizer::resume())]);
@@ -73,7 +73,7 @@ class BPS_REST {
         register_rest_route(self::NS, '/optimize/status', ['methods' => 'GET',  'permission_callback' => [__CLASS__, 'permission'], 'callback' => fn() => rest_ensure_response(BPS_Optimizer::status())]);
         register_rest_route(self::NS, '/optimize/retry',  ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => function ($req) {
             return rest_ensure_response(BPS_Optimizer::retry($req->get_json_params()));
-        }]);
+        },]);
         register_rest_route(self::NS, '/optimize/autolink', ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => function ($req) {
             // Toggle the orphan auto-link feature from the dashboard. Saves the same options
             // exposed on Settings → Schema (kept as the canonical store) so flipping here
@@ -97,7 +97,7 @@ class BPS_REST {
                 'enabled' => $enabled === '1',
                 'count'   => (int) get_option('bps_orphan_autolink_count', 1),
             ]);
-        }]);
+        },]);
         register_rest_route(self::NS, '/optimize/schedule', ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => function ($req) {
             // New shape: features map. Old shape (mode + items_per_day) still accepted for
             // backward compat with any external callers.
@@ -134,7 +134,7 @@ class BPS_REST {
                 return new WP_Error('no_provider', $result['message'], ['status' => 400]);
             }
             return rest_ensure_response(array_merge($result, ['items_per_day' => $items_per_day]));
-        }]);
+        },]);
 
         register_rest_route(self::NS, '/score', [
             'methods' => 'GET',
@@ -150,6 +150,24 @@ class BPS_REST {
             'methods' => 'POST',
             'permission_callback' => [__CLASS__, 'permission'],
             'callback' => [__CLASS__, 'test_provider'],
+        ]);
+
+        register_rest_route(self::NS, '/providers/(?P<platform>[a-z_]+)/models', [
+            'methods' => 'GET',
+            'permission_callback' => [__CLASS__, 'permission'],
+            'callback' => [__CLASS__, 'provider_models'],
+        ]);
+
+        register_rest_route(self::NS, '/providers/mistral/agents', [
+            'methods' => 'GET',
+            'permission_callback' => [__CLASS__, 'permission'],
+            'callback' => [__CLASS__, 'mistral_agents'],
+        ]);
+
+        register_rest_route(self::NS, '/search/test', [
+            'methods' => 'POST',
+            'permission_callback' => [__CLASS__, 'permission'],
+            'callback' => [__CLASS__, 'test_search_engine'],
         ]);
 
         register_rest_route(self::NS, '/quick-setup', [
@@ -174,7 +192,7 @@ class BPS_REST {
                     'detected_third_party' => $third,
                     'preview' => $preview,
                     'has_provider' => bps_has_any_provider_configured(),
-                    'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=providers'),
+                    'settings_url' => admin_url('admin.php?page=binaryph-seo-settings&tab=ai-search'),
                 ]);
             },
         ]);
@@ -372,7 +390,7 @@ class BPS_REST {
                 $pool = is_array($pool) ? array_values($pool) : [];
                 $display = array_slice($pool, 0, 5);
                 update_post_meta($id, '_bps_orphan_suggestions', [
-                    'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $pool, 'autolink_attempted' => $autolink_on
+                    'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $pool, 'autolink_attempted' => $autolink_on,
                 ]);
                 $wired = 0;
                 if ($autolink_on && !empty($pool)) {
@@ -408,7 +426,7 @@ class BPS_REST {
                     $display = array_slice($pool, 0, 5);
                     $results[$orphan_id] = $display;
                     update_post_meta($orphan_id, '_bps_orphan_suggestions', [
-                        'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $pool, 'autolink_attempted' => $autolink_on
+                        'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $pool, 'autolink_attempted' => $autolink_on,
                     ]);
                     if ($autolink_on && !empty($pool)) {
                         BPS_Orphan_Autolink::ensure_targets($orphan_id, $pool);
@@ -575,8 +593,8 @@ class BPS_REST {
             'permission_callback' => [__CLASS__, 'permission_admin'],
             'callback' => function ($req) {
                 $p = $req->get_json_params();
-                $find    = (string)($p['find'] ?? '');
-                $replace = (string)($p['replace'] ?? '');
+                $find    = (string) ($p['find'] ?? '');
+                $replace = (string) ($p['replace'] ?? '');
                 $scopes  = (array) ($p['scopes'] ?? []);
                 $regex   = (bool) ($p['regex'] ?? false);
                 $dry     = (bool) ($p['dry_run'] ?? true);
@@ -606,7 +624,7 @@ class BPS_REST {
             'permission_callback' => [__CLASS__, 'permission_admin'],
             'callback' => function ($req) {
                 $p = $req->get_json_params();
-                $json = (string)($p['json'] ?? '');
+                $json = (string) ($p['json'] ?? '');
                 return rest_ensure_response(BPS_Settings_IO::import_json($json));
             },
         ]);
@@ -617,8 +635,8 @@ class BPS_REST {
             'permission_callback' => [__CLASS__, 'permission_admin'],
             'callback' => function ($req) {
                 $p = $req->get_json_params();
-                $csv = (string)($p['csv'] ?? '');
-                $code = (int)($p['default_code'] ?? 301);
+                $csv = (string) ($p['csv'] ?? '');
+                $code = (int) ($p['default_code'] ?? 301);
                 return rest_ensure_response(BPS_Redirect_Import::import($csv, $code));
             },
         ]);
@@ -718,7 +736,8 @@ class BPS_REST {
         }
 
         $title = get_the_title($post_id);
-        $platform = get_option('bps_default_ai', 'pollinations');
+        // Null platform = the load balancer picks the provider per call.
+        $platform = null;
         $kw = bps_get_field($post_id, 'focus_kw');
         // Interactive regenerate = "try again": bypass the 1-hour response cache so a
         // second click can produce a different suggestion instead of the identical line.
@@ -781,7 +800,7 @@ class BPS_REST {
             'mode'         => $mode,
             'downgraded'   => $downgraded,
             'fallback'     => $fallback,
-            'settings_url' => $downgraded ? admin_url('admin.php?page=binaryph-seo-settings&tab=providers') : '',
+            'settings_url' => $downgraded ? admin_url('admin.php?page=binaryph-seo-settings&tab=ai-search') : '',
         ]);
     }
 
@@ -857,5 +876,80 @@ class BPS_REST {
             return rest_ensure_response(['ok' => true, 'ms' => $ms, 'response' => bps_clean_ai_response($r[0])]);
         }
         return rest_ensure_response(['ok' => false, 'ms' => $ms]);
+    }
+
+    /**
+     * GET /providers/{platform}/models — live model list, normalized + free-first sorted
+     * (BPS_Providers::fetch_models caches for 6h; ?refresh=1 busts). The settings tab
+     * uses this to populate the model picker with "(free)" labels.
+     */
+    public static function provider_models($req) {
+        $platform = sanitize_key($req->get_param('platform'));
+        if (!BPS_Providers::get($platform)) {
+            return new WP_Error('unknown_provider', __('Unknown provider.', 'binaryph-ai-seo'), ['status' => 404]);
+        }
+        // Short cooldown so a stuck Fetch button can't hammer the provider.
+        $refresh = (bool) $req->get_param('refresh');
+        if ($refresh && get_transient('bps_models_cooldown_' . $platform)) {
+            return new WP_Error('too_fast', __('Please wait a few seconds between refreshes.', 'binaryph-ai-seo'), ['status' => 429]);
+        }
+        if ($refresh) set_transient('bps_models_cooldown_' . $platform, 1, 5);
+
+        $models = BPS_Providers::fetch_models($platform, $refresh);
+        if (is_wp_error($models)) {
+            return new WP_Error($models->get_error_code(), $models->get_error_message(), ['status' => 400]);
+        }
+        return rest_ensure_response([
+            'ok'       => true,
+            'platform' => $platform,
+            'models'   => $models,
+            'default'  => BPS_Providers::get($platform)['default_model'],
+            'current'  => (string) get_option('bps_' . $platform . '_model', ''),
+        ]);
+    }
+
+    /**
+     * GET /providers/mistral/agents — the user's Mistral Studio agents, for picking the
+     * web-search agent used by the mistral_agent search engine.
+     */
+    public static function mistral_agents() {
+        $agents = BPS_Search::fetch_mistral_agents();
+        if (is_wp_error($agents)) {
+            return new WP_Error($agents->get_error_code(), $agents->get_error_message(), ['status' => 400]);
+        }
+        return rest_ensure_response([
+            'ok'      => true,
+            'agents'  => $agents,
+            'current' => (string) get_option('bps_mistral_search_agent_id', ''),
+        ]);
+    }
+
+    /**
+     * POST /search/test — one live query through a single engine so the user can verify
+     * keys before relying on the pool. Mirrors /test-provider's cooldown pattern.
+     */
+    public static function test_search_engine($req) {
+        $engine = sanitize_key($req->get_param('engine'));
+        if (!in_array($engine, BPS_Search::ENGINES, true)) {
+            return new WP_Error('unknown_engine', __('Unknown search engine.', 'binaryph-ai-seo'), ['status' => 404]);
+        }
+        if (get_transient('bps_test_search_cooldown_' . $engine)) {
+            return new WP_Error('too_fast', __('Please wait a few seconds between test calls.', 'binaryph-ai-seo'), ['status' => 429]);
+        }
+        set_transient('bps_test_search_cooldown_' . $engine, 1, 5);
+
+        $start = microtime(true);
+        $results = BPS_Search::query_engine($engine, get_bloginfo('name') ?: 'WordPress seo', 3);
+        $ms = (int) ((microtime(true) - $start) * 1000);
+        if (is_wp_error($results)) {
+            return rest_ensure_response(['ok' => false, 'ms' => $ms, 'error' => $results->get_error_message()]);
+        }
+        BPS_Search::record_use($engine);
+        return rest_ensure_response([
+            'ok'      => true,
+            'ms'      => $ms,
+            'count'   => count($results),
+            'first'   => !empty($results) ? ($results[0]['title'] . ' — ' . $results[0]['url']) : '',
+        ]);
     }
 }

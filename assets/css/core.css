@@ -557,7 +557,11 @@
     transition: color var(--bps-motion-fast), border-color var(--bps-motion-fast);
     margin-bottom: -1px;
 }
-.bps-tab[aria-selected="true"] { color: var(--bps-primary); border-bottom-color: var(--bps-primary); font-weight: 600; }
+/* PHP emits aria-current="page" on link-tabs (settings/tools); aria-selected covers
+   true tab-role widgets. Both must highlight — matching only one left the settings
+   page with no visible active tab. */
+.bps-tab[aria-selected="true"],
+.bps-tab[aria-current="page"] { color: var(--bps-primary); border-bottom-color: var(--bps-primary); font-weight: 600; }
 .bps-tab:hover { color: var(--bps-text); text-decoration: none; }
 
 /* === Table === */
@@ -1016,6 +1020,15 @@
     .bps-table td {
         padding: var(--bps-s-2) var(--bps-s-3);
         font-size: var(--bps-fs-sm);
+    }
+
+    /* Wide tables that aren't inside a .bps-table-wrap scroll sideways instead of
+       blowing out the page on phones / in-app webviews (Messenger etc.). */
+    .bps-card > .bps-table,
+    .bps-page > .bps-table {
+        display: block;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
     }
 
     /* Score components — wrap label above bar so values stay readable */

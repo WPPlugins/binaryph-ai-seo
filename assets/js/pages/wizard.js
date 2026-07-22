@@ -71,7 +71,7 @@
                 var keyNote = r.has_provider
                     ? ''
                     : '<p>' + (i18n.one_more_step || '<strong>One more step:</strong> add a free API key so we can generate content.') + ' ' +
-                      '<a href="' + r.settings_url + '">' + (i18n.open_ai_providers || 'Open AI Providers →') + '</a></p>';
+                      '<a href="' + r.settings_url + '">' + (i18n.open_ai_providers || 'Open AI & Search →') + '</a></p>';
 
                 // What's already running automatically (no input needed)
                 var auto = '<div class="bps-card-meta" style="margin-top:14px">' +

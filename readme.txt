@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 2.7.1
+Stable tag: 2.8.0
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -29,13 +29,17 @@ BinaryPH AI SEO is a complete, standalone SEO plugin built for non-technical sit
 * **Audit log.** Every change tracked, with old → new diffs.
 * **Import from Rank Math, Yoast, AIOSEO.** One-click migration of focus keywords, snippets, SEO titles, canonicals, noindex flags, redirects, and 404 logs. Tools → Import.
 * **Cost tracker + monthly budget cap** for paid AI providers.
-* **Provider fallback chain.** Tries Pollinations (free), then OpenRouter, then Gemini — so generation almost never fails.
+* **AI load balancer + failover.** Enable several providers and calls are spread across them (prefer-free-first, round-robin, or fixed priority), failing over automatically when one errors or rate-limits.
+* **Web-search context.** Providers with native search (Gemini grounding, Groq compound, OpenRouter web plugin) can ground generations in live results; everyone else can use your Brave / Google PSE / custom Mistral-agent search pool.
 
 = AI providers supported =
 
-* Pollinations — free tier, key from https://enter.pollinations.ai (default)
-* Google Gemini — free tier, key from https://aistudio.google.com/app/apikey
-* OpenRouter — free models available, key from https://openrouter.ai/keys
+* Groq — free tier, key from https://console.groq.com/keys (native web search via groq/compound)
+* Google Gemini — free tier, key from https://aistudio.google.com/app/apikey (native Google Search grounding)
+* Cerebras — free tier, key from https://cloud.cerebras.ai/
+* Mistral AI — free tier, key from https://console.mistral.ai/api-keys
+* OpenRouter — free models available, key from https://openrouter.ai/keys (native web plugin)
+* Pollinations — free tier, key from https://enter.pollinations.ai
 * xAI Grok — paid, key from https://console.x.ai/
 * Ollama — local, no API key needed
 * OpenWebUI — self-hosted, your own instance + key
@@ -58,11 +62,16 @@ By default, fresh installs run standalone. If we detect Yoast or Rank Math when 
 This plugin connects to third-party AI APIs to generate SEO content based on the post, page, product, or image you choose. Requests are made only when you trigger them or when scheduled automation runs. The default provider is Pollinations; a free API key from enter.pollinations.ai is required, and the Setup Wizard links you to the signup page. Each provider runs on the user's own account — the plugin never proxies, stores, or resells AI usage.
 
 * Google Gemini — https://ai.google.dev/gemini-api/docs/ — Privacy: https://policies.google.com/privacy
+* Groq — https://console.groq.com/docs — Privacy: https://groq.com/privacy-policy
+* Cerebras — https://inference-docs.cerebras.ai/ — Privacy: https://www.cerebras.ai/privacy-policy
+* Mistral AI — https://docs.mistral.ai/ — Privacy: https://mistral.ai/terms#privacy-policy
 * OpenRouter — https://openrouter.ai/docs — Privacy: https://openrouter.ai/privacy
 * xAI Grok — https://docs.x.ai/ — Privacy: https://x.ai/legal/privacy-policy
 * Pollinations — https://gen.pollinations.ai/ — Get a free key at https://enter.pollinations.ai — Privacy: https://pollinations.ai/privacy
 * Ollama (local) — https://ollama.com/ — Runs on your own server.
 * OpenWebUI (self-hosted) — https://openwebui.com/ — Runs on your own server.
+
+When web-search context is enabled, the plugin can also query these search services with the post title (never full content): Brave Search API (https://brave.com/search/api/ — Privacy: https://brave.com/privacy/browser/), Google Custom Search JSON API (https://developers.google.com/custom-search/v1/overview — Privacy: https://policies.google.com/privacy), or a Mistral agent you built on your own Mistral account.
 
 == Installation ==
 
@@ -83,7 +92,7 @@ No. We detect them on activation and switch to "defer" mode by default — we fi
 
 = Will the optimizer cost money? =
 
-If you stay on the free tier of Pollinations / Gemini / OpenRouter, or use Ollama locally, no. If you exceed those tiers or pick a paid provider, set a monthly budget cap (in cents) in Settings → AI Providers (Advanced) and we will stop before exceeding it.
+If you stay on the free tiers (Groq, Gemini flash, Cerebras, Mistral, OpenRouter ":free" models, Pollinations) or use Ollama locally, no. The default "prefer free first" routing keeps calls on free providers whenever one is available. If you pick paid providers, set a monthly budget cap (in cents) in Settings → AI & Search (Advanced) and we will stop before exceeding it.
 
 = Where are my API keys stored? =
 
@@ -94,6 +103,19 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.8.0 =
+Multi-provider release: AI load balancer + failover, web-search grounding, and automation reliability fixes.
+
+* New: Groq, Cerebras, and Mistral AI providers (OpenAI-compatible chat completions, free tiers supported).
+* New: AI load balancer + failover — enable any set of providers on the new Settings → AI & Search tab, order them, and pick a strategy (prefer free first / round-robin / fixed priority). Failing providers go on a short cooldown and are retried last; 429 responses honor Retry-After.
+* New: per-provider model pickers — fetch each provider's live model list (free models sorted first and labeled "(free)"), or type any model id manually. Per-provider models replace the single global model that previously only applied to the primary provider.
+* New: web-search context for text generation (keyword, snippet, SEO title — never image alt). Native search where the provider supports it: Gemini Google-Search grounding, Groq compound systems, OpenRouter web plugin. External search everywhere else via a failover pool of Brave Search, Google PSE (existing customers; Google retires the API on 2027-01-01 — the UI says so), or your own Mistral Studio web-search agent (fetched from your account; CSE-shaped JSON agents parse natively, citation output works as fallback). Per-provider search toggle, per-engine daily usage counters.
+* Fix: the daily automation's last-run stats can no longer go stale — the run records progress incrementally, a wall-clock guard stops work before host timeouts kill the process, and an interrupted run is labeled on the dashboard instead of silently showing four-day-old numbers.
+* Fix: the media-library alt sweep and the orphan pass now get guaranteed slices of the per-run AI budget — previously the post loop could consume everything and the sweep was skipped entirely, which is why "missing image alt" counts never converged in AI mode.
+* Fix: posts whose titles are empty or all stopwords (nothing can be generated from them) are flagged "needs manual attention" after 3 attempts and skipped, instead of silently re-burning AI calls every run forever; the dashboard shows the count and editing the post retries it.
+* Improved: dashboard shows next-run time and an overdue warning (WP-Cron on low-traffic sites), updated model defaults (Gemini 2.5 Flash; xAI grok-4.3 — grok-3 was retired), Settings help text now explains the AI-call budget honestly, and the settings/tools tab bar highlights the active tab again.
+* Improved: admin UI responsive pass — provider/engine cards stack on phones and in-app webviews, 44px touch targets on reorder controls, wide tables scroll sideways instead of blowing out the page.
 
 = 2.7.1 =
 Plugin Check compliance fixes for the 2.7.0 release.

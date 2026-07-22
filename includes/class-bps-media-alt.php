@@ -136,7 +136,8 @@ class BPS_Media_Alt {
             if ($initial > 0) set_transient(self::INITIAL_TRANSIENT, $initial, 30 * MINUTE_IN_SECONDS);
         }
 
-        $platform = get_option('bps_default_ai', 'pollinations');
+        // Null platform = the load balancer picks the provider per call.
+        $platform = null;
         $done = 0;
 
         foreach ($rows as $att_id) {
@@ -207,9 +208,10 @@ class BPS_Media_Alt {
      * @param int    $ai_budget Max AI calls available to this batch (AI mode only).
      * @param string $context   Audit-log source tag.
      * @param int    $sleep     Seconds to pause between AI calls (cron rate limiting).
+     * @param int    $deadline  Absolute unix timestamp to stop at (0 = no deadline).
      * @return array{filled:int, calls:int}
      */
-    public static function process_batch($limit, $mode, $ai_budget = 0, $context = 'cron', $sleep = 0) {
+    public static function process_batch($limit, $mode, $ai_budget = 0, $context = 'cron', $sleep = 0, $deadline = 0) {
         global $wpdb;
         $limit = max(1, (int) $limit);
         if ($mode === 'ai' && !bps_has_any_provider_configured()) $mode = 'heuristic';
@@ -231,10 +233,15 @@ class BPS_Media_Alt {
         ));
         // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 
-        $platform = get_option('bps_default_ai', 'pollinations');
+        // Null platform = the load balancer picks per call (strategy, failover, cooldowns).
+        $platform = null;
         $filled = 0;
         $calls = 0;
         foreach ($rows as $att_id) {
+            // Cron passes its wall-clock deadline: each AI item can take 30s+ (full
+            // failover chain), and overrunning the run budget here would both skip the
+            // final stats write and outlive the 15-min cron lock (overlapping runs).
+            if ($deadline > 0 && time() > $deadline) break;
             $alt = '';
             if ($mode === 'ai' && $calls < $ai_budget) {
                 if ($calls > 0 && $sleep > 0) sleep($sleep);

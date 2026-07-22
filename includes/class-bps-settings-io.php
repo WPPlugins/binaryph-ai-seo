@@ -15,6 +15,13 @@ class BPS_Settings_IO {
             // AI provider preferences (NOT keys)
             'bps_default_ai', 'bps_ai_model', 'bps_fallback_chain', 'bps_monthly_budget_cents',
             'bps_openwebui_instance_url',
+            // v2.8 load balancer + search (still no keys — brave/pse/provider keys are
+            // encrypted per-site and excluded)
+            'bps_lb_ai', 'bps_lb_search', 'bps_lb_cooldown_secs', 'bps_ai_call_delay',
+            'bps_google_pse_cx', 'bps_mistral_search_agent_id',
+            'bps_groq_model', 'bps_gemini_model', 'bps_cerebras_model', 'bps_mistral_model',
+            'bps_openrouter_model', 'bps_pollinations_model', 'bps_grok_model',
+            'bps_ollama_model', 'bps_openwebui_model',
             // Automation
             'bps_schedule_enabled', 'bps_schedule_frequency', 'bps_schedule_time', 'bps_max_api_calls_per_run',
             'bps_optimizer_ai_mode', 'bps_optimizer_click_max', 'bps_media_alt_ai_mode', 'bps_opt_features',
@@ -69,6 +76,7 @@ class BPS_Settings_IO {
         $allowed = array_flip(self::exportable_keys());
         $imported = 0;
         $schedule_touched = false;
+        $routing_touched = false;
         foreach ($data['options'] as $k => $v) {
             if (!isset($allowed[$k])) continue;
             $clean = self::sanitize_imported_value($k, $v);
@@ -78,6 +86,14 @@ class BPS_Settings_IO {
             if (in_array($k, ['bps_schedule_enabled', 'bps_schedule_frequency', 'bps_schedule_time'], true)) {
                 $schedule_touched = true;
             }
+            if ($k === 'bps_lb_ai' || $k === 'bps_lb_search' || substr($k, -6) === '_model') {
+                $routing_touched = true;
+            }
+        }
+        // Routing/search config changes what a prompt returns — bust the AI response
+        // cache exactly like the settings tab does (via BPS_AI_Router::save_config).
+        if ($routing_touched) {
+            update_option('bps_ai_cache_ver', (int) get_option('bps_ai_cache_ver', 1) + 1);
         }
         // Imported schedule settings must actually take effect — the recurring event keeps
         // its registered interval/time until cleared and re-registered.
@@ -119,11 +135,49 @@ class BPS_Settings_IO {
             return null;
         }
 
-        // Integer settings.
-        $int_keys = ['bps_max_api_calls_per_run', 'bps_monthly_budget_cents', 'bps_optimizer_click_max'];
+        // Integer settings (range-clamped where an out-of-range import would be
+        // harmful: a huge bps_ai_call_delay would stall every cron run).
+        $int_keys = ['bps_max_api_calls_per_run', 'bps_monthly_budget_cents', 'bps_optimizer_click_max', 'bps_lb_cooldown_secs', 'bps_ai_call_delay'];
         if (in_array($key, $int_keys, true)) {
-            if (is_numeric($value)) return (int) $value;
-            return null;
+            if (!is_numeric($value)) return null;
+            $v = (int) $value;
+            if ($key === 'bps_ai_call_delay') return max(0, min(30, $v));
+            if ($key === 'bps_lb_cooldown_secs') return max(30, min(3600, $v));
+            return $v;
+        }
+
+        // v2.8 load-balancer configs: run through the same normalizers the router and
+        // search layer use at read time, so a hand-edited import can't smuggle in
+        // unknown providers/engines or invalid strategies.
+        if ($key === 'bps_lb_ai') {
+            if (!is_array($value) || !class_exists('BPS_AI_Router')) return null;
+            $strategy = is_string($value['strategy'] ?? null) ? $value['strategy'] : 'free_first';
+            if (!in_array($strategy, ['free_first', 'round_robin', 'priority'], true)) $strategy = 'free_first';
+            $rows = [];
+            foreach ((array) ($value['providers'] ?? []) as $row) {
+                if (!is_array($row)) continue;
+                $id = sanitize_key($row['id'] ?? '');
+                if ($id === '' || !class_exists('BPS_Providers') || !BPS_Providers::get($id)) continue;
+                $search = in_array($row['search'] ?? '', ['off', 'native', 'external'], true) ? $row['search'] : 'off';
+                $rows[] = ['id' => $id, 'enabled' => !empty($row['enabled']), 'search' => $search];
+            }
+            return ['strategy' => $strategy, 'providers' => $rows];
+        }
+        if ($key === 'bps_lb_search') {
+            if (!is_array($value) || !class_exists('BPS_Search')) return null;
+            $strategy = in_array($value['strategy'] ?? '', ['priority', 'round_robin'], true) ? $value['strategy'] : 'priority';
+            $rows = [];
+            foreach ((array) ($value['engines'] ?? []) as $row) {
+                if (!is_array($row)) continue;
+                $id = sanitize_key($row['id'] ?? '');
+                if (!in_array($id, BPS_Search::ENGINES, true)) continue;
+                $rows[] = ['id' => $id, 'enabled' => !empty($row['enabled'])];
+            }
+            return [
+                'strategy' => $strategy,
+                'engines'  => $rows,
+                'results'  => max(1, min(10, (int) ($value['results'] ?? 5))),
+            ];
         }
         // Constrained integer (only 1 or 3 are valid for autolink count).
         if ($key === 'bps_orphan_autolink_count') {

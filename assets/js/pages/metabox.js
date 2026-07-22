@@ -96,10 +96,10 @@
         var code = err && err.code;
         if (code === 'no_provider' || /no provider/i.test(msg)) {
             var dest = (err && err.data && err.data.settings_url)
-                || ((window.bpsCore && window.bpsCore.admin_url ? window.bpsCore.admin_url : '') + 'admin.php?page=binaryph-seo-settings&tab=providers');
+                || ((window.bpsCore && window.bpsCore.admin_url ? window.bpsCore.admin_url : '') + 'admin.php?page=binaryph-seo-settings&tab=ai-search');
             BPS.modal({
                 title: 'No AI provider configured',
-                body: '<p>' + escHtml(msg) + '</p><p>Add an API key under <strong>Settings → AI Providers</strong>. The plugin runs on <strong>your</strong> own account.</p>',
+                body: '<p>' + escHtml(msg) + '</p><p>Add an API key under <strong>Settings → AI & Search</strong>. The plugin runs on <strong>your</strong> own account.</p>',
                 okLabel: 'Open settings',
                 cancelLabel: 'Not now',
                 onOk: function (close) { window.location.href = dest; close(true); },

@@ -4,13 +4,17 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Installer {
-    const DB_VERSION = '2.6.4';
+    const DB_VERSION = '2.8.0';
     const DB_VERSION_OPTION = 'bps_db_version';
 
     public static function activate() {
         BPS_Capabilities::register();
         self::install_tables();
         self::migrate_legacy_options();
+        // MUST run before seed_defaults_if_missing(): the preset default for bps_lb_ai
+        // would otherwise satisfy the "option missing" check and silently skip the
+        // legacy-chain conversion on deactivate/reactivate upgrades.
+        self::maybe_migrate_lb_config();
         self::seed_defaults_if_missing();
 
         if (get_option('bps_schedule_enabled', '0') === '1') {
@@ -34,6 +38,9 @@ class BPS_Installer {
         if (version_compare($current, self::DB_VERSION, '<')) {
             self::install_tables();
             self::migrate_legacy_options();
+            // Order matters: the lb-config conversion must see bps_lb_ai still missing —
+            // seed_defaults_if_missing() would fill it with the preset default first.
+            self::maybe_migrate_lb_config();
             self::seed_defaults_if_missing();
             BPS_Crypto::migrate_plaintext_keys();
 
@@ -189,6 +196,46 @@ class BPS_Installer {
             if ($val !== null && get_option($new, null) === null) {
                 update_option($new, $val);
             }
+        }
+    }
+
+    /**
+     * v2.8.0: the legacy "default AI + fallback chain" pair became the load-balancer
+     * pool (bps_lb_ai). Convert once, only while bps_lb_ai has never been written:
+     * legacy default first, chain order preserved, everything in it enabled, strategy
+     * prefer-free-first. Free-first is a deliberate behavior change for upgraders (it
+     * can demote an explicitly-chosen paid primary behind free providers) — it is the
+     * product default for v2.8; users who want the old behavior pick "Fixed priority"
+     * on the AI & Search tab. save_config() writes the legacy options back so old
+     * readers stay truthful. Fresh installs (no legacy options either) skip this and
+     * get the richer preset default from seed_defaults_if_missing() instead.
+     */
+    private static function maybe_migrate_lb_config() {
+        if (!class_exists('BPS_AI_Router')) return;
+        if (get_option('bps_lb_ai', '__bps_unset') !== '__bps_unset') return;
+        // No legacy config at all = fresh install → let the preset default seed it.
+        if (get_option('bps_default_ai', '__bps_unset') === '__bps_unset'
+                && get_option('bps_fallback_chain', '__bps_unset') === '__bps_unset') {
+            return;
+        }
+        $order = [];
+        $default = (string) get_option('bps_default_ai', 'pollinations');
+        if ($default !== '') $order[] = $default;
+        foreach (explode(',', (string) get_option('bps_fallback_chain', 'pollinations,openrouter,gemini')) as $p) {
+            $p = trim($p);
+            if ($p !== '' && !in_array($p, $order, true)) $order[] = $p;
+        }
+        $providers = [];
+        foreach ($order as $id) {
+            $providers[] = ['id' => $id, 'enabled' => true, 'search' => 'off'];
+        }
+        BPS_AI_Router::save_config('free_first', $providers);
+
+        // The legacy global custom model only ever applied to the primary provider —
+        // carry it into that provider's per-provider model option.
+        $legacy_model = (string) get_option('bps_ai_model', '');
+        if ($legacy_model !== '' && $default !== '' && get_option("bps_{$default}_model", '') === '') {
+            update_option("bps_{$default}_model", $legacy_model);
         }
     }
 

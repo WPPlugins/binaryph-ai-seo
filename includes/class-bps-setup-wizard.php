@@ -138,7 +138,7 @@ class BPS_Setup_Wizard {
                         <?php if ($has_provider): ?>
                             <span class="bps-pill" data-state="ready" style="margin-top:4px"><?php esc_html_e('✓ Provider configured', 'binaryph-ai-seo'); ?></span>
                         <?php else: ?>
-                            <a class="bps-btn" style="margin-top:4px" href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=providers')); ?>"><?php esc_html_e('Add a free API key →', 'binaryph-ai-seo'); ?></a>
+                            <a class="bps-btn" style="margin-top:4px" href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=ai-search')); ?>"><?php esc_html_e('Add a free API key →', 'binaryph-ai-seo'); ?></a>
                         <?php endif; ?>
                     </div>
                 </div>

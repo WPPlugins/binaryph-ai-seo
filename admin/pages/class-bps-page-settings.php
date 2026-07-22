@@ -14,9 +14,11 @@ class BPS_Page_Settings {
         // Read-only tab navigation parameter; no state change, no nonce required.
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $tab = isset($_GET['tab']) ? sanitize_key(wp_unslash($_GET['tab'])) : 'general';
+        // v2.8: the old AI Providers tab merged into AI & Search — keep old links working.
+        if ($tab === 'providers') $tab = 'ai-search';
         $tabs = [
             'general'    => __('General', 'binaryph-ai-seo'),
-            'providers'  => __('AI Providers', 'binaryph-ai-seo'),
+            'ai-search'  => __('AI & Search', 'binaryph-ai-seo'),
             'schema'     => __('Schema', 'binaryph-ai-seo'),
             'tracking'   => __('Tracking & Verification', 'binaryph-ai-seo'),
             'links'      => __('Links & Archives', 'binaryph-ai-seo'),
@@ -37,9 +39,13 @@ class BPS_Page_Settings {
             <form method="post" action="<?php echo esc_url(add_query_arg('tab', $tab)); ?>" class="bps-card">
                 <?php wp_nonce_field('bps_settings_save', 'bps_settings_nonce'); ?>
                 <input type="hidden" name="bps_save_tab" value="<?php echo esc_attr($tab); ?>">
+                <?php // Unnamed default submit: Enter-key implicit submission activates the FIRST
+                      // submit button in tree order — without this, pressing Enter in any field on a
+                      // tab whose first submit is a "Remove key" button would delete that key. ?>
+                <button type="submit" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden"></button>
 
                 <?php if ($tab === 'general')    self::tab_general(); ?>
-                <?php if ($tab === 'providers')  self::tab_providers(); ?>
+                <?php if ($tab === 'ai-search')  self::tab_ai_search(); ?>
                 <?php if ($tab === 'schema')     self::tab_schema(); ?>
                 <?php if ($tab === 'tracking')   self::tab_tracking(); ?>
                 <?php if ($tab === 'links')      self::tab_links(); ?>
@@ -126,27 +132,79 @@ class BPS_Page_Settings {
             self::save_checkbox('bps_og_tags_enabled');
         }
 
-        if ($tab === 'providers') {
-            $providers = ['grok','gemini','openrouter','pollinations','ollama','openwebui'];
+        if ($tab === 'ai-search') {
+            $provider_ids = BPS_Providers::ids();
+            $key_owners = array_merge($provider_ids, ['brave', 'google_pse']);
+
             // Explicit key removal — blank input means "keep", so without this button a
             // saved key could never be deleted from the UI.
             $remove = isset($_POST['bps_remove_key']) ? sanitize_key(wp_unslash($_POST['bps_remove_key'])) : '';
-            if ($remove && in_array($remove, $providers, true)) {
+            if ($remove && in_array($remove, $key_owners, true)) {
                 delete_option('bps_' . $remove . '_api_key');
                 delete_option('binaryph_ai_seo_' . $remove . '_api_key');
                 self::redirect_with_notice('key_removed');
             }
-            foreach ($providers as $p) {
+
+            // API keys (AI providers + search engines), encrypted at rest.
+            foreach ($key_owners as $p) {
                 if (isset($_POST['bps_' . $p . '_api_key'])) {
                     $val = sanitize_text_field(wp_unslash($_POST['bps_' . $p . '_api_key']));
                     if ($val !== '') update_option('bps_' . $p . '_api_key', BPS_Crypto::encrypt($val));
                 }
             }
             self::save_url('bps_openwebui_instance_url');
-            self::save_select('bps_default_ai', $providers);
-            self::save_string('bps_ai_model');
-            self::save_string('bps_fallback_chain');
-            self::save_int('bps_monthly_budget_cents');
+
+            // Per-provider models (fetched pick or manual entry — same field).
+            foreach ($provider_ids as $p) {
+                if (isset($_POST['bps_' . $p . '_model'])) {
+                    update_option('bps_' . $p . '_model', sanitize_text_field(wp_unslash($_POST['bps_' . $p . '_model'])));
+                }
+            }
+
+            // AI load balancer: order comes from the hidden CSV the reorder buttons
+            // maintain; enable + search mode are per-provider fields. save_config()
+            // whitelists ids/modes and syncs the legacy default/chain options.
+            $strategy = sanitize_key(wp_unslash($_POST['bps_lb_strategy'] ?? 'free_first'));
+            $order_csv = sanitize_text_field(wp_unslash($_POST['bps_lb_ai_order'] ?? ''));
+            $enabled_map = array_map('sanitize_key', array_keys((array) wp_unslash($_POST['bps_lb_enabled'] ?? []))); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- keys sanitized here, values unused.
+            $mode_map = (array) wp_unslash($_POST['bps_lb_search_mode'] ?? []); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized per-entry below.
+            $order = array_values(array_filter(array_map('sanitize_key', explode(',', $order_csv))));
+            foreach ($provider_ids as $p) {
+                if (!in_array($p, $order, true)) $order[] = $p;
+            }
+            $rows = [];
+            foreach ($order as $id) {
+                if (!in_array($id, $provider_ids, true)) continue;
+                $rows[] = [
+                    'id'      => $id,
+                    'enabled' => in_array($id, $enabled_map, true),
+                    'search'  => sanitize_key($mode_map[$id] ?? 'off'),
+                ];
+            }
+            BPS_AI_Router::save_config($strategy, $rows);
+
+            // Search-engine pool.
+            $se_strategy = sanitize_key(wp_unslash($_POST['bps_lb_search_strategy'] ?? 'priority'));
+            $se_order_csv = sanitize_text_field(wp_unslash($_POST['bps_lb_search_order'] ?? ''));
+            $se_enabled = array_map('sanitize_key', array_keys((array) wp_unslash($_POST['bps_se_enabled'] ?? []))); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- keys sanitized here, values unused.
+            $se_order = array_values(array_filter(array_map('sanitize_key', explode(',', $se_order_csv))));
+            foreach (BPS_Search::ENGINES as $e) {
+                if (!in_array($e, $se_order, true)) $se_order[] = $e;
+            }
+            $engines = [];
+            foreach ($se_order as $e) {
+                $engines[] = ['id' => $e, 'enabled' => in_array($e, $se_enabled, true)];
+            }
+            $results = isset($_POST['bps_search_results']) ? absint(wp_unslash($_POST['bps_search_results'])) : 5;
+            BPS_Search::save_config($se_strategy, $engines, $results);
+
+            self::save_string('bps_google_pse_cx');
+            self::save_string('bps_mistral_search_agent_id');
+            // Advanced-only fields render conditionally — saving while they're hidden
+            // must not reset them to defaults (that silently disabled the budget cap).
+            if (isset($_POST['bps_monthly_budget_cents'])) self::save_int('bps_monthly_budget_cents');
+            if (isset($_POST['bps_lb_cooldown_secs'])) self::save_int('bps_lb_cooldown_secs', 30, 3600, 300);
+            if (isset($_POST['bps_ai_call_delay'])) self::save_int('bps_ai_call_delay', 0, 30, 2);
         }
 
         if ($tab === 'automation') {
@@ -286,8 +344,8 @@ class BPS_Page_Settings {
 
     // Nonce verification happens once in handle_post() before any of these save_* helpers run.
     // phpcs:disable WordPress.Security.NonceVerification.Missing
-    private static function save_string($k)   { update_option($k, sanitize_text_field(wp_unslash($_POST[$k] ?? ''))); }
-    private static function save_url($k)      { update_option($k, esc_url_raw(wp_unslash($_POST[$k] ?? ''))); }
+    private static function save_string($k) { update_option($k, sanitize_text_field(wp_unslash($_POST[$k] ?? ''))); }
+    private static function save_url($k) { update_option($k, esc_url_raw(wp_unslash($_POST[$k] ?? ''))); }
     private static function save_textarea($k) { update_option($k, sanitize_textarea_field(wp_unslash($_POST[$k] ?? ''))); }
     private static function save_select($k, $allowed) { $v = isset($_POST[$k]) ? sanitize_key(wp_unslash($_POST[$k])) : ''; if (in_array($v, $allowed, true)) update_option($k, $v); }
     private static function save_checkbox($k) { update_option($k, !empty($_POST[$k]) ? '1' : '0'); }
@@ -339,88 +397,214 @@ class BPS_Page_Settings {
         <?php
     }
 
-    private static function tab_providers() {
+    private static function tab_ai_search() {
         BPS_Admin_UI::help_card(
-            'settings_providers',
-            __('AI runs on YOUR account', 'binaryph-ai-seo'),
-            __('You bring your own API key. The plugin sends requests directly from your server to <strong>your</strong> chosen AI provider — we never see, store, or proxy your prompts or your data. Usage is billed to <strong>your</strong> account at <strong>your</strong> provider\'s rates. Most providers offer a generous free tier.', 'binaryph-ai-seo')
+            'settings_ai_search',
+            __('AI runs on YOUR account — now with load balancing', 'binaryph-ai-seo'),
+            __('Enable several providers and BinaryPH spreads AI calls across them, failing over automatically when one errors or rate-limits. You bring your own API keys — requests go directly from your server to <strong>your</strong> providers; we never see, store, or proxy your prompts or data. Most providers offer a generous free tier.', 'binaryph-ai-seo')
         );
 
-        echo '<div class="bps-card" style="background:#eff5ff;border-color:rgba(29,78,216,.25);border-left:4px solid #1d4ed8;margin-bottom:16px"><strong>🔑 ' . esc_html__('Your AI, your account, your data.', 'binaryph-ai-seo') . '</strong><br><span style="color:var(--bps-text-muted)">' . esc_html__('All AI calls are made from your server using the API key you paste below. Keys are stored encrypted (libsodium). BinaryPH never touches your AI usage or content.', 'binaryph-ai-seo') . '</span></div>';
-
-        $providers = [
-            'pollinations' => __('Pollinations (free tier available)', 'binaryph-ai-seo'),
-            'gemini'       => __('Google Gemini (free tier available)', 'binaryph-ai-seo'),
-            'openrouter'   => __('OpenRouter (free models available)', 'binaryph-ai-seo'),
-            'grok'         => __('xAI Grok (paid)', 'binaryph-ai-seo'),
-            'ollama'       => __('Ollama (local, no key)', 'binaryph-ai-seo'),
-            'openwebui'    => __('OpenWebUI (self-hosted)', 'binaryph-ai-seo'),
-        ];
-
-        $key_urls = [
-            'pollinations' => 'https://enter.pollinations.ai',
-            'gemini'       => 'https://aistudio.google.com/app/apikey',
-            'openrouter'   => 'https://openrouter.ai/keys',
-            'grok'         => 'https://console.x.ai/',
-            'openwebui'    => 'https://openwebui.com/',
-        ];
+        $lb = BPS_AI_Router::config();
+        $registry = BPS_Providers::all();
         ?>
         <div class="bps-form-row">
-            <label for="bps_default_ai"><?php esc_html_e('Default AI provider', 'binaryph-ai-seo'); ?></label>
-            <select id="bps_default_ai" name="bps_default_ai">
-                <?php foreach ($providers as $k => $label): ?>
-                    <option value="<?php echo esc_attr($k); ?>" <?php selected(get_option('bps_default_ai', 'pollinations'), $k); ?>><?php echo esc_html($label); ?></option>
-                <?php endforeach; ?>
+            <label for="bps_lb_strategy"><?php esc_html_e('Routing strategy', 'binaryph-ai-seo'); ?></label>
+            <select id="bps_lb_strategy" name="bps_lb_strategy">
+                <option value="free_first" <?php selected($lb['strategy'], 'free_first'); ?>><?php esc_html_e('Prefer free first — free providers/models before paid, rotating within each group', 'binaryph-ai-seo'); ?></option>
+                <option value="round_robin" <?php selected($lb['strategy'], 'round_robin'); ?>><?php esc_html_e('Round-robin — rotate through all enabled providers evenly', 'binaryph-ai-seo'); ?></option>
+                <option value="priority" <?php selected($lb['strategy'], 'priority'); ?>><?php esc_html_e('Fixed priority — always use the top provider, fail over down the list', 'binaryph-ai-seo'); ?></option>
+            </select>
+            <p class="description"><?php esc_html_e('Every strategy fails over to the next provider on errors. Providers that just failed are put on a short cooldown and tried last.', 'binaryph-ai-seo'); ?></p>
+        </div>
+
+        <h3 style="margin-top:24px"><?php esc_html_e('AI providers', 'binaryph-ai-seo'); ?></h3>
+        <p class="bps-card-meta"><?php esc_html_e('Toggle a provider into the pool, order it with the arrows, pick a model (fetched lists show free models first), and optionally give it web search. Keys are stored encrypted.', 'binaryph-ai-seo'); ?></p>
+
+        <input type="hidden" id="bps_lb_ai_order" name="bps_lb_ai_order" value="<?php echo esc_attr(implode(',', array_column($lb['providers'], 'id'))); ?>">
+        <div class="bps-provider-stack" id="bps-provider-stack">
+        <?php foreach ($lb['providers'] as $row):
+            $p = $row['id'];
+            $def = $registry[$p] ?? null;
+            if (!$def) continue;
+            $has_key = get_option('bps_' . $p . '_api_key', '') !== '';
+            $configured = BPS_Providers::is_configured($p);
+            $cooling = BPS_AI_Router::in_cooldown($p);
+            $native = BPS_Providers::supports_native_search($p);
+            $model_val = get_option('bps_' . $p . '_model', '');
+            $free_badge = $def['free'] === 'all' ? __('free tier', 'binaryph-ai-seo') : ($def['free'] === 'model' ? __('free models', 'binaryph-ai-seo') : __('paid', 'binaryph-ai-seo'));
+            $state = $cooling ? 'failed' : ($configured ? 'ready' : 'idle');
+            $state_label = $cooling ? __('Cooling down', 'binaryph-ai-seo') : ($configured ? __('Ready', 'binaryph-ai-seo') : __('Needs setup', 'binaryph-ai-seo'));
+        ?>
+            <div class="bps-provider-card" data-provider="<?php echo esc_attr($p); ?>">
+                <div class="bps-provider-head">
+                    <label class="bps-switch">
+                        <input type="checkbox" name="bps_lb_enabled[<?php echo esc_attr($p); ?>]" value="1" <?php checked($row['enabled']); ?> aria-label="<?php echo esc_attr(sprintf(/* translators: %s: provider name */ __('Include %s in the load balancer', 'binaryph-ai-seo'), $def['label'])); ?>">
+                        <span class="bps-switch-track" aria-hidden="true"></span>
+                    </label>
+                    <strong class="bps-provider-name"><?php echo esc_html($def['label']); ?></strong>
+                    <span class="bps-chip bps-chip-<?php echo $def['free'] === 'none' ? 'paid' : 'free'; ?>"><?php echo esc_html($free_badge); ?></span>
+                    <span class="bps-pill" data-state="<?php echo esc_attr($state); ?>"><?php echo esc_html($state_label); ?></span>
+                    <span class="bps-provider-reorder">
+                        <button type="button" class="bps-btn bps-order-up" aria-label="<?php esc_attr_e('Move up', 'binaryph-ai-seo'); ?>">▲</button>
+                        <button type="button" class="bps-btn bps-order-down" aria-label="<?php esc_attr_e('Move down', 'binaryph-ai-seo'); ?>">▼</button>
+                    </span>
+                </div>
+                <div class="bps-provider-body">
+                    <?php if ($def['needs_key']): ?>
+                    <div class="bps-form-row">
+                        <label for="bps_<?php echo esc_attr($p); ?>_api_key">
+                            <?php esc_html_e('API key', 'binaryph-ai-seo'); ?>
+                            <?php if (!empty($def['key_url'])): ?>
+                                — <a href="<?php echo esc_url($def['key_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('Get a key', 'binaryph-ai-seo'); ?></a>
+                            <?php endif; ?>
+                        </label>
+                        <div class="bps-inline-fields">
+                            <input type="password" id="bps_<?php echo esc_attr($p); ?>_api_key" name="bps_<?php echo esc_attr($p); ?>_api_key" value="" autocomplete="off" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved — leave blank to keep)', 'binaryph-ai-seo') : ''; ?>">
+                            <?php if ($has_key): ?>
+                                <button type="button" class="bps-btn bps-test-provider" data-provider="<?php echo esc_attr($p); ?>"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
+                                <button type="submit" class="bps-btn bps-btn-danger" name="bps_remove_key" value="<?php echo esc_attr($p); ?>" title="<?php esc_attr_e('Deletes the saved key for this provider. You can paste a new one any time.', 'binaryph-ai-seo'); ?>"><?php esc_html_e('Remove', 'binaryph-ai-seo'); ?></button>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                    <?php endif; ?>
+                    <?php if ($p === 'openwebui'): ?>
+                    <div class="bps-form-row">
+                        <label for="bps_openwebui_instance_url"><?php esc_html_e('Instance URL', 'binaryph-ai-seo'); ?></label>
+                        <input type="text" id="bps_openwebui_instance_url" name="bps_openwebui_instance_url" value="<?php echo esc_attr(get_option('bps_openwebui_instance_url', '')); ?>" placeholder="https://your-openwebui.example.com">
+                    </div>
+                    <?php endif; ?>
+                    <div class="bps-form-row">
+                        <label for="bps_<?php echo esc_attr($p); ?>_model"><?php esc_html_e('Model', 'binaryph-ai-seo'); ?></label>
+                        <div class="bps-inline-fields">
+                            <input type="text" id="bps_<?php echo esc_attr($p); ?>_model" name="bps_<?php echo esc_attr($p); ?>_model" value="<?php echo esc_attr($model_val); ?>" placeholder="<?php echo esc_attr(sprintf(/* translators: %s: default model id */ __('default: %s', 'binaryph-ai-seo'), $def['default_model'])); ?>">
+                            <button type="button" class="bps-btn bps-fetch-models" data-provider="<?php echo esc_attr($p); ?>" data-target="bps_<?php echo esc_attr($p); ?>_model"><?php esc_html_e('Fetch models', 'binaryph-ai-seo'); ?></button>
+                        </div>
+                        <select class="bps-model-select" data-target="bps_<?php echo esc_attr($p); ?>_model" hidden aria-label="<?php echo esc_attr(sprintf(/* translators: %s: provider name */ __('Fetched models for %s', 'binaryph-ai-seo'), $def['label'])); ?>"></select>
+                        <p class="description"><?php esc_html_e('Pick from the fetched list (free models first) or type any model id manually.', 'binaryph-ai-seo'); ?></p>
+                    </div>
+                    <div class="bps-form-row">
+                        <label for="bps_lb_search_mode_<?php echo esc_attr($p); ?>"><?php esc_html_e('Web search for this provider', 'binaryph-ai-seo'); ?></label>
+                        <select id="bps_lb_search_mode_<?php echo esc_attr($p); ?>" name="bps_lb_search_mode[<?php echo esc_attr($p); ?>]">
+                            <option value="off" <?php selected($row['search'], 'off'); ?>><?php esc_html_e('Off', 'binaryph-ai-seo'); ?></option>
+                            <option value="native" <?php selected($row['search'], 'native'); ?> <?php disabled($native === ''); ?>><?php echo esc_html($native !== '' ? __('Native — the provider searches the web itself', 'binaryph-ai-seo') : __('Native (not supported by this provider)', 'binaryph-ai-seo')); ?></option>
+                            <option value="external" <?php selected($row['search'], 'external'); ?>><?php esc_html_e('External — inject results from your search engines below', 'binaryph-ai-seo'); ?></option>
+                        </select>
+                        <?php if ($p === 'openrouter'): ?>
+                            <p class="description"><?php esc_html_e('Heads-up: OpenRouter\'s native web plugin bills ~$0.005 per request to your credits even on ":free" models.', 'binaryph-ai-seo'); ?></p>
+                        <?php elseif ($p === 'groq'): ?>
+                            <p class="description"><?php esc_html_e('Native search routes the call through groq/compound-mini (built-in web search, free-tier eligible).', 'binaryph-ai-seo'); ?></p>
+                        <?php elseif ($p === 'gemini'): ?>
+                            <p class="description"><?php esc_html_e('Native Google Search grounding is free on gemini-2.5-flash up to 500 requests/day.', 'binaryph-ai-seo'); ?></p>
+                        <?php endif; ?>
+                    </div>
+                </div>
+            </div>
+        <?php endforeach; ?>
+        </div>
+
+        <h3 style="margin-top:24px"><?php esc_html_e('Search engines', 'binaryph-ai-seo'); ?></h3>
+        <p class="bps-card-meta"><?php esc_html_e('Used when a provider\'s search mode is "External" (and as fallback when native search fails). The first working engine wins; others are failover.', 'binaryph-ai-seo'); ?></p>
+
+        <?php $se = BPS_Search::config(); ?>
+        <div class="bps-form-row">
+            <label for="bps_lb_search_strategy"><?php esc_html_e('Search routing', 'binaryph-ai-seo'); ?></label>
+            <select id="bps_lb_search_strategy" name="bps_lb_search_strategy">
+                <option value="priority" <?php selected($se['strategy'], 'priority'); ?>><?php esc_html_e('Priority — always try the top engine first', 'binaryph-ai-seo'); ?></option>
+                <option value="round_robin" <?php selected($se['strategy'], 'round_robin'); ?>><?php esc_html_e('Round-robin — spread queries across engines', 'binaryph-ai-seo'); ?></option>
             </select>
         </div>
-
         <div class="bps-form-row">
-            <label for="bps_ai_model"><?php esc_html_e('Model name (optional)', 'binaryph-ai-seo'); ?></label>
-            <input type="text" id="bps_ai_model" name="bps_ai_model" value="<?php echo esc_attr(get_option('bps_ai_model', '')); ?>" placeholder="<?php esc_attr_e('Leave blank for sensible default', 'binaryph-ai-seo'); ?>">
+            <label for="bps_search_results"><?php esc_html_e('Results per query', 'binaryph-ai-seo'); ?></label>
+            <input type="number" id="bps_search_results" name="bps_search_results" min="1" max="10" value="<?php echo esc_attr($se['results']); ?>">
         </div>
 
-        <h3><?php esc_html_e('API keys', 'binaryph-ai-seo'); ?></h3>
-        <p class="bps-card-meta"><?php esc_html_e('Stored encrypted. Most providers require a free signup to get a key.', 'binaryph-ai-seo'); ?></p>
-        <?php
-        foreach (['pollinations','gemini','openrouter','grok','openwebui'] as $p) {
-            $label = $providers[$p] ?? ucfirst($p);
-            $stored = get_option('bps_' . $p . '_api_key', '');
-            $has_key = $stored !== '';
-            $key_url = $key_urls[$p] ?? '';
-            ?>
-            <div class="bps-form-row">
-                <label for="bps_<?php echo esc_attr($p); ?>_api_key">
-                    <?php echo esc_html($label); ?> <?php esc_html_e('API key', 'binaryph-ai-seo'); ?>
-                    <?php if ($key_url): ?>
-                        — <a href="<?php echo esc_url($key_url); ?>" target="_blank" rel="noopener"><?php esc_html_e('Get a free key', 'binaryph-ai-seo'); ?></a>
+        <input type="hidden" id="bps_lb_search_order" name="bps_lb_search_order" value="<?php echo esc_attr(implode(',', array_column($se['engines'], 'id'))); ?>">
+        <div class="bps-provider-stack" id="bps-engine-stack">
+        <?php foreach ($se['engines'] as $erow):
+            $e = $erow['id'];
+            $configured = BPS_Search::engine_configured($e);
+            $uses = BPS_Search::uses_today($e);
+        ?>
+            <div class="bps-provider-card" data-engine="<?php echo esc_attr($e); ?>">
+                <div class="bps-provider-head">
+                    <label class="bps-switch">
+                        <input type="checkbox" name="bps_se_enabled[<?php echo esc_attr($e); ?>]" value="1" <?php checked($erow['enabled']); ?> aria-label="<?php echo esc_attr(sprintf(/* translators: %s: search engine name */ __('Include %s in search failover', 'binaryph-ai-seo'), BPS_Search::engine_label($e))); ?>">
+                        <span class="bps-switch-track" aria-hidden="true"></span>
+                    </label>
+                    <strong class="bps-provider-name"><?php echo esc_html(BPS_Search::engine_label($e)); ?></strong>
+                    <span class="bps-pill" data-state="<?php echo $configured ? 'ready' : 'idle'; ?>"><?php echo $configured ? esc_html__('Ready', 'binaryph-ai-seo') : esc_html__('Needs setup', 'binaryph-ai-seo'); ?></span>
+                    <?php if ($uses > 0): ?>
+                        <span class="bps-card-meta"><?php /* translators: %d: number of search queries today */ echo esc_html(sprintf(__('%d queries today', 'binaryph-ai-seo'), $uses)); ?></span>
                     <?php endif; ?>
-                </label>
-                <div style="display:flex;gap:8px;align-items:stretch">
-                    <input type="password" id="bps_<?php echo esc_attr($p); ?>_api_key" name="bps_<?php echo esc_attr($p); ?>_api_key" value="" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved — leave blank to keep)', 'binaryph-ai-seo') : ''; ?>" style="flex:1">
-                    <?php if ($has_key): ?>
-                        <button type="button" class="bps-btn bps-test-provider" data-provider="<?php echo esc_attr($p); ?>"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
-                        <button type="submit" class="bps-btn bps-btn-danger" name="bps_remove_key" value="<?php echo esc_attr($p); ?>"
-                            title="<?php esc_attr_e('Deletes the saved key for this provider. You can paste a new one any time.', 'binaryph-ai-seo'); ?>"><?php esc_html_e('Remove key', 'binaryph-ai-seo'); ?></button>
+                    <span class="bps-provider-reorder">
+                        <button type="button" class="bps-btn bps-order-up" aria-label="<?php esc_attr_e('Move up', 'binaryph-ai-seo'); ?>">▲</button>
+                        <button type="button" class="bps-btn bps-order-down" aria-label="<?php esc_attr_e('Move down', 'binaryph-ai-seo'); ?>">▼</button>
+                    </span>
+                </div>
+                <div class="bps-provider-body">
+                    <?php if ($e === 'brave'):
+                        $has_key = get_option('bps_brave_api_key', '') !== ''; ?>
+                    <div class="bps-form-row">
+                        <label for="bps_brave_api_key"><?php esc_html_e('Brave Search API key', 'binaryph-ai-seo'); ?> — <a href="https://api-dashboard.search.brave.com/" target="_blank" rel="noopener"><?php esc_html_e('Get a key', 'binaryph-ai-seo'); ?></a></label>
+                        <div class="bps-inline-fields">
+                            <input type="password" id="bps_brave_api_key" name="bps_brave_api_key" value="" autocomplete="off" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved — leave blank to keep)', 'binaryph-ai-seo') : ''; ?>">
+                            <button type="button" class="bps-btn bps-test-search" data-engine="brave"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
+                            <?php if ($has_key): ?>
+                                <button type="submit" class="bps-btn bps-btn-danger" name="bps_remove_key" value="brave"><?php esc_html_e('Remove', 'binaryph-ai-seo'); ?></button>
+                            <?php endif; ?>
+                        </div>
+                        <p class="description"><?php esc_html_e('The Search plan includes ~$5 of free credits monthly (≈1,000 queries).', 'binaryph-ai-seo'); ?></p>
+                    </div>
+                    <?php elseif ($e === 'google_pse'):
+                        $has_key = get_option('bps_google_pse_api_key', '') !== ''; ?>
+                    <div class="bps-notice-inline" role="note">
+                        <?php esc_html_e('Google closed the Custom Search JSON API to new customers and retires it on Jan 1, 2027. Use it only if you already have a working key + engine; otherwise prefer Brave or a Mistral agent.', 'binaryph-ai-seo'); ?>
+                    </div>
+                    <div class="bps-form-row">
+                        <label for="bps_google_pse_api_key"><?php esc_html_e('Google API key', 'binaryph-ai-seo'); ?></label>
+                        <div class="bps-inline-fields">
+                            <input type="password" id="bps_google_pse_api_key" name="bps_google_pse_api_key" value="" autocomplete="off" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved — leave blank to keep)', 'binaryph-ai-seo') : ''; ?>">
+                            <button type="button" class="bps-btn bps-test-search" data-engine="google_pse"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
+                            <?php if ($has_key): ?>
+                                <button type="submit" class="bps-btn bps-btn-danger" name="bps_remove_key" value="google_pse"><?php esc_html_e('Remove', 'binaryph-ai-seo'); ?></button>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                    <div class="bps-form-row">
+                        <label for="bps_google_pse_cx"><?php esc_html_e('Search engine ID (cx)', 'binaryph-ai-seo'); ?></label>
+                        <input type="text" id="bps_google_pse_cx" name="bps_google_pse_cx" value="<?php echo esc_attr(get_option('bps_google_pse_cx', '')); ?>">
+                    </div>
+                    <?php elseif ($e === 'mistral_agent'): ?>
+                    <div class="bps-form-row">
+                        <label for="bps_mistral_search_agent_id"><?php esc_html_e('Your search agent', 'binaryph-ai-seo'); ?></label>
+                        <div class="bps-inline-fields">
+                            <input type="text" id="bps_mistral_search_agent_id" name="bps_mistral_search_agent_id" value="<?php echo esc_attr(get_option('bps_mistral_search_agent_id', '')); ?>" placeholder="ag_...">
+                            <button type="button" class="bps-btn bps-fetch-agents" data-target="bps_mistral_search_agent_id"><?php esc_html_e('Fetch agents', 'binaryph-ai-seo'); ?></button>
+                            <button type="button" class="bps-btn bps-test-search" data-engine="mistral_agent"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
+                        </div>
+                        <select class="bps-model-select" data-target="bps_mistral_search_agent_id" hidden aria-label="<?php esc_attr_e('Fetched Mistral agents', 'binaryph-ai-seo'); ?>"></select>
+                        <p class="description"><?php esc_html_e('Uses your Mistral API key (set on the Mistral provider card above). Build the agent in Mistral Studio with the web-search capability; agents that answer with Google-CSE-style JSON work best, but citation output works too. Note: agent web searches use connector tokens — a searched answer can cost far more tokens than it looks.', 'binaryph-ai-seo'); ?></p>
+                    </div>
                     <?php endif; ?>
                 </div>
             </div>
-            <?php
-        }
-        ?>
-        <div class="bps-form-row">
-            <label for="bps_openwebui_instance_url"><?php esc_html_e('OpenWebUI instance URL', 'binaryph-ai-seo'); ?></label>
-            <input type="text" id="bps_openwebui_instance_url" name="bps_openwebui_instance_url" value="<?php echo esc_attr(get_option('bps_openwebui_instance_url', '')); ?>" placeholder="https://your-openwebui.example.com">
+        <?php endforeach; ?>
         </div>
 
         <?php if (BPS_Admin_UI::show_advanced()): ?>
-            <div class="bps-form-row">
-                <label for="bps_fallback_chain"><?php esc_html_e('Fallback chain', 'binaryph-ai-seo'); ?> <span class="bps-advanced-chip">Advanced</span></label>
-                <input type="text" id="bps_fallback_chain" name="bps_fallback_chain" value="<?php echo esc_attr(get_option('bps_fallback_chain', 'pollinations,openrouter,gemini')); ?>">
-                <p class="description"><?php esc_html_e('Comma-separated list of providers tried in order.', 'binaryph-ai-seo'); ?></p>
-            </div>
+            <h3 style="margin-top:24px"><?php esc_html_e('Advanced', 'binaryph-ai-seo'); ?></h3>
             <div class="bps-form-row">
                 <label for="bps_monthly_budget_cents"><?php esc_html_e('Monthly budget (cents, 0 = unlimited)', 'binaryph-ai-seo'); ?> <span class="bps-advanced-chip">Advanced</span></label>
                 <input type="text" id="bps_monthly_budget_cents" name="bps_monthly_budget_cents" value="<?php echo esc_attr(get_option('bps_monthly_budget_cents', 0)); ?>">
+            </div>
+            <div class="bps-form-row">
+                <label for="bps_lb_cooldown_secs"><?php esc_html_e('Failure cooldown (seconds)', 'binaryph-ai-seo'); ?> <span class="bps-advanced-chip">Advanced</span></label>
+                <input type="number" id="bps_lb_cooldown_secs" name="bps_lb_cooldown_secs" min="30" max="3600" value="<?php echo esc_attr((int) get_option('bps_lb_cooldown_secs', 300)); ?>">
+                <p class="description"><?php esc_html_e('How long a failing provider is tried last before rejoining the rotation. Rate-limit responses can extend this automatically.', 'binaryph-ai-seo'); ?></p>
+            </div>
+            <div class="bps-form-row">
+                <label for="bps_ai_call_delay"><?php esc_html_e('Pause between scheduled AI calls (seconds)', 'binaryph-ai-seo'); ?> <span class="bps-advanced-chip">Advanced</span></label>
+                <input type="number" id="bps_ai_call_delay" name="bps_ai_call_delay" min="0" max="30" value="<?php echo esc_attr((int) get_option('bps_ai_call_delay', 2)); ?>">
             </div>
         <?php endif;
     }
@@ -465,12 +649,12 @@ class BPS_Page_Settings {
         <div class="bps-form-row">
             <label for="bps_max_api_calls_per_run"><?php esc_html_e('Items per scheduled run', 'binaryph-ai-seo'); ?></label>
             <input type="number" id="bps_max_api_calls_per_run" name="bps_max_api_calls_per_run" min="1" max="200" value="<?php echo esc_attr($items_per_run); ?>">
-            <p class="description"><?php esc_html_e('Caps how many posts each scheduled run touches so the database stays calm. In AI mode this also caps API requests per run.', 'binaryph-ai-seo'); ?></p>
+            <p class="description"><?php esc_html_e('In AI mode this is the AI-call budget per run — a post missing keyword, snippet, title, and alt can use up to 4 calls, so 10 calls ≈ 2–3 fully-filled posts. Part of the budget is reserved for the media-library alt sweep and orphan pass. Without AI it caps items touched (up to 200).', 'binaryph-ai-seo'); ?></p>
         </div>
         <div class="bps-form-row">
             <label for="bps_optimizer_click_max"><?php esc_html_e('Default cap for 1-Click Optimize', 'binaryph-ai-seo'); ?></label>
             <input type="number" id="bps_optimizer_click_max" name="bps_optimizer_click_max" min="1" max="2000" value="<?php echo esc_attr($click_cap); ?>">
-            <p class="description"><?php esc_html_e('Default limit when you click Optimize on the dashboard. You can override per-run in the picker. In AI mode each post can use 1–2 API calls.', 'binaryph-ai-seo'); ?></p>
+            <p class="description"><?php esc_html_e('Default limit when you click Optimize on the dashboard. You can override per-run in the picker. In AI mode each post can use up to 4 API calls (keyword, snippet, title, alt).', 'binaryph-ai-seo'); ?></p>
         </div>
         
         <h3 style="margin-top:24px"><?php esc_html_e('Features to automate', 'binaryph-ai-seo'); ?></h3>
@@ -569,6 +753,11 @@ class BPS_Page_Settings {
                                     ));
                                     ?>
                                 </span>
+                                <?php if (($last_run['status'] ?? '') === 'partial'): ?>
+                                    <span style="color:var(--bps-warning)"><?php esc_html_e('— interrupted mid-run (host timeout suspected); the next run continues automatically', 'binaryph-ai-seo'); ?></span>
+                                <?php elseif (($last_run['status'] ?? '') === 'running'): ?>
+                                    <span class="bps-card-meta"><?php esc_html_e('— in progress', 'binaryph-ai-seo'); ?></span>
+                                <?php endif; ?>
                             <?php else: ?>
                                 <span class="bps-card-meta"><?php esc_html_e('Never run yet', 'binaryph-ai-seo'); ?></span>
                             <?php endif; ?>
