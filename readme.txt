@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 2.8.0
+Stable tag: 2.8.1
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -103,6 +103,12 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.8.1 =
+Cerebras vision fix.
+
+* Fix: image alt-text requests routed to Cerebras failed with "Remote image URLs are not supported" — images sent to Cerebras are now downloaded and inlined as base64 data URIs.
+* Fix: image Content-Type headers with parameters (e.g. `; charset=...`) are stripped before building data URIs and Gemini inline payloads, which would otherwise be rejected as invalid.
 
 = 2.8.0 =
 Multi-provider release: AI load balancer + failover, web-search grounding, and automation reliability fixes.

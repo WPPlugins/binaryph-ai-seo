@@ -56,6 +56,7 @@ class BPS_Providers {
                 'needs_key'      => true,
                 'native_search'  => '',
                 'vision'         => true, // gemma-4-31b only
+                'inline_images'  => true, // API rejects remote image URLs; images must be data URIs
                 'free'           => 'all', // free-trial tier covers all serverless models
                 'key_url'        => 'https://cloud.cerebras.ai/',
             ],

@@ -315,6 +315,12 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
                 $headers['HTTP-Referer'] = home_url('/');
                 $headers['X-Title'] = get_bloginfo('name');
             }
+            if ($image_url && !empty($def['inline_images'])) {
+                // Provider rejects remote image URLs (e.g. Cerebras) — inline as a data URI,
+                // dropping the image on fetch failure like the gemini/ollama branches do.
+                $img_data = bps_fetch_image_base64($image_url);
+                $image_url = $img_data ? "data:{$img_data['mime']};base64,{$img_data['data']}" : '';
+            }
             $content = $image_url
                 ? [['type' => 'text', 'text' => $prompt], ['type' => 'image_url', 'image_url' => ['url' => $image_url]]]
                 : $prompt;
@@ -448,6 +454,8 @@ function bps_fetch_image_base64($url) {
     $body = wp_remote_retrieve_body($r);
     if (!$body) return null;
     $mime = wp_remote_retrieve_header($r, 'content-type') ?: 'image/jpeg';
+    if (is_array($mime)) $mime = (string) reset($mime);
+    $mime = trim(strtok($mime, ';')); // "; charset=..." is invalid inside a data URI / Gemini mime_type
     return ['mime' => $mime, 'data' => base64_encode($body)];
 }
 
