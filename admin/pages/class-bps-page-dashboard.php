@@ -12,9 +12,13 @@ class BPS_Page_Dashboard {
      */
     private static function needs_manual_count() {
         global $wpdb;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        // Same 30-day expiry as the candidate-query exclusion (utils.php) — an expired
+        // flag is already being retried by automation, so counting it here would report
+        // posts as "needs manual" that the cron is actively working on again.
+        $cutoff = time() - 30 * DAY_IN_SECONDS;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         return (int) $wpdb->get_var(
-            "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_bps_needs_manual' AND meta_value <> ''"
+            "SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key = '_bps_needs_manual' AND meta_value <> '' AND CAST(meta_value AS UNSIGNED) > $cutoff"
         );
     }
 
@@ -257,6 +261,21 @@ class BPS_Page_Dashboard {
                                 ?></p>
                             <?php endif;
                         endif;
+                        // Orphan pass truth-telling: with the orphans feature on but autolink
+                        // EFFECTIVELY off (toggle off, or dry-run suppressing it), the cron can
+                        // only cache suggestions — the orphan count will never drop. The toggle
+                        // reads the raw option, so dry-run suppression was invisible here.
+                        $orphan_feature_on = ($opt_features['orphans'] ?? 'off') !== 'off';
+                        $autolink_effective = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
+                        if ($orphan_feature_on && !$autolink_effective): ?>
+                            <p style="color:var(--bps-warning)"><?php
+                                if (get_option('bps_dry_run_mode', '0') === '1' && get_option('bps_orphan_autolink_enabled', '0') === '1') {
+                                    esc_html_e('Orphan auto-link is paused by dry-run mode — runs only cache suggestions, so the orphan count will not drop until dry-run is off.', 'binaryph-ai-seo');
+                                } else {
+                                    esc_html_e('Orphan fixing is on but auto-link is off — runs only cache suggestions, so the orphan count will not drop. Turn on "Orphan auto-link" above (or wire suggestions manually in Tools).', 'binaryph-ai-seo');
+                                }
+                            ?></p>
+                        <?php endif;
                         $needs_manual = self::needs_manual_count();
                         if ($needs_manual > 0): ?>
                             <p style="color:var(--bps-warning)"><?php

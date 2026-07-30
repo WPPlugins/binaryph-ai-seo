@@ -158,7 +158,7 @@ class BPS_Media_Alt {
             }
 
             if ($mode === 'ai') {
-                $url = wp_get_attachment_url($att_id);
+                $url = self::vision_url($att_id);
                 $context = self::context_for($att_id);
                 $alt = bps_get_image_alt($context, $url, $platform);
                 if (!$alt) {
@@ -237,6 +237,7 @@ class BPS_Media_Alt {
         $platform = null;
         $filled = 0;
         $calls = 0;
+        $did_dispatch = false;
         foreach ($rows as $att_id) {
             // Cron passes its wall-clock deadline: each AI item can take 30s+ (full
             // failover chain), and overrunning the run budget here would both skip the
@@ -244,9 +245,28 @@ class BPS_Media_Alt {
             if ($deadline > 0 && time() > $deadline) break;
             $alt = '';
             if ($mode === 'ai' && $calls < $ai_budget) {
-                if ($calls > 0 && $sleep > 0) sleep($sleep);
-                $alt = bps_get_image_alt(self::context_for($att_id), (string) wp_get_attachment_url($att_id), $platform);
-                $calls++;
+                if ($did_dispatch && $sleep > 0) sleep($sleep);
+                $alt = bps_get_image_alt(self::context_for($att_id), self::vision_url($att_id), $platform,
+                    $deadline > 0 ? ['deadline' => (int) $deadline] : []);
+                // Same accounting as the cron post loop: real dispatches and whole-chain
+                // failures consume a budget slot (the brake that bounds outage runs);
+                // cache hits and deadline skips stay free.
+                $dispatched = function_exists('bps_ai_last_call_dispatched') && bps_ai_last_call_dispatched();
+                if ($dispatched) $did_dispatch = true;
+                $status = function_exists('bps_ai_last_call_status') ? bps_ai_last_call_status() : '';
+                if ($dispatched || in_array($status, ['error', 'budget'], true)) {
+                    $calls++;
+                }
+                // Zero-dispatch chain skip for a RUN-LEVEL reason (monthly budget, run
+                // deadline, no routable provider, no vision-capable model) — nothing later
+                // in this batch can succeed either. Defer the rest instead of permanently
+                // converting AI-requested alts to filename heuristics. A failed IMAGE
+                // download is per-image: fall through to the heuristic for that image.
+                if ($alt === '' && !$dispatched
+                        && in_array($status, ['budget', 'deadline', 'no_chain', 'error'], true)
+                        && !(function_exists('bps_ai_last_call_image_failed') && bps_ai_last_call_image_failed())) {
+                    break;
+                }
             }
             if (!$alt) $alt = self::fallback_alt($att_id);
             $alt_clean = sanitize_text_field((string) $alt);
@@ -260,6 +280,16 @@ class BPS_Media_Alt {
             $filled++;
         }
         return ['filled' => $filled, 'calls' => $calls];
+    }
+
+    /**
+     * URL to send to vision providers: the 'large' rendition when one exists. Originals
+     * can be multi-MB — base64-inlined (+33%) they blow provider payload limits and PHP
+     * memory; the description quality is identical at 1024px.
+     */
+    public static function vision_url($att_id) {
+        $url = wp_get_attachment_image_url($att_id, 'large');
+        return (string) ($url ?: wp_get_attachment_url($att_id));
     }
 
     private static function context_for($att_id) {

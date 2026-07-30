@@ -4,11 +4,17 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Installer {
-    const DB_VERSION = '2.8.0';
+    const DB_VERSION = '2.8.2';
     const DB_VERSION_OPTION = 'bps_db_version';
 
     public static function activate() {
         BPS_Capabilities::register();
+        // Versioned upgrade blocks BEFORE anything stamps DB_VERSION: on the
+        // deactivate → update files → reactivate path, activation is the first code
+        // that runs on the new version (plugins_loaded fired before the plugin was
+        // active), and the unconditional stamp below would otherwise skip the blocks
+        // forever. maybe_upgrade() is a no-op when the stored version is current.
+        self::maybe_upgrade();
         self::install_tables();
         self::migrate_legacy_options();
         // MUST run before seed_defaults_if_missing(): the preset default for bps_lb_ai
@@ -80,6 +86,26 @@ class BPS_Installer {
                 $rtable = $wpdb->prefix . 'bps_redirects';
                 // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
                 $wpdb->query("UPDATE $rtable SET match_type='regex' WHERE source LIKE '~%~' AND (match_type IS NULL OR match_type='exact')");
+            }
+
+            // v2.8.2 fixed three classes of poisoned state that pre-2.8.2 code left behind:
+            // (1) needs-manual flags written during provider outages permanently excluded
+            // fillable posts from automation — delete them so the next run retries everything
+            // (genuinely unfillable posts get re-flagged, now with a 30-day retry TTL);
+            // (2) cached Groq model lists mark qwen3 as vision-capable — drop all model
+            // caches so refetches pick up the corrected mapping;
+            // (3) the response cache holds JSON replies mangled to '{'/'json' by the
+            // one-line cleaner — bump the cache version so they miss.
+            if (version_compare($current, '2.8.2', '<')) {
+                global $wpdb;
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE meta_key IN ('_bps_needs_manual', '_bps_fill_attempts')");
+                wp_cache_flush_group('post_meta');
+                foreach (BPS_Providers::ids() as $pid) {
+                    delete_transient('bps_models_' . $pid);
+                    delete_transient('bps_models_unavailable_' . $pid);
+                }
+                update_option('bps_ai_cache_ver', (int) get_option('bps_ai_cache_ver', 1) + 1);
             }
 
             update_option(self::DB_VERSION_OPTION, self::DB_VERSION);

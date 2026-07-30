@@ -239,9 +239,14 @@ class BPS_Providers {
      *
      * @return array<int, array{id:string,label:string,free:bool,vision:bool}>|WP_Error
      */
-    public static function fetch_models($id, $refresh = false) {
+    public static function fetch_models($id, $refresh = false, $timeout = 15) {
         $def = self::get($id);
         if (!$def) return new WP_Error('unknown_provider', __('Unknown provider.', 'binaryph-ai-seo'));
+        $timeout = max(3, min(15, (int) $timeout));
+        // grok can issue TWO sequential requests (language-models + the /v1/models
+        // fallback below); split the budget so the pair stays within what the caller —
+        // possibly the deadline-clamped cron vision gate — allotted.
+        if ($id === 'grok') $timeout = max(3, (int) floor($timeout / 2));
 
         if (!$refresh) {
             $cached = get_transient('bps_models_' . $id);
@@ -276,7 +281,7 @@ class BPS_Providers {
                 $headers['Authorization'] = 'Bearer ' . $key;
         }
 
-        $response = wp_remote_get($url, ['headers' => $headers, 'timeout' => 15]);
+        $response = wp_remote_get($url, ['headers' => $headers, 'timeout' => $timeout]);
         if (is_wp_error($response)) return $response;
         $code = wp_remote_retrieve_response_code($response);
         if ($code >= 400) {
@@ -290,10 +295,13 @@ class BPS_Providers {
         if (empty($models) && $id === 'grok') {
             // /v1/language-models can be unavailable on some accounts — fall back to the
             // minimal OpenAI-shaped /v1/models list.
-            $fallback = wp_remote_get('https://api.x.ai/v1/models', ['headers' => $headers, 'timeout' => 15]);
+            $fallback = wp_remote_get('https://api.x.ai/v1/models', ['headers' => $headers, 'timeout' => $timeout]);
             if (!is_wp_error($fallback) && wp_remote_retrieve_response_code($fallback) < 400) {
                 $fb = json_decode(wp_remote_retrieve_body($fallback), true);
-                if (is_array($fb)) $models = self::normalize_openai_list($fb, false, []);
+                // The minimal list carries no modality info — flag vision from the model
+                // name, or every grok model caches vision=false and image calls to a
+                // genuinely multimodal grok-4 are skipped for each 6h cache cycle.
+                if (is_array($fb)) $models = self::normalize_openai_list($fb, false, [self::vision_fallback_pattern('grok') => 'vision']);
             }
         }
         if (empty($models)) return new WP_Error('no_models', __('No usable models found in the provider response.', 'binaryph-ai-seo'));
@@ -341,7 +349,10 @@ class BPS_Providers {
                         'id'     => $mid,
                         'label'  => $mid,
                         'free'   => true,
-                        'vision' => (bool) preg_match('/qwen3|maverick|scout|vision/i', $mid),
+                        // Llama-4 maverick/scout and explicit -vision- models accept image
+                        // parts; Groq's qwen3 models are text-only reasoning models and 400
+                        // on content arrays despite the "qwen" name.
+                        'vision' => (bool) preg_match('/maverick|scout|vision/i', $mid),
                     ];
                 }
                 return $out;
@@ -460,18 +471,60 @@ class BPS_Providers {
     }
 
     /**
-     * Best-effort vision check for image-alt calls: true unless the cached model list
-     * positively says the selected model can't take images. Unknown = assume capable
-     * (the provider call will fail over gracefully anyway).
+     * Vision check for image-alt calls. Unknown must NOT mean capable: on cron-only
+     * sites the model cache is usually cold (only the settings model picker used to
+     * populate it), and the old assume-capable fallback sent multimodal content arrays
+     * to text-only default models — Groq answers that with HTTP 400
+     * "messages[0].content must be a string" on every alt call. Resolution order:
+     * cached list → one on-demand fetch (failure negative-cached 15 min so a dead
+     * models endpoint can't add 15s to every image call) → static per-provider
+     * model-name patterns. A skipped provider fails over; a doomed request just burns
+     * the chain slot and cools the provider.
      */
-    public static function model_supports_vision($id, $model) {
+    public static function model_supports_vision($id, $model, $fetch_timeout = 15) {
         $def = self::get($id);
         if (!$def) return false;
         if (empty($def['vision'])) return false;
+        // Local ollama has no reliable capability metadata; trust the registry flag
+        // rather than blocking alt generation outright. (openwebui is denied above via
+        // its registry vision=false — with no capability signal for arbitrary fronted
+        // models, sending content arrays blind would reintroduce the doomed-request bug.)
+        if ($def['family'] === 'ollama') return true;
+
         $cached = self::models_cached($id);
+        // $fetch_timeout < 3 means the caller has no time budget left for a network
+        // fetch — fall straight through to the static patterns.
+        if (empty($cached) && $fetch_timeout >= 3 && !get_transient('bps_models_unavailable_' . $id)) {
+            $fetched = self::fetch_models($id, false, $fetch_timeout);
+            if (is_array($fetched)) {
+                $cached = $fetched;
+            } else {
+                set_transient('bps_models_unavailable_' . $id, 1, 15 * MINUTE_IN_SECONDS);
+            }
+        }
         foreach ($cached as $m) {
             if ($m['id'] === $model) return !empty($m['vision']);
         }
-        return true;
+        return (bool) preg_match(self::vision_fallback_pattern($id), (string) $model);
+    }
+
+    /**
+     * Model-name patterns used only when the live model list is unavailable or the
+     * selected model id is absent from it. Deliberately conservative: a false negative
+     * skips one provider for one image call (the chain fails over, and the cron's
+     * keyword/title fallback still fills the alt); a false positive sends a request
+     * the provider is guaranteed to 400.
+     */
+    private static function vision_fallback_pattern($id) {
+        switch ($id) {
+            case 'groq':         return '/maverick|scout|vision/i';
+            case 'cerebras':     return '/gemma/i'; // matches the registry note: gemma only
+            case 'gemini':       return '/gemini|gemma/i'; // all generateContent models accept images
+            case 'mistral':      return '/pixtral|mistral-(small|medium|large)/i';
+            case 'grok':         return '/grok-[4-9]|vision/i';
+            case 'openrouter':   return '/vision|-vl\b|pixtral|maverick|scout|llama-4|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|gemma-3/i';
+            case 'pollinations': return '/openai|gpt|gemini|claude|vision/i';
+        }
+        return '/$^/'; // unknown provider: match nothing
     }
 }

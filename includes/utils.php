@@ -74,10 +74,15 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
 
     // Posts the cron flagged unfillable (empty/stopword-only titles — see the
     // needs-manual logic in bps_run_automation) are excluded so they stop re-burning
-    // AI calls on every run. Editing the post clears the flag and re-includes it.
+    // AI calls on every run. Editing the post clears the flag and re-includes it; the
+    // flag also self-expires after 30 days (the value is a timestamp) so a post can
+    // never be permanently orphaned by a bad run. Legacy boolean '1' flags cast to
+    // epoch-1 and expire immediately — one retry burst, re-flagged if truly unfillable.
+    $nm_cutoff = time() - 30 * DAY_IN_SECONDS;
     $needs_manual = " AND NOT EXISTS (
         SELECT 1 FROM {$wpdb->postmeta} pm_nm
-        WHERE pm_nm.post_id = p.ID AND pm_nm.meta_key = '_bps_needs_manual' AND pm_nm.meta_value <> ''
+        WHERE pm_nm.post_id = p.ID AND pm_nm.meta_key = '_bps_needs_manual'
+          AND pm_nm.meta_value <> '' AND CAST(pm_nm.meta_value AS UNSIGNED) > $nm_cutoff
     )";
 
     // $where_cond is built above from hard-coded SQL fragments + esc_sql'd meta key whitelists; safe-by-construction.
@@ -221,6 +226,14 @@ function bps_set_field($post_id, $field, $value, $source = 'manual') {
 
     $primary = BPS_Adapter_Factory::primary();
     $old = bps_get_field($post_id, $field, $primary);
+
+    // Any real field write means the post is no longer "unfillable" — the save_post hook
+    // only covers the WP editor, so a fill via the Content tab / REST / bulk apply used
+    // to leave the needs-manual exclusion in place while the field was already fixed.
+    if ($value !== '' && $value !== null) {
+        delete_post_meta($post_id, '_bps_needs_manual');
+        delete_post_meta($post_id, '_bps_fill_attempts');
+    }
 
     $setter = 'set_' . $field;
     if (method_exists($primary, $setter)) $primary->$setter($post_id, $value);

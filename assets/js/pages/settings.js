@@ -15,7 +15,7 @@
                 if (r.ok) {
                     BPS.toast(provider + ': OK in ' + r.ms + 'ms — ' + (r.response || ''), 'success');
                 } else {
-                    BPS.toast(provider + ': failed (after ' + r.ms + 'ms). Check the key.', 'error');
+                    BPS.toast(provider + ': failed (after ' + r.ms + 'ms) — ' + (r.error || 'check the key.'), 'error');
                 }
             })
             .catch(function (err) {

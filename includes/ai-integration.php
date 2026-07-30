@@ -57,12 +57,14 @@ function bps_clamp_ai_length($text, $max) {
     return rtrim($cut, " .,;:-—…");
 }
 
-function bps_get_image_alt($context, $image_url = '', $ai_platform = null) {
+function bps_get_image_alt($context, $image_url = '', $ai_platform = null, $opts = []) {
     $context = bps_strip_for_prompt($context);
     $image_url = $image_url ? esc_url_raw($image_url) : '';
     if ($image_url && !preg_match('#^https?://#i', $image_url)) $image_url = '';
     $prompt = sprintf("Describe this image in 5-12 plain words for an HTML alt attribute. No quotes, no labels. Context: %s", $context);
-    return bps_call_ai($prompt, $ai_platform, ['image_url' => $image_url]);
+    $opts = is_array($opts) ? $opts : [];
+    $opts['image_url'] = $image_url;
+    return bps_call_ai($prompt, $ai_platform, $opts);
 }
 
 function bps_locale_hint() {
@@ -73,17 +75,109 @@ function bps_locale_hint() {
 }
 
 /**
+ * Per-call telemetry shared between the executor, bps_call_ai, and callers (cron
+ * strike/budget logic, the REST test button). One logical bps_call_ai invocation =
+ * one state window; callers that invoke the executor directly reset it themselves.
+ *
+ *  status:      none|cache|budget|no_chain|ok|empty|error
+ *               'empty' = at least one provider answered (HTTP < 400) but the model
+ *               produced nothing usable — evidence about the CONTENT, strike-eligible.
+ *               'error' = every provider failed/was skipped — evidence about the
+ *               PROVIDERS, never a strike.
+ *  dispatched:  count of HTTP requests actually sent (0 on cache hit / budget gate /
+ *               empty chain — the cron must not burn its AI quota on those).
+ *  errors:      provider => reason; flushed into ONE notice only when the whole chain
+ *               fails, so a successful failover no longer leaves scary error notices.
+ */
+function &bps_ai_call_state() {
+    static $state = ['status' => 'none', 'dispatched' => 0, 'errors' => [], 'saw_empty' => false, 'deadline_skips' => 0, 'img_fails' => 0];
+    return $state;
+}
+
+function bps_ai_state_reset() {
+    $s =& bps_ai_call_state();
+    $s = ['status' => 'none', 'dispatched' => 0, 'errors' => [], 'saw_empty' => false, 'deadline_skips' => 0, 'img_fails' => 0];
+}
+
+/** @internal Executor-side: record why one provider attempt produced nothing. */
+function bps_ai_note_error($platform, $msg) {
+    $s =& bps_ai_call_state();
+    $s['errors'][(string) $platform] = (string) $msg;
+}
+
+/** @internal Executor-side: an HTTP request is actually leaving the server. */
+function bps_ai_note_dispatch() {
+    $s =& bps_ai_call_state();
+    $s['dispatched']++;
+}
+
+/** @internal Executor-side: a provider answered but with an empty/unusable completion. */
+function bps_ai_note_empty_completion() {
+    $s =& bps_ai_call_state();
+    $s['saw_empty'] = true;
+}
+
+/**
+ * @internal A provider was skipped purely because the caller's time budget ran out —
+ * a routine cron condition, not a provider failure. Tracked separately so a call whose
+ * ONLY "failures" are deadline skips ends as status 'deadline' with no error notice.
+ */
+function bps_ai_note_deadline_skip($platform) {
+    $s =& bps_ai_call_state();
+    $s['errors'][(string) $platform] = __('skipped (run time budget spent)', 'binaryph-ai-seo');
+    $s['deadline_skips']++;
+}
+
+/**
+ * @internal The IMAGE could not be downloaded/inlined — a per-image problem, unlike
+ * the run-level zero-dispatch skips (vision gate, budget, deadline). Alt callers use
+ * this to decide between heuristic-filling THIS image (converges: the image itself is
+ * the blocker) and deferring the whole batch (nothing can succeed this run).
+ */
+function bps_ai_note_image_fetch_failure($platform) {
+    $s =& bps_ai_call_state();
+    $s['errors'][(string) $platform] = __('image download failed', 'binaryph-ai-seo');
+    $s['img_fails']++;
+}
+
+function bps_ai_last_call_image_failed() {
+    return bps_ai_call_state()['img_fails'] > 0;
+}
+
+function bps_ai_last_call_status() {
+    return bps_ai_call_state()['status'];
+}
+
+function bps_ai_last_call_dispatched() {
+    return bps_ai_call_state()['dispatched'] > 0;
+}
+
+/** @return array<string,string> provider => failure reason for the last call window. */
+function bps_ai_last_call_errors() {
+    return bps_ai_call_state()['errors'];
+}
+
+/**
  * High-level AI dispatch with: cache, budget gate, load-balanced provider chain with
  * failover (BPS_AI_Router), per-provider search context, response cleanup.
  * Returns string (cleaned) or '' on hard failure.
+ *
+ * Recognized $opts: image_url, search_query, fresh, raw (skip the one-liner cleanup —
+ * JSON-returning features died when the cleaner reduced fenced replies to '{'),
+ * deadline (absolute unix ts — stop starting new provider attempts past it).
  */
 function bps_call_ai($prompt, $platform = null, $opts = []) {
+    bps_ai_state_reset();
+    $state =& bps_ai_call_state();
+
     // Cache key includes a config version (bumped when routing/search settings change —
     // the same prompt can legitimately produce different output under a new config) and
-    // the search query, since injected SERP context changes the effective prompt.
+    // the search query, since injected SERP context changes the effective prompt. The
+    // raw flag is keyed too so a cleaned value never cross-serves a raw caller.
     $cache_key = 'bps_ai_' . md5(
         $prompt . '|' . ($opts['image_url'] ?? '')
         . '|' . ($opts['search_query'] ?? '')
+        . '|' . (empty($opts['raw']) ? '' : 'raw')
         . '|v' . (int) get_option('bps_ai_cache_ver', 1)
     );
     // opts.fresh bypasses the read side of the cache — used by the interactive
@@ -91,31 +185,66 @@ function bps_call_ai($prompt, $platform = null, $opts = []) {
     // not the same cached line for the next hour. The result is still written back.
     if (empty($opts['fresh'])) {
         $cached = get_transient($cache_key);
-        if ($cached !== false) return $cached;
+        if ($cached !== false) {
+            $state['status'] = 'cache';
+            return $cached;
+        }
     }
 
     if (!bps_within_budget()) {
+        $state['status'] = 'budget';
         bps_remember_admin_notice(__('Monthly AI budget reached. Generation paused.', 'binaryph-ai-seo'), 'warning');
         return '';
     }
 
     $chain = bps_provider_chain($platform);
-    $last_err = '';
-
-    foreach ($chain as $p) {
-        $result = binaryph_ai_seo_execute_api_call($prompt, $p, $opts);
-        if (!empty($result) && !empty($result[0])) {
-            $clean = bps_clean_ai_response($result[0]);
-            if ($clean !== '') {
-                set_transient($cache_key, $clean, HOUR_IN_SECONDS);
-                return $clean;
-            }
-        }
-        $last_err = "Empty response from $p";
+    if (empty($chain)) {
+        // Reachable when every enabled provider fails is_configured (missing keys, keys
+        // that no longer decrypt, openwebui without a URL). The old code fell through to
+        // a notice ending in "Last error: " with nothing after the colon.
+        $state['status'] = 'no_chain';
+        bps_remember_admin_notice(__('No AI provider is enabled and configured — check Settings → AI & Search (API keys may be missing or failed to decrypt).', 'binaryph-ai-seo'), 'error');
+        return '';
     }
 
-    /* translators: %s: error message returned by the last AI provider attempted */
-    bps_remember_admin_notice(sprintf(__('AI generation failed across all providers. Last error: %s', 'binaryph-ai-seo'), $last_err), 'error');
+    $deadline = (int) ($opts['deadline'] ?? 0);
+    foreach ($chain as $p) {
+        if ($deadline > 0 && time() >= $deadline) {
+            bps_ai_note_deadline_skip($p);
+            break;
+        }
+        $result = binaryph_ai_seo_execute_api_call($prompt, $p, $opts);
+        if (!empty($result) && !empty($result[0])) {
+            $clean = empty($opts['raw']) ? bps_clean_ai_response($result[0]) : trim((string) $result[0]);
+            if ($clean !== '') {
+                set_transient($cache_key, $clean, HOUR_IN_SECONDS);
+                $state['status'] = 'ok';
+                return $clean;
+            }
+            // The provider answered; the cleaner reduced it to nothing. That's content
+            // evidence (strike-eligible), not a provider failure.
+            bps_ai_note_error($p, __('response cleaned to empty', 'binaryph-ai-seo'));
+            bps_ai_note_empty_completion();
+        }
+    }
+
+    // A call that never dispatched and whose only "failures" are time-budget skips is a
+    // routine truncated-run condition — not a provider outage. Give it its own terminal
+    // status (inconclusive to the cron's strike logic) and skip the scary error notice.
+    if ($state['dispatched'] === 0 && !$state['saw_empty']
+            && $state['deadline_skips'] > 0 && count($state['errors']) === $state['deadline_skips']) {
+        $state['status'] = 'deadline';
+        return '';
+    }
+
+    $state['status'] = $state['saw_empty'] ? 'empty' : 'error';
+    $parts = [];
+    foreach ($state['errors'] as $p => $why) {
+        $parts[] = "$p: $why";
+    }
+    $detail = $parts ? implode('; ', array_slice($parts, -3)) : __('no provider produced a response', 'binaryph-ai-seo');
+    /* translators: %s: per-provider failure reasons for the AI call that failed */
+    bps_remember_admin_notice(sprintf(__('AI generation failed across all providers. %s', 'binaryph-ai-seo'), $detail), 'error');
     return '';
 }
 
@@ -143,8 +272,10 @@ function bps_provider_chain($preferred = null) {
 function bps_has_any_provider_configured() {
     // Anything enabled in the load-balancer pool is a yes — pool() already filters to
     // providers whose credentials (or local endpoint) are in place, and a key-less
-    // local provider in the pool was deliberately enabled by the user.
-    if (!empty(BPS_AI_Router::pool())) return true;
+    // local provider in the pool was deliberately enabled by the user. class_exists
+    // guard: on a partial deploy missing the router file this function is exactly the
+    // fallback code paths reach, so it must not fatal on the same missing class.
+    if (class_exists('BPS_AI_Router') && !empty(BPS_AI_Router::pool())) return true;
 
     $default = (string) get_option('bps_default_ai', '');
     foreach (BPS_Providers::ids() as $p) {
@@ -200,6 +331,17 @@ add_action('admin_notices', function () {
     // WP-Cron health: the daily automation is the plugin's install-and-forget engine. If the
     // event is queued but hours overdue, WP-Cron isn't firing (DISABLE_WP_CRON without a real
     // cron job, or zero site traffic) — tell the user instead of silently doing nothing.
+    // The inverse failure was previously invisible: AI features enabled but the schedule
+    // itself off (Automation checkbox unticked) — the dashboard toggle read "On — every
+    // feature uses AI on the daily cron" while the cron handler returned on line 1.
+    if (get_option('bps_schedule_enabled', '0') !== '1' && BPS_Capabilities::user_can()
+            && class_exists('BPS_Optimizer') && in_array('ai', BPS_Optimizer::resolve_features(), true)) {
+        echo '<div class="notice notice-warning"><p><strong>' . esc_html__('[BinaryPH AI SEO] AI features are on, but scheduled automation is disabled.', 'binaryph-ai-seo') . '</strong> ';
+        echo esc_html__('The daily run will not happen until you re-enable it.', 'binaryph-ai-seo') . ' ';
+        echo '<a href="' . esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=automation')) . '">' . esc_html__('Enable in Settings → Automation', 'binaryph-ai-seo') . '</a>';
+        echo '</p></div>';
+    }
+
     if (get_option('bps_schedule_enabled', '0') === '1' && BPS_Capabilities::user_can()) {
         $next = wp_next_scheduled('binaryph_ai_seo_cron_hook');
         if ($next && (time() - $next) > 6 * HOUR_IN_SECONDS) {
@@ -236,7 +378,10 @@ add_action('admin_notices', function () {
  */
 function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     $def = BPS_Providers::get($ai_platform);
-    if (!$def) return [];
+    if (!$def) {
+        bps_ai_note_error($ai_platform, __('unknown provider', 'binaryph-ai-seo'));
+        return [];
+    }
 
     $api_key = BPS_Providers::api_key($ai_platform);
 
@@ -244,6 +389,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     // admin notice when this provider was the *primary* — fallback-chain skips for
     // missing keys are an expected/healthy state and shouldn't spam the UI.
     if ($api_key === '' && !empty($def['needs_key'])) {
+        bps_ai_note_error($ai_platform, __('no API key', 'binaryph-ai-seo'));
         if ($ai_platform === get_option('bps_default_ai', 'pollinations')) {
             bps_remember_admin_notice(sprintf(
                 /* translators: %s: name of the AI provider (e.g. "gemini", "openrouter") */
@@ -257,10 +403,40 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     $model = BPS_Providers::model_for($ai_platform);
     $image_url = $opts['image_url'] ?? '';
 
+    // A caller-supplied deadline caps how long this attempt may take, so one slow
+    // provider can't blow the cron's whole wall-clock budget from inside a single call.
+    // Computed BEFORE the vision gate: the gate's on-demand model-list fetch is itself
+    // a network call and must be skipped or clamped when time is nearly spent.
+    $deadline = (int) ($opts['deadline'] ?? 0);
+    $remaining = 0;
+    if ($deadline > 0) {
+        $remaining = $deadline - time();
+        if ($remaining <= 3) {
+            bps_ai_note_deadline_skip($ai_platform);
+            return [];
+        }
+    }
+
     // Image calls need a vision-capable model — skip the provider instead of burning a
-    // doomed request when the cached model list says the selected model can't see.
-    if ($image_url && !BPS_Providers::model_supports_vision($ai_platform, $model)) {
-        return [];
+    // doomed request when the model list says the selected model can't see.
+    if ($image_url) {
+        $gate_timeout = ($deadline > 0) ? max(0, min(15, $remaining - 3)) : 15;
+        if (!BPS_Providers::model_supports_vision($ai_platform, $model, $gate_timeout)) {
+            /* translators: %s: id of the AI model that cannot process images */
+            bps_ai_note_error($ai_platform, sprintf(__('model %s is not vision-capable', 'binaryph-ai-seo'), $model));
+            return [];
+        }
+    }
+
+    // Recompute after the gate — its model-list fetch may have consumed budget.
+    $timeout = 30;
+    if ($deadline > 0) {
+        $remaining = $deadline - time();
+        if ($remaining <= 3) {
+            bps_ai_note_deadline_skip($ai_platform);
+            return [];
+        }
+        $timeout = min(30, max(5, $remaining));
     }
 
     // ---- Search decoration ----
@@ -284,7 +460,16 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             // Header auth (current docs) rather than ?key= — keeps the key out of URL logs.
             $headers['x-goog-api-key'] = $api_key;
             $parts = [['text' => $prompt]];
-            if ($image_url && ($img_data = bps_fetch_image_base64($image_url))) {
+            if ($image_url) {
+                $img_data = bps_fetch_image_base64($image_url, min(15, $timeout));
+                if (!$img_data) {
+                    // Proceeding without the image would make the model hallucinate a
+                    // description of an image it never saw — and that invented alt text
+                    // gets written as real. Skip; the chain (or the caller's heuristic
+                    // fallback) handles it. Not a provider failure: no cooldown.
+                    bps_ai_note_image_fetch_failure($ai_platform);
+                    return [];
+                }
                 $parts[] = ['inline_data' => ['mime_type' => $img_data['mime'], 'data' => $img_data['data']]];
             }
             $payload = ['contents' => [['parts' => $parts]]];
@@ -297,7 +482,12 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
 
         case 'ollama':
             $payload = ['model' => $model, 'prompt' => $prompt, 'stream' => false];
-            if ($image_url && ($img_data = bps_fetch_image_base64($image_url))) {
+            if ($image_url) {
+                $img_data = bps_fetch_image_base64($image_url, min(15, $timeout));
+                if (!$img_data) {
+                    bps_ai_note_image_fetch_failure($ai_platform);
+                    return [];
+                }
                 $payload['images'] = [$img_data['data']];
             }
             $body = wp_json_encode($payload);
@@ -307,7 +497,10 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
         default:
             if ($ai_platform === 'openwebui') {
                 $instance_url = get_option('bps_openwebui_instance_url', get_option('binaryph_ai_seo_openwebui_instance_url', ''));
-                if (empty($instance_url)) return [];
+                if (empty($instance_url)) {
+                    bps_ai_note_error($ai_platform, __('no instance URL configured', 'binaryph-ai-seo'));
+                    return [];
+                }
                 $endpoint = rtrim($instance_url, '/') . '/api/chat/completions';
             }
             if ($api_key !== '') $headers['Authorization'] = "Bearer $api_key";
@@ -316,18 +509,25 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
                 $headers['X-Title'] = get_bloginfo('name');
             }
             if ($image_url && !empty($def['inline_images'])) {
-                // Provider rejects remote image URLs (e.g. Cerebras) — inline as a data URI,
-                // dropping the image on fetch failure like the gemini/ollama branches do.
-                $img_data = bps_fetch_image_base64($image_url);
-                $image_url = $img_data ? "data:{$img_data['mime']};base64,{$img_data['data']}" : '';
+                // Provider rejects remote image URLs (e.g. Cerebras) — inline as a data URI.
+                // Fetch failure skips the provider: sending the text-only "describe this
+                // image" prompt would persist a hallucinated description as real alt text.
+                $img_data = bps_fetch_image_base64($image_url, min(15, $timeout));
+                if (!$img_data) {
+                    bps_ai_note_image_fetch_failure($ai_platform);
+                    return [];
+                }
+                $image_url = "data:{$img_data['mime']};base64,{$img_data['data']}";
             }
             $content = $image_url
                 ? [['type' => 'text', 'text' => $prompt], ['type' => 'image_url', 'image_url' => ['url' => $image_url]]]
                 : $prompt;
             $payload = ['messages' => [['role' => 'user', 'content' => $content]]];
-            if ($native_kind === 'groq_compound') {
+            if ($native_kind === 'groq_compound' && !$image_url) {
                 // Groq's built-in web search IS the compound system — the request routes
                 // through it instead of the selected model (no tool definitions needed).
+                // Never on image calls: the vision gate validated the SELECTED model, and
+                // compound-mini rejects multimodal content arrays.
                 $payload['model'] = 'groq/compound-mini';
             } else {
                 $payload['model'] = $model;
@@ -340,10 +540,11 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             break;
     }
 
+    bps_ai_note_dispatch();
     $response = wp_remote_post($endpoint, [
         'headers' => $headers,
         'body'    => $body,
-        'timeout' => 30,
+        'timeout' => $timeout,
     ]);
 
     if (is_wp_error($response)) {
@@ -351,7 +552,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
         if (defined('WP_DEBUG') && WP_DEBUG) {
             error_log("[binaryph-ai-seo] {$ai_platform} request failed: $msg"); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
         }
-        bps_remember_admin_notice("$ai_platform: $msg", 'error');
+        bps_ai_note_error($ai_platform, $msg);
         bps_log_ai_call($ai_platform, $model, 0, 0, 0, false);
         if (class_exists('BPS_AI_Router')) BPS_AI_Router::record_failure($ai_platform);
         return [];
@@ -379,15 +580,33 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             /* translators: %s: AI provider name */
             $msg = sprintf(__('%s reports insufficient balance. Top up at the provider dashboard.', 'binaryph-ai-seo'), $ai_platform);
         } else {
+            // OpenRouter wraps upstream failures: error.metadata carries WHICH upstream
+            // broke and its verbatim body. Without it the notice is an undiagnosable
+            // "openrouter error: Provider returned error".
+            $meta = is_array($parsed) ? ($parsed['error']['metadata'] ?? null) : null;
+            if (is_array($meta)) {
+                $upstream = is_string($meta['provider_name'] ?? null) ? $meta['provider_name'] : '';
+                $raw = $meta['raw'] ?? '';
+                if (!is_string($raw)) $raw = ($raw === null) ? '' : (string) wp_json_encode($raw);
+                $detail = trim($upstream . ($raw !== '' ? ': ' . substr($raw, 0, 200) : ''));
+                if ($detail !== '') $msg .= " [$detail]";
+            }
             /* translators: 1: AI provider name; 2: detailed error message returned by the provider */
             $msg = sprintf(__('%1$s error: %2$s', 'binaryph-ai-seo'), $ai_platform, $msg);
         }
-        bps_remember_admin_notice($msg, 'error');
+        bps_ai_note_error($ai_platform, $msg);
         bps_log_ai_call($ai_platform, $model, 0, 0, 0, false);
         if (class_exists('BPS_AI_Router')) {
             // 429s carry Retry-After; honoring it makes the cooldown match the
             // provider's own back-off expectation instead of a blind default.
             $retry_after = ($code === 429) ? (int) wp_remote_retrieve_header($response, 'retry-after') : 0;
+            // Deterministic client errors (bad request/model/key, no balance) won't heal
+            // in the default 300s — retrying every expiry just burns wall-clock. Cool
+            // longer; a fixed key/model clears instantly via record_success on the next
+            // successful call (cooling providers are still attempted last, not excluded).
+            if (in_array($code, [400, 401, 402, 403, 404, 422], true)) {
+                $retry_after = max($retry_after, 30 * MINUTE_IN_SECONDS);
+            }
             BPS_AI_Router::record_failure($ai_platform, $retry_after);
         }
         return [];
@@ -397,13 +616,22 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     $text = '';
     $prompt_tokens = 0;
     $completion_tokens = 0;
+    // True only when the body parsed into the family's expected reply envelope. An
+    // empty $text inside a real envelope is the MODEL producing nothing (strike-eligible
+    // 'empty'); an empty $text without one (HTML challenge page, gateway junk, error
+    // body) is a PROVIDER failure and must never strike.
+    $envelope_ok = false;
 
     switch ($def['family']) {
         case 'gemini':
             // parts is a repeated field — grounded (google_search) responses routinely
             // split the answer across several text parts; reading only parts[0] silently
             // truncates. Thought-summary parts (thinking models) are skipped.
+            // A safety-blocked prompt (promptFeedback.blockReason, no candidates) is a
+            // valid envelope: the model refused THIS input — content evidence, not a
+            // provider failure to cool down.
             $text = '';
+            $envelope_ok = isset($data['candidates'][0]) || isset($data['promptFeedback']['blockReason']);
             foreach ((array) ($data['candidates'][0]['content']['parts'] ?? []) as $part) {
                 if (!empty($part['thought'])) continue;
                 if (isset($part['text'])) $text .= $part['text'];
@@ -412,11 +640,13 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             $completion_tokens = $data['usageMetadata']['candidatesTokenCount'] ?? 0;
             break;
         case 'ollama':
+            $envelope_ok = is_array($data) && array_key_exists('response', $data);
             $text = $data['response'] ?? '';
             $prompt_tokens = $data['prompt_eval_count'] ?? 0;
             $completion_tokens = $data['eval_count'] ?? 0;
             break;
         default: // openai family
+            $envelope_ok = isset($data['choices'][0]);
             $text = $data['choices'][0]['message']['content'] ?? '';
             // Grounded Gemini-style multi-part answers don't exist here, but some
             // OpenAI-compatible providers return content as an array of parts.
@@ -434,7 +664,33 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     }
 
     if (!is_string($text) || $text === '') {
+        // HTTP < 400 but nothing usable. Three distinct cases: an in-body error — array
+        // shape (OpenRouter 200-with-error) or bare string ({"error":"..."}: Ollama's
+        // shape) — is a PROVIDER failure; a well-formed reply envelope with empty
+        // content (reasoning models answering only in `reasoning`) is the MODEL
+        // producing nothing — the only strike-eligible case; anything else (HTML from a
+        // proxy/CDN, gateway junk) is a provider failure too. All three cool the
+        // provider, which previously never happened here, so a sick provider kept
+        // winning the first chain slot forever.
+        $in_body = null;
+        if (is_array($data) && isset($data['error'])) {
+            if (is_string($data['error']) && $data['error'] !== '') {
+                $in_body = $data['error'];
+            } elseif (is_array($data['error'])) {
+                $cand = $data['error']['message'] ?? $data['error']['code'] ?? null;
+                if (is_string($cand) && $cand !== '') $in_body = $cand;
+            }
+        }
+        if ($in_body !== null) {
+            bps_ai_note_error($ai_platform, $in_body);
+        } elseif ($envelope_ok) {
+            bps_ai_note_error($ai_platform, __('empty completion', 'binaryph-ai-seo'));
+            bps_ai_note_empty_completion();
+        } else {
+            bps_ai_note_error($ai_platform, __('unparseable response', 'binaryph-ai-seo'));
+        }
         bps_log_ai_call($ai_platform, $model, $prompt_tokens, $completion_tokens, 0, false);
+        if (class_exists('BPS_AI_Router')) BPS_AI_Router::record_failure($ai_platform);
         return [];
     }
 
@@ -448,15 +704,36 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     return [$text];
 }
 
-function bps_fetch_image_base64($url) {
-    $r = wp_remote_get($url, ['timeout' => 15]);
-    if (is_wp_error($r)) return null;
+function bps_fetch_image_base64($url, $timeout = 15) {
+    // Memoized per request: a failover chain calls this once per provider for the SAME
+    // image; re-downloading (especially a failing URL at full timeout) multiplied the
+    // cost by the chain length. Failures (null, a few bytes) are kept for the whole
+    // request; only the LAST successful payload is retained — chains run serially over
+    // one image URL, and keeping every multi-MB base64 body would OOM an AI alt cron
+    // run that walks dozens of images in one PHP request.
+    static $memo = [];
+    static $last_success_url = null;
+    if (array_key_exists($url, $memo)) return $memo[$url];
+
+    $max_bytes = 5 * MB_IN_BYTES; // inline-payload ceiling (Gemini/Cerebras reject huge bodies)
+    $r = wp_remote_get($url, ['timeout' => max(3, (int) $timeout), 'limit_response_size' => $max_bytes]);
+    if (is_wp_error($r) || wp_remote_retrieve_response_code($r) >= 400) return $memo[$url] = null;
     $body = wp_remote_retrieve_body($r);
-    if (!$body) return null;
+    // >= max also rejects bodies truncated by limit_response_size — a partial image
+    // would base64 into a corrupt payload the provider 400s on.
+    if (!$body || strlen($body) >= $max_bytes) return $memo[$url] = null;
+    // Header values are case-insensitive (RFC 9110); lowercase both for the image/*
+    // check and for the data URI / Gemini mime_type built from this value.
     $mime = wp_remote_retrieve_header($r, 'content-type') ?: 'image/jpeg';
     if (is_array($mime)) $mime = (string) reset($mime);
-    $mime = trim(strtok($mime, ';')); // "; charset=..." is invalid inside a data URI / Gemini mime_type
-    return ['mime' => $mime, 'data' => base64_encode($body)];
+    $mime = strtolower(trim(strtok($mime, ';'))); // "; charset=..." is invalid inside a data URI / Gemini mime_type
+    // Hotlink-protection 403s and soft-404s return HTML with a 200 — not an image.
+    if (strpos($mime, 'image/') !== 0) return $memo[$url] = null;
+    if ($last_success_url !== null && $last_success_url !== $url) {
+        unset($memo[$last_success_url]);
+    }
+    $last_success_url = $url;
+    return $memo[$url] = ['mime' => $mime, 'data' => base64_encode($body)];
 }
 
 /**

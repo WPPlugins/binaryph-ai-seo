@@ -15,6 +15,12 @@ class BPS_Orphan_Detector {
     // than the cron period: at TTL == 24h the daily run found the head of the list stale
     // again every day and re-processed the same ~25 orphans forever, starving the tail.
     const SUGGESTION_TTL = WEEK_IN_SECONDS;
+    // Shorter TTL for UNPRODUCTIVE attempts (no suggestions found, or autolink attempted
+    // but zero links wired — e.g. every candidate source at its per-source cap). The full
+    // week TTL parked those orphans as "done" while the dashboard count never moved; daily
+    // retries give new content a chance to unblock them without regressing the
+    // tail-starvation problem the week TTL was introduced to fix.
+    const SUGGESTION_RETRY_TTL = DAY_IN_SECONDS;
 
     public static function init() {
         // Invalidate cache when a post is saved/deleted.
@@ -40,6 +46,64 @@ class BPS_Orphan_Detector {
     public static function drop_post_suggestions($post_id) {
         if (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id)) return;
         delete_post_meta((int) $post_id, '_bps_orphan_suggestions');
+    }
+
+    /**
+     * Single writer for the per-orphan suggestion cache. Every producer (cron pass,
+     * inline optimizer, Tools bulk wire, REST per-row clicks) must go through this so
+     * the wired count is recorded uniformly — the freshness check keys off it.
+     *
+     * @param int    $post_id   Orphan post.
+     * @param string $mode      'ai'|'heuristic' — which engine produced the list.
+     * @param array  $sugs      Suggestion rows (may be empty).
+     * @param bool   $attempted Autolink wiring was attempted (toggle was on).
+     * @param int    $wired     Links actually wired by ensure_targets this attempt.
+     */
+    public static function cache_suggestions($post_id, $mode, array $sugs, $attempted, $wired = 0) {
+        // Consecutive-unproductive counter drives the retry backoff in
+        // suggestions_fresh(): a permanently-unwireable orphan (every candidate source
+        // at its per-source cap) doubles its retry interval each failed attempt until
+        // it settles at the weekly cadence, instead of re-burning an AI call at the
+        // head of the list every single day and starving the tail.
+        $productive = !empty($sugs) && (!$attempted || (int) $wired > 0);
+        $attempts = 0;
+        if (!$productive) {
+            $prior = get_post_meta((int) $post_id, '_bps_orphan_suggestions', true);
+            if (is_array($prior) && ($prior['mode'] ?? '') === $mode) {
+                // CONSECUTIVE failures only: a productive prior entry resets the lineage,
+                // so the first failure after a success gets the base 1-day retry again.
+                $prior_productive = !empty($prior['suggestions'])
+                    && (empty($prior['autolink_attempted']) || (int) ($prior['wired'] ?? 0) > 0);
+                $attempts = $prior_productive ? 0 : (int) ($prior['attempts'] ?? 0) + 1;
+            }
+        }
+        update_post_meta((int) $post_id, '_bps_orphan_suggestions', [
+            'ts'                 => time(),
+            'mode'               => $mode,
+            'suggestions'        => array_values($sugs),
+            'autolink_attempted' => (bool) $attempted,
+            'wired'              => (int) $wired,
+            'attempts'           => $attempts,
+        ]);
+    }
+
+    /**
+     * Is a cached suggestion entry still authoritative for $mode? Productive entries
+     * (found suggestions, and — when wiring was attempted — wired at least one link)
+     * hold for SUGGESTION_TTL; unproductive ones retry after SUGGESTION_RETRY_TTL,
+     * doubling per consecutive failure up to the full TTL (see cache_suggestions).
+     * Legacy entries without a 'wired' key count as unwired, which is safe: an orphan
+     * that was successfully wired stops being an orphan and never reaches this check.
+     */
+    public static function suggestions_fresh($cached, $mode) {
+        if (!is_array($cached) || ($cached['mode'] ?? '') !== $mode || empty($cached['ts'])) return false;
+        $age = time() - (int) $cached['ts'];
+        $productive = !empty($cached['suggestions'])
+            && (empty($cached['autolink_attempted']) || (int) ($cached['wired'] ?? 0) > 0);
+        if ($productive) return $age < self::SUGGESTION_TTL;
+        $attempts = max(0, (int) ($cached['attempts'] ?? 0));
+        $ttl = min(self::SUGGESTION_TTL, self::SUGGESTION_RETRY_TTL * (1 << min(6, $attempts)));
+        return $age < $ttl;
     }
 
     /**
@@ -377,17 +441,13 @@ class BPS_Orphan_Detector {
             $pool_limit = $autolink_on ? 50 : 5;
             $sugs = self::similar_pages($id, $pool_limit);
             $sugs = is_array($sugs) ? array_values($sugs) : [];
-            update_post_meta($id, '_bps_orphan_suggestions', [
-                'ts'          => time(),
-                'mode'        => 'heuristic',
-                'suggestions' => $sugs,
-                    'autolink_attempted' => $autolink_on,
-            ]);
             if (!empty($sugs)) $with++; else $without++;
+            $n = 0;
             if ($autolink_on && !empty($sugs)) {
-                $n = BPS_Orphan_Autolink::ensure_targets($id, $sugs);
+                $n = (int) BPS_Orphan_Autolink::ensure_targets($id, $sugs);
                 if ($n > 0) $wired++;
             }
+            self::cache_suggestions($id, 'heuristic', $sugs, $autolink_on, $n);
         }
 
         if ($autolink_on) BPS_Orphan_Autolink::suspend_cache_bust(false);

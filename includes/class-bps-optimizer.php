@@ -407,8 +407,7 @@ class BPS_Optimizer {
                 // even when the suggestions themselves are already cached. process_orphan_item
                 // detects fresh cache and skips the AI call but still writes targets.
                 $cached = get_post_meta((int) $o['id'], '_bps_orphan_suggestions', true);
-                if (is_array($cached) && ($cached['mode'] ?? '') === $orphan_mode
-                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < BPS_Orphan_Detector::SUGGESTION_TTL) {
+                if (BPS_Orphan_Detector::suggestions_fresh($cached, $orphan_mode)) {
                     // If autolink is ON, we only skip if the cache was built when autolink was ON
                     // (meaning we already tried to wire it and failed).
                     if (!$autolink_on || !empty($cached['autolink_attempted'])) {
@@ -548,8 +547,7 @@ class BPS_Optimizer {
         $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
         $sugs = null;
         $cached = get_post_meta($post_id, '_bps_orphan_suggestions', true);
-        $cache_fresh = is_array($cached) && ($cached['mode'] ?? '') === $mode
-            && !empty($cached['ts']) && (time() - (int) $cached['ts']) < BPS_Orphan_Detector::SUGGESTION_TTL
+        $cache_fresh = BPS_Orphan_Detector::suggestions_fresh($cached, $mode)
             && is_array($cached['suggestions'] ?? null);
         if ($cache_fresh) {
             // Only the HEURISTIC cache needs re-fetching when autolink is newly on: its list
@@ -577,21 +575,28 @@ class BPS_Optimizer {
                 // retries the provider.
                 $sugs = array_values((array) BPS_Orphan_Detector::similar_pages($post_id, $autolink_on ? 50 : 5));
             }
-            update_post_meta($post_id, '_bps_orphan_suggestions', [
-                'ts'          => time(),
-                'mode'        => $mode,
-                'suggestions' => $sugs,
-                'autolink_attempted' => $autolink_on,
-            ]);
-        } elseif ($autolink_on && empty($cached['autolink_attempted'])) {
-            // We reused the cached suggestions under autolink-on (no re-fetch). Mark the cache
-            // as attempted so build_queue stops re-queuing this orphan every run.
-            update_post_meta($post_id, '_bps_orphan_suggestions', array_merge($cached, ['autolink_attempted' => true]));
+            $fetched_fresh = true;
+        } else {
+            $fetched_fresh = false;
         }
 
         $autolinked = class_exists('BPS_Orphan_Autolink')
-            ? BPS_Orphan_Autolink::ensure_targets($post_id, $sugs)
+            ? (int) BPS_Orphan_Autolink::ensure_targets($post_id, $sugs)
             : 0;
+
+        // Cache AFTER wiring so the wired count is recorded — the freshness check treats
+        // zero-wired attempts as retryable on the short TTL instead of parked for a week.
+        if ($fetched_fresh) {
+            BPS_Orphan_Detector::cache_suggestions($post_id, $mode, $sugs, $autolink_on, $autolinked);
+        } elseif ($autolink_on && (empty($cached['autolink_attempted']) || $autolinked > 0)) {
+            // We reused the cached suggestions under autolink-on (no re-fetch). Record the
+            // wiring outcome through the single writer so the entry gets a FRESH ts (and
+            // the retry-backoff counter) — a hand-merged entry kept the old timestamp,
+            // so a zero-wired attempt on a >1-day-old cache was stale the moment it was
+            // written and the next cron re-burned an AI call minutes later.
+            BPS_Orphan_Detector::cache_suggestions($post_id, $mode, $sugs, true,
+                max((int) ($cached['wired'] ?? 0), $autolinked));
+        }
 
         $count = count($sugs);
         $changed = [];

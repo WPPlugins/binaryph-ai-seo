@@ -133,7 +133,9 @@ class BPS_AI_Router {
         }
         $chain = array_merge($hot, $cooling);
 
-        if ($preferred && BPS_Providers::get($preferred)) {
+        // is_configured guard: a keyless preferred would be a guaranteed-dead first
+        // attempt on every call (the executor rejects it before any HTTP anyway).
+        if ($preferred && BPS_Providers::get($preferred) && BPS_Providers::is_configured($preferred)) {
             array_unshift($chain, $preferred);
         }
         return array_values(array_unique($chain));

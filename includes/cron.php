@@ -157,6 +157,23 @@ function bps_run_automation($context = 'cron') {
     $items_done = 0;
     $heuristic_cap = max($max_per_run, 200); // generous; heuristic is cheap
 
+    // AI modes need a provider the ROUTER can actually route to. pool() is the accurate
+    // test — bps_has_any_provider_configured() also counts keyed-but-LB-disabled
+    // providers, exactly the state that produces an empty chain on every call. Downgrade
+    // to heuristic for this run (one clear notice) instead of burning the whole run on
+    // guaranteed-empty calls.
+    if (in_array('ai', $features, true)) {
+        // A missing router class (partial deploy) genuinely means no routable pool —
+        // there is no meaningful fallback test, so treat it as empty and downgrade.
+        $pool_ok = class_exists('BPS_AI_Router') && !empty(BPS_AI_Router::pool());
+        if (!$pool_ok) {
+            foreach ($features as $f_key => $f_mode) {
+                if ($f_mode === 'ai') $features[$f_key] = 'heuristic';
+            }
+            bps_remember_admin_notice(__('Automation ran heuristic-only: no AI provider is enabled and configured. Check Settings → AI & Search.', 'binaryph-ai-seo'), 'warning');
+        }
+    }
+
     $kw_mode    = $features['focus_kw']  ?? 'off';
     $desc_mode  = $features['meta_desc'] ?? 'off';
     $title_mode = $features['seo_title'] ?? 'off';
@@ -164,6 +181,15 @@ function bps_run_automation($context = 'cron') {
     $orphan_ai  = ($features['orphans']  ?? 'off') === 'ai';
 
     $any_heuristic = ($kw_mode === 'heuristic' || $desc_mode === 'heuristic' || $title_mode === 'heuristic' || $alt_mode === 'heuristic');
+
+    // Soft wall-clock reservation: when the media sweep or orphan pass has work to do,
+    // the post loop may only spend ~65% of the run budget. The call-count reservations
+    // below protect the AI budget, but a chain of slow provider timeouts used to spend
+    // the whole TIME budget inside the post loop, so the later passes never ran.
+    $later_passes = ($alt_mode !== 'off') || (($features['orphans'] ?? 'off') !== 'off');
+    $post_loop_deadline = $later_passes
+        ? $run_started + (int) floor(($run_deadline - $run_started) * 0.65)
+        : $run_deadline;
 
     // Budget allocator: guarantee each enabled AI feature group a minimum slice of the
     // per-run AI budget instead of leftovers-only. Before this, the post loop routinely
@@ -184,6 +210,23 @@ function bps_run_automation($context = 'cron') {
     }
     $post_ai_cap = max(1, $max_per_run - $reserved_orphan - $reserved_media);
 
+    // One AI budget slot per attempt that either dispatched HTTP or failed as a whole
+    // chain. Zero-dispatch failures must still brake at the cap — without this, an
+    // outage run (every provider skipped pre-dispatch) would iterate the entire
+    // candidate list heuristic-converting hundreds of AI-mode fields in one pass
+    // instead of the intended ~cap posts. Cache hits and deadline skips stay free.
+    $ai_call_counts = function () {
+        if (!function_exists('bps_ai_last_call_status')) return true;
+        if (bps_ai_last_call_dispatched()) return true;
+        return in_array(bps_ai_last_call_status(), ['error', 'budget'], true);
+    };
+    // Hoisted monthly-budget check: the cap can't un-exhaust mid-run, and per-call
+    // gating meant an exhausted month re-ran the budget SUM query (and re-queued the
+    // notice) for every field of every candidate post. Exhausted = AI fields DEFER
+    // (tomorrow's run tries AI first after the monthly reset) rather than mass
+    // heuristic-fill, matching the per-run cap's documented contract.
+    $monthly_budget_ok = !function_exists('bps_within_budget') || bps_within_budget();
+
     if ($kw_mode !== 'off' || $desc_mode !== 'off' || $title_mode !== 'off' || $alt_mode !== 'off') {
 
         $post_types = ['post', 'page'];
@@ -199,7 +242,7 @@ function bps_run_automation($context = 'cron') {
                 if ($items_done >= $heuristic_cap) break 2;
                 if ($calls >= $post_ai_cap && !$any_heuristic) break 2;
                 // Leave headroom for the media sweep + orphan pass + final stats write.
-                if (time() > $run_deadline) break 2;
+                if (time() > $post_loop_deadline) break 2;
 
                 $title = get_the_title($post->ID);
                 $keyword = binaryph_ai_seo_get_existing_keyword($post->ID);
@@ -219,8 +262,12 @@ function bps_run_automation($context = 'cron') {
                 // True when a generation branch actually ran (AI and/or heuristic) and
                 // still produced nothing — the signature of an unfillable post (empty or
                 // stopword-only title). Distinct from "deferred because the AI budget ran
-                // out", which must NOT count as a failure.
+                // out", which must NOT count as a failure. An AI branch only qualifies
+                // when the chain was CONCLUSIVE (a provider answered): a provider outage
+                // says nothing about the post, and pre-2.8.2 three broken-provider runs
+                // permanently flagged perfectly fillable posts as needs-manual.
                 $gen_failed = false;
+                $ai_opts = ['deadline' => $post_loop_deadline];
 
                 // Every AI branch below falls back to the heuristic when the provider chain
                 // yields nothing (network down, bad key, empty response, monthly budget hit).
@@ -234,14 +281,35 @@ function bps_run_automation($context = 'cron') {
                 // still try AI first — the design contract in the comment above).
                 $kw_budget_deferred = false;
 
+                // Set when the kw AI attempt was INCONCLUSIVE (provider outage) and no
+                // keyword resulted: dependent desc/title must then defer like a budget
+                // skip — tomorrow's healthy run may derive the AI keyword and generate
+                // AI dependents, which a heuristic fill today would permanently forfeit.
+                $kw_inconclusive = false;
+
                 if (empty($keyword) && $kw_mode !== 'off') {
                     $kw_attempted = false;
-                    if ($kw_mode === 'ai' && $calls < $post_ai_cap) {
-                        $keyword = binaryph_ai_seo_get_focus_keywords($title, $platform);
-                        $calls++; $did_ai_call = true; $kw_attempted = true;
-                        if ($keyword === '') {
-                            $keyword = BPS_Optimizer::heuristic_focus_kw($title);
-                            $fallbacks++;
+                    $kw_conclusive = true;
+                    if ($kw_mode === 'ai' && $monthly_budget_ok && $calls < $post_ai_cap) {
+                        $keyword = binaryph_ai_seo_get_focus_keywords($title, $platform, $ai_opts);
+                        $kw_status = bps_ai_last_call_status();
+                        if (bps_ai_last_call_dispatched()) $did_ai_call = true;
+                        if ($ai_call_counts()) $calls++;
+                        if ($kw_status === 'budget' || $kw_status === 'deadline') {
+                            // Monthly cap tripped mid-run, or the wall-clock budget lapsed —
+                            // neither says anything about the post. Defer like a per-run cap
+                            // skip so tomorrow's run tries AI first instead of permanently
+                            // locking in a heuristic value.
+                            if ($kw_status === 'budget') $monthly_budget_ok = false;
+                            $kw_budget_deferred = true;
+                        } else {
+                            $kw_attempted = true;
+                            $kw_conclusive = in_array($kw_status, ['ok', 'empty', 'cache'], true);
+                            $kw_inconclusive = !$kw_conclusive;
+                            if ($keyword === '') {
+                                $keyword = BPS_Optimizer::heuristic_focus_kw($title);
+                                $fallbacks++;
+                            }
                         }
                     } elseif ($kw_mode === 'heuristic') {
                         $keyword = BPS_Optimizer::heuristic_focus_kw($title);
@@ -252,30 +320,48 @@ function bps_run_automation($context = 'cron') {
                     if ($keyword !== '') {
                         bps_set_field($post->ID, 'focus_kw', $keyword, $context);
                         $touched = true;
-                    } elseif ($kw_attempted) {
+                    } elseif ($kw_attempted && $kw_conclusive) {
                         $gen_failed = true;
                     }
                 }
 
                 if (empty($desc) && $desc_mode !== 'off') {
-                    if ($desc_mode === 'ai' && !empty($keyword) && $calls < $post_ai_cap) {
+                    $desc_attempted = false;
+                    $desc_conclusive = true;
+                    if ($desc_mode === 'ai' && !empty($keyword) && $monthly_budget_ok && $calls < $post_ai_cap) {
                         if ($did_ai_call) sleep($delay);
-                        $desc = binaryph_ai_seo_get_meta_description($title, $keyword, $platform);
-                        $calls++; $did_ai_call = true;
-                        if ($desc === '') {
-                            $desc = BPS_Optimizer::heuristic_meta_desc($post->ID);
-                            $fallbacks++;
+                        $desc = binaryph_ai_seo_get_meta_description($title, $keyword, $platform, $ai_opts);
+                        $desc_status = bps_ai_last_call_status();
+                        if (bps_ai_last_call_dispatched()) $did_ai_call = true;
+                        if ($ai_call_counts()) $calls++;
+                        if ($desc_status === 'budget' || $desc_status === 'deadline') {
+                            // Defer — leaves the field empty so a later run can still
+                            // generate it with AI, matching the per-run cap contract.
+                            if ($desc_status === 'budget') $monthly_budget_ok = false;
+                        } else {
+                            $desc_attempted = true;
+                            $desc_conclusive = in_array($desc_status, ['ok', 'empty', 'cache'], true);
+                            if ($desc === '') {
+                                $desc = BPS_Optimizer::heuristic_meta_desc($post->ID);
+                                $fallbacks++;
+                            }
                         }
-                    } elseif ($desc_mode === 'heuristic' || ($desc_mode === 'ai' && empty($keyword) && !$kw_budget_deferred)) {
+                    } elseif ($desc_mode === 'heuristic' || ($desc_mode === 'ai' && empty($keyword) && !$kw_budget_deferred && !$kw_inconclusive)) {
                         // AI-mode snippets need a keyword for the prompt; when no keyword could
                         // be derived at all the AI path can never run, so heuristic-fill now
                         // instead of starving this post on every future run. Budget-deferred
                         // keywords are NOT that case — those posts wait for tomorrow's AI.
                         $desc = BPS_Optimizer::heuristic_meta_desc($post->ID);
+                        $desc_attempted = true;
                     }
                     if ($desc !== '') {
                         bps_set_field($post->ID, 'meta_desc', $desc, $context);
                         $touched = true;
+                    } elseif ($desc_attempted && $desc_conclusive) {
+                        // Snippets/titles previously had no strike accounting at all, so a
+                        // post whose snippet can never be generated re-burned AI budget on
+                        // every single run forever.
+                        $gen_failed = true;
                     }
                 }
 
@@ -288,20 +374,33 @@ function bps_run_automation($context = 'cron') {
                 }
                 if ($existing_title === '' && $title_mode !== 'off') {
                     $st = '';
-                    if ($title_mode === 'ai' && !empty($keyword) && $calls < $post_ai_cap) {
+                    $st_attempted = false;
+                    $st_conclusive = true;
+                    if ($title_mode === 'ai' && !empty($keyword) && $monthly_budget_ok && $calls < $post_ai_cap) {
                         if ($did_ai_call) sleep($delay);
-                        $st = bps_get_seo_title($title, $keyword, $platform);
-                        $calls++; $did_ai_call = true;
-                        if ($st === '') {
-                            $st = BPS_Optimizer::heuristic_seo_title($post->ID, $title);
-                            $fallbacks++;
+                        $st = bps_get_seo_title($title, $keyword, $platform, $ai_opts);
+                        $st_status = bps_ai_last_call_status();
+                        if (bps_ai_last_call_dispatched()) $did_ai_call = true;
+                        if ($ai_call_counts()) $calls++;
+                        if ($st_status === 'budget' || $st_status === 'deadline') {
+                            if ($st_status === 'budget') $monthly_budget_ok = false;
+                        } else {
+                            $st_attempted = true;
+                            $st_conclusive = in_array($st_status, ['ok', 'empty', 'cache'], true);
+                            if ($st === '') {
+                                $st = BPS_Optimizer::heuristic_seo_title($post->ID, $title);
+                                $fallbacks++;
+                            }
                         }
-                    } elseif ($title_mode === 'heuristic' || ($title_mode === 'ai' && empty($keyword) && !$kw_budget_deferred)) {
+                    } elseif ($title_mode === 'heuristic' || ($title_mode === 'ai' && empty($keyword) && !$kw_budget_deferred && !$kw_inconclusive)) {
                         $st = BPS_Optimizer::heuristic_seo_title($post->ID, $title);
+                        $st_attempted = true;
                     }
                     if ($st !== '') {
                         bps_set_field($post->ID, 'seo_title', $st, $context);
                         $touched = true;
+                    } elseif ($st_attempted && $st_conclusive) {
+                        $gen_failed = true;
                     }
                 }
 
@@ -311,11 +410,31 @@ function bps_run_automation($context = 'cron') {
                 if ($alt_mode !== 'off' && $thumb_id && empty($alt)) {
                     $alt_value = '';
                     $alt_attempted = false;
-                    if ($alt_mode === 'ai' && $calls < $post_ai_cap) {
+                    $alt_conclusive = true;
+                    if ($alt_mode === 'ai' && $monthly_budget_ok && $calls < $post_ai_cap) {
                         if ($did_ai_call) sleep($delay);
-                        $alt_value = bps_get_image_alt($title, (string) wp_get_attachment_url($thumb_id), $platform);
-                        $calls++; $did_ai_call = true;
-                        $alt_attempted = true;
+                        $alt_url = class_exists('BPS_Media_Alt')
+                            ? BPS_Media_Alt::vision_url($thumb_id)
+                            : (string) wp_get_attachment_url($thumb_id);
+                        $alt_value = bps_get_image_alt($title, $alt_url, $platform, $ai_opts);
+                        $alt_status = bps_ai_last_call_status();
+                        $alt_dispatched = bps_ai_last_call_dispatched();
+                        if ($alt_dispatched) $did_ai_call = true;
+                        if ($ai_call_counts()) $calls++;
+                        if ($alt_status === 'budget') {
+                            $monthly_budget_ok = false;
+                        } elseif ($alt_value === '' && !$alt_dispatched && !bps_ai_last_call_image_failed()) {
+                            // Whole chain skipped without a single request for a RUN-LEVEL
+                            // reason (no vision-capable model configured, or the deadline
+                            // lapsed) — defer to a later run instead of permanently writing
+                            // the keyword/title fallback for an alt the user asked to be
+                            // AI-generated. A failed IMAGE download is different: the image
+                            // itself is the blocker, so the heuristic fallback below is the
+                            // right permanent answer (else the count never converges).
+                        } else {
+                            $alt_attempted = true;
+                            $alt_conclusive = in_array($alt_status, ['ok', 'empty', 'cache'], true);
+                        }
                     } elseif ($alt_mode === 'heuristic') {
                         $alt_attempted = true;
                     }
@@ -332,6 +451,8 @@ function bps_run_automation($context = 'cron') {
                             BPS_Audit_Logger::log($thumb_id, 'image_alt', '', $alt_clean, $context);
                         }
                         $touched = true;
+                    } elseif ($alt_attempted && $alt_conclusive) {
+                        $gen_failed = true;
                     }
                 }
 
@@ -340,13 +461,16 @@ function bps_run_automation($context = 'cron') {
                     $items_done++;
                     delete_post_meta($post->ID, '_bps_fill_attempts');
                 } elseif ($gen_failed) {
-                    // Nothing could be generated for this post (empty/stopword title).
-                    // After 3 strikes, flag it for manual attention and stop selecting it —
-                    // otherwise it re-burns AI calls every run forever while the dashboard
-                    // count silently never drops. Editing the post clears the flag.
+                    // Nothing could be generated for this post (empty/stopword title, or
+                    // the model conclusively produced nothing). After 3 strikes, flag it
+                    // for manual attention and stop selecting it — otherwise it re-burns
+                    // AI calls every run forever while the dashboard count silently never
+                    // drops. Editing the post clears the flag; the stored timestamp also
+                    // expires it after 30 days (see the candidate query) so a flag can
+                    // never permanently orphan a post the way the old boolean did.
                     $attempts = (int) get_post_meta($post->ID, '_bps_fill_attempts', true) + 1;
                     if ($attempts >= 3) {
-                        update_post_meta($post->ID, '_bps_needs_manual', 1);
+                        update_post_meta($post->ID, '_bps_needs_manual', time());
                         delete_post_meta($post->ID, '_bps_fill_attempts');
                     } else {
                         update_post_meta($post->ID, '_bps_fill_attempts', $attempts);
@@ -369,7 +493,11 @@ function bps_run_automation($context = 'cron') {
     // zero; whatever the post loop left unused flows in on top of the reservation.
     if ($alt_mode !== 'off' && class_exists('BPS_Media_Alt') && $items_done < $heuristic_cap && time() <= $run_deadline) {
         $media_ai_budget = 0;
-        if ($alt_mode === 'ai') {
+        // $monthly_budget_ok gate: an exhausted month must DEFER AI-mode sweep items
+        // (media_limit becomes 0 below, skipping the sweep) — running it would burn the
+        // batch converting AI-requested alts to heuristics and re-fire the budget notice
+        // per image, exactly what the hoisted check exists to prevent.
+        if ($alt_mode === 'ai' && $monthly_budget_ok) {
             $media_ai_budget = max(0, ($max_per_run - $reserved_orphan) - $calls);
             // Tiny caps (cap<=2 with orphans also AI): the max(1,...) clamp on
             // $post_ai_cap can hand the media slice to the post loop, zeroing this
@@ -415,43 +543,44 @@ function bps_run_automation($context = 'cron') {
             if ($orphan_done >= $orphan_budget) break;
             if (time() > $run_deadline) break;
             $cached = get_post_meta((int) $o['id'], '_bps_orphan_suggestions', true);
-            if (is_array($cached) && ($cached['mode'] ?? '') === $orphan_mode
-                    && !empty($cached['ts']) && (time() - (int) $cached['ts']) < BPS_Orphan_Detector::SUGGESTION_TTL) {
+            if (BPS_Orphan_Detector::suggestions_fresh($cached, $orphan_mode)) {
                     if (!$autolink_on_for_cron || !empty($cached['autolink_attempted'])) {
                         continue;
                     }
             }
             // Larger heuristic pool when autolink is on so ensure_targets can fall back
             // to less-popular candidates when top picks hit the per-source cap.
+            if (function_exists('bps_ai_state_reset')) bps_ai_state_reset();
             $sugs = ($orphan_mode === 'ai' && class_exists('BPS_AI_Helpers'))
-                ? BPS_AI_Helpers::internal_link_suggestions((int) $o['id'])
+                ? BPS_AI_Helpers::internal_link_suggestions((int) $o['id'], 30, ['deadline' => $run_deadline])
                 : BPS_Orphan_Detector::similar_pages((int) $o['id'], $autolink_on_for_cron ? 50 : 5);
+            $did_orphan_ai = ($orphan_mode === 'ai') && function_exists('bps_ai_last_call_dispatched') && bps_ai_last_call_dispatched();
             $sugs = array_values(is_array($sugs) ? $sugs : []);
             if (empty($sugs) && $orphan_mode === 'ai') {
                 // AI yielded nothing (provider failure or unusable JSON). Without a fallback
-                // the empty list would be cached for 24h and — with autolink on — the orphan
+                // the empty list would be cached and — with autolink on — the orphan
                 // would stay unwired. Heuristic similar-pages keeps the run productive; the
-                // cache keeps mode 'ai' so tomorrow's refresh retries the provider.
+                // cache keeps mode 'ai' so the next refresh retries the provider.
                 $sugs = array_values((array) BPS_Orphan_Detector::similar_pages((int) $o['id'], $autolink_on_for_cron ? 50 : 5));
                 $fallbacks++;
             }
-            update_post_meta((int) $o['id'], '_bps_orphan_suggestions', [
-                'ts'          => time(),
-                'mode'        => $orphan_mode,
-                    'suggestions' => $sugs,
-                    'autolink_attempted' => $autolink_on_for_cron,
-            ]);
             // Cron previously cached suggestions and stopped — when bps_orphan_autolink_enabled
             // is on, the inline path (BPS_Optimizer::process_orphan_item) is the only path that
             // wrote `_bps_autolink_targets`. AI-mode orphans never go through the inline path,
-            // so the auto-fix silently failed for the entire AI flow. Run the same wiring here.
+            // so the auto-fix silently failed for the entire AI flow. Run the same wiring here,
+            // BEFORE caching, so the wired count lands in the cache and an unproductive attempt
+            // (nothing wired) retries on the short TTL instead of parking for a week.
+            $wired = 0;
             if (class_exists('BPS_Orphan_Autolink') && !empty($sugs)) {
-                BPS_Orphan_Autolink::ensure_targets((int) $o['id'], $sugs);
+                $wired = (int) BPS_Orphan_Autolink::ensure_targets((int) $o['id'], $sugs);
             }
+            BPS_Orphan_Detector::cache_suggestions((int) $o['id'], $orphan_mode, $sugs, $autolink_on_for_cron, $wired);
             $orphan_done++;
-            if ($orphan_mode === 'ai') $calls++;
+            // Only count AI budget for calls that actually left the server — cache hits
+            // and candidate-less early returns used to eat the orphan budget as no-ops.
+            if ($did_orphan_ai) $calls++;
             $processed++;
-            if ($orphan_mode === 'ai' && $calls < $max_per_run) sleep($delay);
+            if ($did_orphan_ai && $calls < $max_per_run) sleep($delay);
         }
         if ($cron_suspend_bust) {
             BPS_Orphan_Autolink::suspend_cache_bust(false);

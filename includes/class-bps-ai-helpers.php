@@ -23,12 +23,12 @@ class BPS_AI_Helpers {
      * arg is kept in the signature for source-compat with older callers but is
      * unused — bps_call_ai handles provider-specific limits internally.
      */
-    private static function call($prompt, $max_tokens = 600) {
+    private static function call($prompt, $max_tokens = 600, array $opts = []) {
         unset($max_tokens);
         if (function_exists('bps_call_ai')) {
             // Null platform = the load balancer picks per call. Pinning to
             // bps_default_ai here used to bypass the rotation for every helper feature.
-            $r = bps_call_ai($prompt, null);
+            $r = bps_call_ai($prompt, null, $opts);
             return is_string($r) ? $r : '';
         }
         return '';
@@ -55,7 +55,9 @@ class BPS_AI_Helpers {
             '{"faqs":[{"q":"...","a":"..."}]} ' .
             "Do not include any prose outside the JSON.\n\nArticle:\n" . $body;
 
-        $raw = self::call($prompt, 900);
+        // raw: bps_call_ai's default one-liner cleanup reduced every fenced/multi-line
+        // JSON reply to '{' or 'json', silently killing this feature on most models.
+        $raw = self::call($prompt, 900, ['raw' => true]);
         if ($raw === '') return [];
         $json = self::extract_json($raw);
         if (!$json || empty($json['faqs']) || !is_array($json['faqs'])) return [];
@@ -108,7 +110,7 @@ class BPS_AI_Helpers {
             '{"score":<int>,"tips":["...","...","..."]} ' .
             "No prose outside the JSON.\n\nArticle:\n" . mb_substr($body, 0, 3000);
 
-        $raw = self::call($prompt, 300);
+        $raw = self::call($prompt, 300, ['raw' => true]);
         $json = $raw ? self::extract_json($raw) : null;
         if (is_array($json) && isset($json['score'])) {
             return [
@@ -145,7 +147,7 @@ class BPS_AI_Helpers {
 
     /* -------- Internal-link suggestions -------- */
 
-    public static function internal_link_suggestions($post_id, $candidates_limit = 30) {
+    public static function internal_link_suggestions($post_id, $candidates_limit = 30, array $opts = []) {
         $post = get_post($post_id);
         if (!$post) return [];
 
@@ -185,7 +187,7 @@ class BPS_AI_Helpers {
             "Article title: " . $post->post_title . "\nArticle body:\n" . $body . "\n\n" .
             "Candidates:\n" . wp_json_encode($list, JSON_UNESCAPED_UNICODE);
 
-        $raw = self::call($prompt, 700);
+        $raw = self::call($prompt, 700, array_merge($opts, ['raw' => true]));
         $json = $raw ? self::extract_json($raw) : null;
         if (!is_array($json) || empty($json['links'])) return [];
         // Only accept IDs that were actually in the candidate list — models sometimes

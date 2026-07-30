@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 2.8.1
+Stable tag: 2.8.2
 License: GPL2
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
@@ -103,6 +103,20 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.8.2 =
+Reliability release: fixes the Groq "messages[0].content must be a string" error, opaque OpenRouter failures, and the ways scheduled automation could silently stop making progress.
+
+* Fix: image alt calls no longer send image payloads to text-only models — the vision check now fails closed on unknown models (fetching the provider's model list on demand) instead of assuming capability, and Groq's qwen3 models are no longer mistaken for vision models. This is what produced "groq error: messages[0].content must be a string" on every scheduled run.
+* Fix: posts flagged "needs manual attention" during provider outages were permanently excluded from automation while still counted as missing on the dashboard. Strikes now only count when a provider actually answered, the flag self-expires after 30 days, filling a field through the plugin clears it, and the upgrade wipes all previously mis-flagged posts so the next run retries them.
+* Fix: orphan pages whose auto-link attempt found or wired nothing were parked as "done" for a week; unproductive attempts now retry daily. The dashboard also warns when orphan fixing is on but auto-link is off (or paused by dry-run) — the state where runs cache suggestions forever without ever dropping the count.
+* Fix: AI features that expect JSON (FAQ extraction, AI readability, AI orphan suggestions) were broken on most models — the response cleaner reduced multi-line JSON replies to a single brace, which was then cached as a success.
+* Fix: provider error notices no longer appear when a later provider in the failover chain succeeded; genuine whole-chain failures now show one notice with the real per-provider reasons (including OpenRouter's upstream provider name and error body, previously discarded as "Provider returned error").
+* Fix: a provider returning HTTP 200 with an empty completion never entered failover cooldown and kept winning the first slot of every call; deterministic client errors (400/401/404) now cool down for 30 minutes instead of retrying every 5.
+* Fix: failed image downloads no longer silently degrade a vision request into a text-only "describe this image" prompt — the invented description used to be written as real alt text. Downloads are also capped at 5 MB, verified to be images, use the "large" rendition instead of the multi-MB original, and are fetched once per failover chain instead of once per provider.
+* Fix: slow provider timeouts inside the post loop could spend the whole run's wall clock so the media alt sweep and orphan pass never executed; AI calls now honor the run deadline and the post loop is capped at ~65% of the time budget when later passes have work.
+* Fix: cache hits and skipped calls no longer consume the per-run AI call budget; snippet/title/alt failures now count strikes like keywords did, instead of re-burning budget on the same unfillable post forever.
+* Improved: a dashboard warning now appears when AI features are enabled but scheduled automation is off (the state where the AI toggle said "On — every feature uses AI on the daily cron" while the cron never ran), and when no provider is enabled and configured the run downgrades to heuristic with a clear notice instead of failing silently.
 
 = 2.8.1 =
 Cerebras vision fix.

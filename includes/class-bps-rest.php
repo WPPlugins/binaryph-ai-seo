@@ -345,20 +345,15 @@ class BPS_REST {
                     // suggestions (and wires the orphan when autolink is on).
                     $sugs = array_values((array) BPS_Orphan_Detector::similar_pages($id, $autolink_on ? 50 : 5));
                 }
-                // Persist suggestion cache + write autolinks when the toggle is on so a single-row
-                // "Find similar / AI suggestions" click on the Tools page also fixes that orphan
-                // — not just the bulk button. Without this, clicking through orphans one by one
-                // shows the suggestions but never drops the dashboard count.
-                update_post_meta($id, '_bps_orphan_suggestions', [
-                    'ts'          => time(),
-                    'mode'        => $mode,
-                    'suggestions' => $sugs,
-                    'autolink_attempted' => $autolink_on,
-                ]);
+                // Wire autolinks when the toggle is on, then persist the suggestion cache with
+                // the wired count, so a single-row "Find similar / AI suggestions" click on the
+                // Tools page also fixes that orphan — not just the bulk button — and an
+                // unproductive attempt retries on the short TTL instead of parking for a week.
                 $wired = 0;
                 if ($autolink_on && !empty($sugs)) {
                     $wired = (int) BPS_Orphan_Autolink::ensure_targets($id, $sugs);
                 }
+                BPS_Orphan_Detector::cache_suggestions($id, $mode, $sugs, $autolink_on, $wired);
                 return rest_ensure_response([
                     'suggestions' => array_slice($sugs, 0, 5),
                     'mode'        => $mode,
@@ -389,13 +384,11 @@ class BPS_REST {
                 $pool = BPS_Orphan_Detector::similar_pages($id, $autolink_on ? 50 : 5);
                 $pool = is_array($pool) ? array_values($pool) : [];
                 $display = array_slice($pool, 0, 5);
-                update_post_meta($id, '_bps_orphan_suggestions', [
-                    'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $pool, 'autolink_attempted' => $autolink_on,
-                ]);
                 $wired = 0;
                 if ($autolink_on && !empty($pool)) {
                     $wired = (int) BPS_Orphan_Autolink::ensure_targets($id, $pool);
                 }
+                BPS_Orphan_Detector::cache_suggestions($id, 'heuristic', $pool, $autolink_on, $wired);
                 return rest_ensure_response([
                     'suggestions' => $display,
                     'autolinked'  => $wired,
@@ -425,12 +418,11 @@ class BPS_REST {
                     $pool = is_array($pool) ? array_values($pool) : [];
                     $display = array_slice($pool, 0, 5);
                     $results[$orphan_id] = $display;
-                    update_post_meta($orphan_id, '_bps_orphan_suggestions', [
-                        'ts' => time(), 'mode' => 'heuristic', 'suggestions' => $pool, 'autolink_attempted' => $autolink_on,
-                    ]);
+                    $wired = 0;
                     if ($autolink_on && !empty($pool)) {
-                        BPS_Orphan_Autolink::ensure_targets($orphan_id, $pool);
+                        $wired = (int) BPS_Orphan_Autolink::ensure_targets($orphan_id, $pool);
                     }
+                    BPS_Orphan_Detector::cache_suggestions($orphan_id, 'heuristic', $pool, $autolink_on, $wired);
                 }
 
                 if ($autolink_on) {
@@ -869,13 +861,17 @@ class BPS_REST {
             return new WP_Error('too_fast', __('Please wait a few seconds between test calls.', 'binaryph-ai-seo'), ['status' => 429]);
         }
         set_transient('bps_test_provider_cooldown_' . $platform, 1, 5);
+        // The executor reports failures via the shared call-state (it no longer emits
+        // per-attempt admin notices); reset the window so this test's error is its own.
+        if (function_exists('bps_ai_state_reset')) bps_ai_state_reset();
         $start = microtime(true);
         $r = binaryph_ai_seo_execute_api_call('Reply with the single word: ok', $platform);
         $ms = (int) ((microtime(true) - $start) * 1000);
         if (!empty($r) && !empty($r[0])) {
             return rest_ensure_response(['ok' => true, 'ms' => $ms, 'response' => bps_clean_ai_response($r[0])]);
         }
-        return rest_ensure_response(['ok' => false, 'ms' => $ms]);
+        $errors = function_exists('bps_ai_last_call_errors') ? bps_ai_last_call_errors() : [];
+        return rest_ensure_response(['ok' => false, 'ms' => $ms, 'error' => (string) ($errors[$platform] ?? '')]);
     }
 
     /**
