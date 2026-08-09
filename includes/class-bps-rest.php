@@ -212,12 +212,72 @@ class BPS_REST {
             'methods' => 'GET',
             'permission_callback' => [__CLASS__, 'permission'],
             'callback' => function ($req) {
-                $limit = min(200, max(1, (int) $req->get_param('limit') ?: 50));
-                $offset = max(0, (int) $req->get_param('offset'));
+                $page = max(1, (int) $req->get_param('page'));
+                $per_page = min(100, max(5, (int) $req->get_param('per_page') ?: 20));
                 $field = sanitize_key($req->get_param('field') ?: '');
+                // Sources carry a ':dryrun' suffix (e.g. 'cron:dryrun') — sanitize_key
+                // would eat the colon, so use a matching custom whitelist instead.
+                $source = preg_replace('/[^a-z0-9:_\-]/', '', strtolower((string) $req->get_param('source')));
+                $search = sanitize_text_field((string) $req->get_param('search'));
+
+                $total = BPS_Audit_Logger::count($field, $source, $search);
+                $rows = BPS_Audit_Logger::recent($per_page, ($page - 1) * $per_page, $field, $source, $search);
+
+                // Prime the post cache once for the page — the old page did an uncached
+                // get_the_title() per row (100 queries per render).
+                $ids = array_values(array_unique(array_filter(array_map(function ($r) {
+                    return (int) $r->post_id;
+                }, $rows))));
+                if ($ids && function_exists('_prime_post_caches')) {
+                    _prime_post_caches($ids, false, false);
+                }
+
+                $items = [];
+                foreach ($rows as $r) {
+                    $src = (string) $r->source;
+                    $dryrun = substr($src, -7) === ':dryrun';
+                    if ($dryrun) $src = substr($src, 0, -7);
+                    $title = $r->post_id ? get_the_title($r->post_id) : '';
+                    $edit = $r->post_id ? get_edit_post_link((int) $r->post_id, 'raw') : '';
+                    $items[] = [
+                        'id'          => (int) $r->id,
+                        'when'        => (string) $r->created_at,
+                        'when_rel'    => human_time_diff(strtotime($r->created_at), (int) current_time('timestamp')),
+                        'post_id'     => (int) $r->post_id,
+                        'title'       => $title !== '' ? $title : ('#' . (int) $r->post_id),
+                        'edit_link'   => (string) $edit,
+                        'field'       => (string) $r->field,
+                        // Excerpts only — old/new are LONGTEXT and a page of raw values
+                        // could be megabytes.
+                        'old_excerpt' => wp_trim_words((string) $r->old_value, 12),
+                        'new_excerpt' => wp_trim_words((string) $r->new_value, 12),
+                        'source'      => $src,
+                        'dryrun'      => $dryrun,
+                    ];
+                }
                 return rest_ensure_response([
-                    'rows' => BPS_Audit_Logger::recent($limit, $offset, $field),
-                    'total' => BPS_Audit_Logger::count(),
+                    'items' => $items,
+                    'total' => $total,
+                    'pages' => (int) ceil($total / $per_page),
+                    'page'  => $page,
+                ]);
+            },
+        ]);
+
+        register_rest_route(self::NS, '/audit/clear', [
+            'methods' => 'POST',
+            // Destructive, site-wide: raw manage_options like migrate/find-replace.
+            'permission_callback' => [__CLASS__, 'permission_admin'],
+            'callback' => function ($req) {
+                $days = (int) $req->get_param('days');
+                if (!in_array($days, [0, 30, 90], true)) {
+                    return new WP_Error('bad_days', __('days must be 0, 30, or 90.', 'binaryph-ai-seo'), ['status' => 400]);
+                }
+                $deleted = BPS_Audit_Logger::clear_older_than($days);
+                return rest_ensure_response([
+                    'ok'        => true,
+                    'deleted'   => $deleted,
+                    'remaining' => BPS_Audit_Logger::count(),
                 ]);
             },
         ]);
@@ -237,7 +297,7 @@ class BPS_REST {
             'permission_callback' => [__CLASS__, 'permission_admin'],
             'callback' => function ($req) {
                 $source = sanitize_key($req->get_param('source'));
-                if (!in_array($source, BPS_Migrator::SOURCES, true)) return new WP_Error('bad_source', 'Unknown source', ['status' => 400]);
+                if (!in_array($source, BPS_Migrator::SOURCES, true)) return new WP_Error('bad_source', __('Unknown source.', 'binaryph-ai-seo'), ['status' => 400]);
                 return rest_ensure_response(BPS_Migrator::scan($source));
             },
         ]);
@@ -247,7 +307,7 @@ class BPS_REST {
             'permission_callback' => [__CLASS__, 'permission_admin'],
             'callback' => function ($req) {
                 $source = sanitize_key($req->get_param('source'));
-                if (!in_array($source, BPS_Migrator::SOURCES, true)) return new WP_Error('bad_source', 'Unknown source', ['status' => 400]);
+                if (!in_array($source, BPS_Migrator::SOURCES, true)) return new WP_Error('bad_source', __('Unknown source.', 'binaryph-ai-seo'), ['status' => 400]);
                 $dry_run = (bool) $req->get_param('dry_run');
                 // Migration of large datasets can exceed default 30s. Hosts that disable this silently no-op.
                 @set_time_limit(300); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
@@ -277,7 +337,7 @@ class BPS_REST {
             return $m;
         };
         $access_guard = function ($id) {
-            if (!current_user_can('edit_post', $id)) return new WP_Error('forbidden', 'Cannot edit post', ['status' => 403]);
+            if (!current_user_can('edit_post', $id)) return new WP_Error('forbidden', __('You cannot edit this post.', 'binaryph-ai-seo'), ['status' => 403]);
             return null;
         };
         register_rest_route(self::NS, '/ai/faq/(?P<id>\d+)', [
@@ -455,10 +515,10 @@ class BPS_REST {
                 $orphan_id = (int) $req->get_param('orphan_id');
                 $source_id = (int) $req->get_param('source_id');
                 if ($orphan_id <= 0 || $source_id <= 0) {
-                    return new WP_Error('bad_request', 'Missing orphan_id or source_id', ['status' => 400]);
+                    return new WP_Error('bad_request', __('Missing orphan_id or source_id.', 'binaryph-ai-seo'), ['status' => 400]);
                 }
                 if (!current_user_can('edit_post', $source_id)) {
-                    return new WP_Error('forbidden', 'Cannot edit source post', ['status' => 403]);
+                    return new WP_Error('forbidden', __('You cannot edit the source post.', 'binaryph-ai-seo'), ['status' => 403]);
                 }
                 $enable = (bool) $req->get_param('enable');
                 $was_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
@@ -518,9 +578,9 @@ class BPS_REST {
             'permission_callback' => [__CLASS__, 'permission'],
             'callback' => function ($req) {
                 $id = (int) $req->get_param('id');
-                if ($id <= 0) return new WP_Error('bad_id', 'Missing redirect id', ['status' => 400]);
+                if ($id <= 0) return new WP_Error('bad_id', __('Missing redirect id.', 'binaryph-ai-seo'), ['status' => 400]);
                 $data = (array) $req->get_param('data');
-                if (empty($data)) return new WP_Error('no_changes', 'No fields to update', ['status' => 400]);
+                if (empty($data)) return new WP_Error('no_changes', __('No fields to update.', 'binaryph-ai-seo'), ['status' => 400]);
                 // Sanitize at the boundary: only known columns, typed values.
                 $clean = [];
                 if (isset($data['source'])) $clean['source'] = sanitize_text_field((string) $data['source']);
@@ -539,9 +599,9 @@ class BPS_REST {
                 foreach (['activate_at', 'deactivate_at'] as $dt) {
                     if (array_key_exists($dt, $data)) $clean[$dt] = sanitize_text_field((string) $data[$dt]);
                 }
-                if (empty($clean)) return new WP_Error('no_changes', 'No valid fields to update', ['status' => 400]);
+                if (empty($clean)) return new WP_Error('no_changes', __('No valid fields to update.', 'binaryph-ai-seo'), ['status' => 400]);
                 $ok = BPS_Redirects::update($id, $clean);
-                if (!$ok) return new WP_Error('update_failed', 'Could not update redirect (homepage source, duplicate source, or invalid data)', ['status' => 400]);
+                if (!$ok) return new WP_Error('update_failed', __('Could not update redirect (homepage source, duplicate source, or invalid data).', 'binaryph-ai-seo'), ['status' => 400]);
                 return rest_ensure_response(['ok' => true]);
             },
         ]);
@@ -552,7 +612,7 @@ class BPS_REST {
                 $action = sanitize_key((string) $req->get_param('action'));
                 $ids    = (array) $req->get_param('ids');
                 $ids    = array_values(array_filter(array_map('intval', $ids), function ($n) { return $n > 0; }));
-                if (empty($ids)) return new WP_Error('no_ids', 'No redirects selected', ['status' => 400]);
+                if (empty($ids)) return new WP_Error('no_ids', __('No redirects selected.', 'binaryph-ai-seo'), ['status' => 400]);
                 switch ($action) {
                     case 'delete':
                         return rest_ensure_response(['ok' => true, 'count' => BPS_Redirects::bulk_delete($ids)]);
@@ -561,7 +621,7 @@ class BPS_REST {
                     case 'deactivate':
                         return rest_ensure_response(['ok' => true, 'count' => BPS_Redirects::bulk_set_active($ids, 0)]);
                 }
-                return new WP_Error('bad_action', 'Unknown bulk action', ['status' => 400]);
+                return new WP_Error('bad_action', __('Unknown bulk action.', 'binaryph-ai-seo'), ['status' => 400]);
             },
         ]);
         register_rest_route(self::NS, '/redirects/export-csv', [
@@ -709,8 +769,8 @@ class BPS_REST {
     public static function regenerate($req) {
         $post_id = (int) $req['id'];
         $field = sanitize_key($req->get_param('field'));
-        if (!$post_id || !get_post($post_id)) return new WP_Error('not_found', 'Post not found', ['status' => 404]);
-        if (!current_user_can('edit_post', $post_id)) return new WP_Error('forbidden', 'Cannot edit post', ['status' => 403]);
+        if (!$post_id || !get_post($post_id)) return new WP_Error('not_found', __('Post not found.', 'binaryph-ai-seo'), ['status' => 404]);
+        if (!current_user_can('edit_post', $post_id)) return new WP_Error('forbidden', __('You cannot edit this post.', 'binaryph-ai-seo'), ['status' => 403]);
 
         // Resolve mode: per-request override > saved global mode > heuristic. AI is auto-downgraded
         // to heuristic when no provider is configured, but we surface the downgrade so the JS can
@@ -783,7 +843,7 @@ class BPS_REST {
                 $value = sanitize_title($kw_val);
                 break;
             default:
-                return new WP_Error('bad_field', 'Unknown field', ['status' => 400]);
+                return new WP_Error('bad_field', __('Unknown field.', 'binaryph-ai-seo'), ['status' => 400]);
         }
 
         return rest_ensure_response([
@@ -800,7 +860,7 @@ class BPS_REST {
         $post_id = (int) $req['id'];
         $field = sanitize_key($req->get_param('field'));
         $value = $req->get_param('value');
-        if (!$post_id || !current_user_can('edit_post', $post_id)) return new WP_Error('forbidden', 'Cannot edit post', ['status' => 403]);
+        if (!$post_id || !current_user_can('edit_post', $post_id)) return new WP_Error('forbidden', __('You cannot edit this post.', 'binaryph-ai-seo'), ['status' => 403]);
 
         if ($field === 'noindex') {
             BPS_Adapter_Factory::primary()->set_noindex($post_id, $value ? 1 : 0);
@@ -827,7 +887,7 @@ class BPS_REST {
                 }
             }
         } else {
-            return new WP_Error('bad_field', 'Unknown field', ['status' => 400]);
+            return new WP_Error('bad_field', __('Unknown field.', 'binaryph-ai-seo'), ['status' => 400]);
         }
 
         return rest_ensure_response(['ok' => true]);

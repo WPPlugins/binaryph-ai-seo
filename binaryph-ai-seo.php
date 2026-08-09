@@ -3,11 +3,13 @@
  * Plugin Name: BinaryPH AI SEO
  * Plugin URI: https://binary.ph/binaryph-ai-seo
  * Description: A complete WordPress SEO plugin with AI-powered keyword, meta description, alt text, schema, sitemap, redirects, and 1-click optimization.
- * Version: 2.8.2
+ * Version: 2.9.0
  * Author: BinaryPH
  * Author URI: https://binary.ph
  * Text Domain: binaryph-ai-seo
- * License: GPL2
+ * Domain Path: /languages
+ * License: GPLv2 or later
+ * License URI: https://www.gnu.org/licenses/gpl-2.0.html
  * Requires PHP: 8.0
  * Requires at least: 6.5
  * Tested up to: 7.0
@@ -19,7 +21,7 @@ if (!defined('ABSPATH')) {
 
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
-define('BINARYPH_AI_SEO_VERSION', '2.8.2');
+define('BINARYPH_AI_SEO_VERSION', '2.9.0');
 define('BINARYPH_AI_SEO_PATH', plugin_dir_path(__FILE__));
 define('BINARYPH_AI_SEO_URL', plugin_dir_url(__FILE__));
 define('BINARYPH_AI_SEO_FILE', __FILE__);
@@ -36,17 +38,9 @@ require_once BINARYPH_AI_SEO_PATH . 'includes/cron.php';
 add_action('plugins_loaded', 'binaryph_ai_seo_init');
 function binaryph_ai_seo_init() {
     BPS_Plugin::instance()->boot();
-
-    if (is_admin()) {
-        require_once BINARYPH_AI_SEO_PATH . 'admin/settings.php';
-        require_once BINARYPH_AI_SEO_PATH . 'admin/settings-api.php';
-        require_once BINARYPH_AI_SEO_PATH . 'admin/settings-posts.php';
-        require_once BINARYPH_AI_SEO_PATH . 'admin/settings-pages.php';
-        require_once BINARYPH_AI_SEO_PATH . 'admin/settings-schedule.php';
-        if (class_exists('WooCommerce')) {
-            require_once BINARYPH_AI_SEO_PATH . 'admin/settings-products.php';
-        }
-    }
+    // The legacy admin/settings*.php stubs were removed in 2.9.0 — their slugs are
+    // handled by BPS_Admin_Menu::redirect_legacy_pages(), and nothing referenced the
+    // stub functions.
 }
 
 register_activation_hook(__FILE__, 'binaryph_ai_seo_activate');
@@ -60,4 +54,6 @@ function binaryph_ai_seo_deactivate() {
     wp_clear_scheduled_hook('bps_digest_hook');
     wp_clear_scheduled_hook('bps_link_scan_hook');
     wp_clear_scheduled_hook('bps_optimize_first_run');
+    wp_clear_scheduled_hook('bps_optimize_catchup');
+    wp_clear_scheduled_hook('bps_maintenance_hook');
 }

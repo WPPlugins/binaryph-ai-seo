@@ -4,8 +4,9 @@ Tags: seo, ai, schema, sitemap, redirects
 Requires at least: 6.5
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 2.8.2
-License: GPL2
+Stable tag: 2.9.0
+License: GPLv2 or later
+License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
 
@@ -103,6 +104,22 @@ Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build i
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 2.9.0 =
+Convergence release: scheduled automation now actually finishes the backlog, the audit log becomes a real tool, and a broad production-hardening pass.
+
+* New: catch-up mode (on by default) — when a run finishes with work left over, the plugin schedules another run ~20 minutes later until the backlog is gone, bounded by a new "Daily AI-call limit" (default 50, Settings → Automation). Previously one capped daily run could be permanently outpaced by a site that publishes ~2 posts/day, so the "items need attention" count only ever grew.
+* New: catch-up runs process oldest content first, so the old backlog can no longer be starved forever by a steady stream of new posts.
+* New: the dashboard tells the truth about throughput — a forecast line ("clears in ~X days" / "will never clear at this budget"), a Missing SEO title card (it was always counted in the headline but had no card, so the cards never summed to the total), and a catch-up progress line under Last automation run.
+* New: audit log overhaul — server-side pagination with per-page picker, filters by field and source, search by post title, relative timestamps, a per-provider AI usage breakdown, and a Clear log button (everything / older than 30 / 90 days; admins only). Retention is now configurable (Settings → Advanced) and old entries prune automatically.
+* Fix: log pruning (audit, AI calls, 404s) ran only when scheduled automation was enabled — with the schedule off, all three tables grew forever. Pruning now runs on its own daily maintenance event, always.
+* Fix: the 404 "Clean noise" sweep classified stored rows against the CURRENT request's query string — a request carrying e.g. ?author=1 could mark every logged 404 as bot noise and delete the whole log. Stored rows are now judged only on their own URL.
+* Fix: redirect lookups no longer cost every front-end pageview 1–2 uncached queries on sites with no redirects (cached rule counts short-circuit), and the exact-match lookup now uses the source index instead of a full-table BINARY scan.
+* Fix: the Redirects page now follows POST-redirect-GET — refreshing after adding or dismissing no longer re-submits the form.
+* Fix: paginated sitemaps advertised the site-wide last-modified date on every page; now only page 1 carries lastmod, and the sitemap index and /llms.txt are cached instead of rebuilt on every crawler hit.
+* Fix: editor autosaves no longer wipe the score/orphan/content caches on every keystroke (autosave/revision guards on all save_post handlers).
+* Improved: "Optimize my whole site" with AI mode now reports an honest plan ("~N calls needed at up to M/day — done in ~X days") instead of a vague toast; wording around AI calls vs items corrected throughout.
+* Improved: i18n pass — the redirects page script moved from inline PHP to a proper translatable asset, REST error messages are translatable, and the plugin now ships license/domain-path headers per directory guidelines. Removed six dead legacy admin stubs.
 
 = 2.8.2 =
 Reliability release: fixes the Groq "messages[0].content must be a string" error, opaque OpenRouter failures, and the ways scheduled automation could silently stop making progress.

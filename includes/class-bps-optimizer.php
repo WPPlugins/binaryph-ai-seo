@@ -141,7 +141,13 @@ class BPS_Optimizer {
             self::trigger_first_ai_run();
         }
 
-        return self::status();
+        $status = self::status();
+        // Feature modes changed — the cached forecast is stale, and the JS uses the
+        // fresh one to tell the user how long the background AI work will take.
+        delete_transient('bps_backlog_forecast');
+        $status['forecast'] = BPS_Score::backlog_forecast();
+        $status['catchup_enabled'] = get_option('bps_catchup_enabled', '1') === '1';
+        return $status;
     }
 
     /**
@@ -166,12 +172,15 @@ class BPS_Optimizer {
             self::ensure_daily_cron();
             self::trigger_first_ai_run();
         }
+        delete_transient('bps_backlog_forecast');
         return [
             'ok'        => true,
             'features'  => $features,
             'scheduled' => $split['scheduled'],
             'inline'    => $split['inline'],
             'next_run'  => wp_next_scheduled('binaryph_ai_seo_cron_hook'),
+            'forecast'  => BPS_Score::backlog_forecast(),
+            'catchup_enabled' => get_option('bps_catchup_enabled', '1') === '1',
         ];
     }
 

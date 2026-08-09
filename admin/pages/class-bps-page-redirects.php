@@ -6,7 +6,7 @@ if (!defined('ABSPATH')) exit;
 class BPS_Page_Redirects {
     public static function render() {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
-        self::handle_post();
+        self::render_notice_from_query();
 
         $redirects = BPS_Redirects::all();
         $err404s   = BPS_Redirects::recent_404s();
@@ -296,604 +296,7 @@ class BPS_Page_Redirects {
                 <?php endif; ?>
             </div>
         </div>
-        <script>
-        document.addEventListener('click', function(e){
-            var btn = e.target.closest('.bps-redirect-quick');
-            if (!btn) return;
-            var src = document.getElementById('bps_red_source');
-            var tgt = document.getElementById('bps_red_target');
-            var mt  = document.getElementById('bps_red_match_type');
-            var ic  = document.getElementById('bps_red_ignore_case');
-            src.value = btn.dataset.source || '';
-            // 404 fixes are always exact-match. If the user previously set match_type to
-            // 'contains' or similar and didn't reset it, clicking "Redirect to suggestion"
-            // would store a contains rule with the 404 URL as a substring — almost certainly
-            // not what they intended. Force exact + no ignore_case for the safe default.
-            if (mt) {
-                mt.value = 'exact';
-                mt.dispatchEvent(new Event('change', { bubbles: true })); // refresh placeholder
-            }
-            if (ic) ic.checked = false;
-            // Pre-fill the suggested target when the suggester found a confident match;
-            // user can still edit before submitting. Otherwise focus the target field.
-            if (btn.dataset.suggested) {
-                tgt.value = btn.dataset.suggested;
-                tgt.focus();
-                tgt.select();
-            } else {
-                tgt.focus();
-            }
-            src.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        });
-
-        // 404 review-and-redirect: server computes suggestions for every 404 with a
-        // confident slug match (≥60% similar_text). Modal lists them all with checkboxes,
-        // sorted by confidence; user reviews, ticks the ones to apply, picks 301/302,
-        // clicks Apply. Server validates each item again (defensive) and creates only
-        // the checked rows. Every redirect is an explicit user decision.
-        //
-        // 404 noise cleanup: deletes existing log rows whose URL matches a bot-scan
-        // pattern. Never creates redirects — pure cleanup.
-        //
-        // NOTE: this inline script runs during page parsing — BEFORE the footer-enqueued
-        // bps-core.js defines window.BPS. So we attach click handlers immediately (the
-        // button elements exist above this script) but only DEREFERENCE window.BPS inside
-        // the click callbacks, which fire long after the footer scripts have loaded.
-        // A top-level `if (!window.BPS) return;` would silently skip attaching the
-        // handlers and the buttons would do nothing.
-        (function () {
-            var statusEl = document.getElementById('bps-404-bulk-status');
-            function setStatus(msg) { if (statusEl) statusEl.textContent = msg; }
-            function escHtml(s) {
-                return String(s).replace(/[&<>"']/g, function (c) {
-                    return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c];
-                });
-            }
-            function confidenceClass(score) {
-                if (score >= 85) return 'bps-conf-high';
-                if (score >= 75) return 'bps-conf-mid';
-                return 'bps-conf-low';
-            }
-
-            // ---------- Review redirects modal ----------
-            var reviewBtn = document.getElementById('bps-404-review');
-            if (reviewBtn) reviewBtn.addEventListener('click', function () {
-                reviewBtn.disabled = true;
-                setStatus('Computing suggestions…');
-                BPS.rest('/redirects/preview-suggestions').then(function (res) {
-                    setStatus('');
-                    reviewBtn.disabled = false;
-                    res = res || {};
-                    var sugs = res.suggestions || [];
-                    var meta = {
-                        scanned: parseInt(res.scanned || 0, 10),
-                        total: parseInt(res.total_unresolved || 0, 10),
-                        cap: parseInt(res.cap || 0, 10),
-                    };
-                    if (!sugs.length) {
-                        if (meta.total === 0) {
-                            BPS.toast('No unresolved 404s.', 'info', 4000);
-                        } else if (meta.scanned < meta.total) {
-                            BPS.toast('Scanned the top ' + meta.scanned + ' of ' + meta.total + ' 404s — none had a confident slug match. Use the per-row buttons for manual review.', 'info', 7000);
-                        } else {
-                            BPS.toast('No high-confidence suggestions found across all ' + meta.total + ' unresolved 404s. Use the per-row buttons for manual review.', 'info', 7000);
-                        }
-                        return;
-                    }
-                    openReviewModal(sugs, meta);
-                }).catch(function (err) {
-                    setStatus('');
-                    reviewBtn.disabled = false;
-                    BPS.toast((err && err.message) || 'Could not compute suggestions', 'error');
-                });
-            });
-
-            function openReviewModal(suggestions, meta) {
-                // Build modal body. Compact layout: sticky controls header + scrollable
-                // checkbox list + footer with running count and apply button.
-                var bodyEl = document.createElement('div');
-                bodyEl.className = 'bps-review-modal';
-
-                // Single source-of-truth row renderer so the initial render and the
-                // sort-toggle re-render produce identical markup. Avoids drift between
-                // the two when columns get added/changed.
-                function renderRow(s, i, isChecked) {
-                    var conf = confidenceClass(s.similarity);
-                    var icon = s.similarity >= 85 ? '✓' : (s.similarity >= 75 ? '·' : '⚠');
-                    var typeLabel = s.type_label || '';
-                    var typeKey = s.type || '';
-                    return ''
-                        + '<label class="bps-review-row" data-i="' + i + '">'
-                        +   '<input type="checkbox" class="bps-review-cb"' + (isChecked ? ' checked' : '') + ' data-i="' + i + '">'
-                        +   '<span class="bps-pill bps-pill-type bps-review-type" data-type="' + escHtml(typeKey) + '">' + escHtml(typeLabel) + '</span>'
-                        +   '<span class="bps-review-source" title="' + escHtml(s.url) + '">' + escHtml(s.url) + '</span>'
-                        +   '<span class="bps-review-arrow" aria-hidden="true">→</span>'
-                        +   '<span class="bps-review-target" title="' + escHtml(s.target) + '">' + escHtml(s.target) + '</span>'
-                        +   '<span class="bps-review-conf ' + conf + '">' + icon + ' ' + s.similarity + '%</span>'
-                        +   (s.hits > 1 ? '<span class="bps-review-hits">' + s.hits + '×</span>' : '<span class="bps-review-hits"></span>')
-                        + '</label>';
-                }
-
-                var rows = suggestions.map(function (s, i) {
-                    return renderRow(s, i, s.similarity >= 75);
-                }).join('');
-
-                var preCheckedCount = suggestions.filter(function (s) { return s.similarity >= 75; }).length;
-
-                // Coverage banner: when the cap was hit AND there are more unresolved
-                // 404s than we scanned, tell the user explicitly. Otherwise stay quiet.
-                var coverageBanner = '';
-                if (meta && meta.scanned < meta.total) {
-                    var noSugs = meta.scanned - suggestions.length;
-                    coverageBanner = '<div class="bps-review-coverage">'
-                        + '<strong>Showing ' + suggestions.length + ' suggestions</strong> from the top '
-                        + meta.scanned + ' (of ' + meta.total + ' unresolved 404s, sorted by hits). '
-                        + (noSugs > 0 ? noSugs + ' scanned URLs had no confident slug match. ' : '')
-                        + 'After applying, run <em>Review redirects</em> again to scan the next ' + (meta.total - meta.scanned) + '.'
-                        + '</div>';
-                } else if (meta && suggestions.length < meta.total) {
-                    coverageBanner = '<div class="bps-review-coverage">'
-                        + '<strong>' + suggestions.length + ' suggestions</strong> across all ' + meta.total + ' unresolved 404s. '
-                        + 'The remaining ' + (meta.total - suggestions.length) + ' had no confident slug match — use the per-row buttons for manual review.'
-                        + '</div>';
-                }
-
-                bodyEl.innerHTML = ''
-                    + coverageBanner
-                    + '<div class="bps-review-controls">'
-                    +   '<label class="bps-review-selectall"><input type="checkbox" id="bps-review-selectall"> Select all</label>'
-                    +   '<div class="bps-review-sort">'
-                    +     '<span class="bps-card-meta">Sort:</span>'
-                    +     '<label><input type="radio" name="bps-review-sort" value="confidence" checked> Confidence</label>'
-                    +     '<label><input type="radio" name="bps-review-sort" value="hits"> Hits</label>'
-                    +   '</div>'
-                    +   '<div class="bps-review-code">'
-                    +     '<span class="bps-card-meta" title="301 = permanent (cached by browsers ~1 year). 302 = temporary (re-checked daily, easy to roll back if a redirect turns out wrong).">Type:</span>'
-                    +     '<label><input type="radio" name="bps-review-code" value="301" checked> 301 permanent</label>'
-                    +     '<label><input type="radio" name="bps-review-code" value="302"> 302 temporary</label>'
-                    +   '</div>'
-                    + '</div>'
-                    + '<div class="bps-review-legend">'
-                    +   '<span class="bps-card-meta">≥85% pre-checked  ·  60–74% needs review (unchecked)  ·  ⚠ low confidence</span>'
-                    + '</div>'
-                    + '<div class="bps-review-list" id="bps-review-list">' + rows + '</div>'
-                    + '<div class="bps-review-footer">'
-                    +   '<span id="bps-review-count" class="bps-card-meta">' + preCheckedCount + ' of ' + suggestions.length + ' selected</span>'
-                    + '</div>';
-
-                var modalRef = BPS.modal({
-                    title: 'Review ' + suggestions.length + ' suggested redirects',
-                    body: bodyEl,
-                    okLabel: 'Apply ' + preCheckedCount + ' redirects',
-                    cancelLabel: 'Cancel',
-                    onOk: function (close) {
-                        var code = parseInt(bodyEl.querySelector('input[name="bps-review-code"]:checked').value, 10);
-                        if (![301, 302].includes(code)) code = 301;
-                        var picked = [];
-                        bodyEl.querySelectorAll('.bps-review-cb:checked').forEach(function (cb) {
-                            var s = suggestions[parseInt(cb.dataset.i, 10)];
-                            if (s) picked.push({ source: s.url, target: s.target });
-                        });
-                        if (picked.length === 0) {
-                            BPS.toast('Nothing selected — pick at least one row or click Cancel.', 'info');
-                            return;
-                        }
-                        close(true);
-                        applySelection(picked, code);
-                    },
-                });
-
-                // Wire interactions.
-                var listEl = bodyEl.querySelector('#bps-review-list');
-                var countEl = bodyEl.querySelector('#bps-review-count');
-                var selectAllCb = bodyEl.querySelector('#bps-review-selectall');
-                var okBtn = modalRef.el.querySelector('.bps-modal-ok');
-
-                function refreshCount() {
-                    var checked = bodyEl.querySelectorAll('.bps-review-cb:checked').length;
-                    var total = suggestions.length;
-                    countEl.textContent = checked + ' of ' + total + ' selected';
-                    if (okBtn) okBtn.textContent = checked === 0 ? 'Apply' : ('Apply ' + checked + ' redirect' + (checked === 1 ? '' : 's'));
-                    if (selectAllCb) {
-                        selectAllCb.checked = checked === total && total > 0;
-                        selectAllCb.indeterminate = checked > 0 && checked < total;
-                    }
-                }
-
-                listEl.addEventListener('change', function (e) {
-                    if (e.target.classList.contains('bps-review-cb')) refreshCount();
-                });
-
-                if (selectAllCb) selectAllCb.addEventListener('change', function () {
-                    var on = selectAllCb.checked;
-                    bodyEl.querySelectorAll('.bps-review-cb').forEach(function (cb) { cb.checked = on; });
-                    refreshCount();
-                });
-
-                bodyEl.querySelectorAll('input[name="bps-review-sort"]').forEach(function (radio) {
-                    radio.addEventListener('change', function () {
-                        var by = radio.value;
-                        // Capture currently-checked indices BEFORE re-rendering so we
-                        // can restore checks after the rows shuffle.
-                        var checkedIdx = {};
-                        bodyEl.querySelectorAll('.bps-review-cb:checked').forEach(function (cb) {
-                            checkedIdx[parseInt(cb.dataset.i, 10)] = true;
-                        });
-                        var ordered = suggestions.map(function (s, i) { return { s: s, i: i }; });
-                        ordered.sort(function (a, b) {
-                            if (by === 'hits') {
-                                if (a.s.hits !== b.s.hits) return b.s.hits - a.s.hits;
-                                return b.s.similarity - a.s.similarity;
-                            }
-                            if (a.s.similarity !== b.s.similarity) return b.s.similarity - a.s.similarity;
-                            return b.s.hits - a.s.hits;
-                        });
-                        listEl.innerHTML = ordered.map(function (item) {
-                            return renderRow(item.s, item.i, !!checkedIdx[item.i]);
-                        }).join('');
-                    });
-                });
-
-                refreshCount();
-            }
-
-            function applySelection(items, code) {
-                setStatus('Applying ' + items.length + ' redirects…');
-                BPS.rest('/redirects/apply-selected', { method: 'POST', data: { items: items, code: code } })
-                    .then(function (res) {
-                        var created = (res && res.created) || 0;
-                        var skipped = (res && res.skipped) || 0;
-                        var msg = 'Created ' + created + ' redirect' + (created === 1 ? '' : 's') + ' (' + code + ')';
-                        if (skipped > 0) msg += ', ' + skipped + ' skipped (already redirected or self-loop)';
-                        BPS.toast(msg, 'success', 6000);
-                        setTimeout(function () { window.location.reload(); }, 1500);
-                    })
-                    .catch(function (err) {
-                        setStatus('');
-                        BPS.toast((err && err.message) || 'Apply failed', 'error');
-                    });
-            }
-
-            // ---------- Noise cleanup ----------
-            var noiseBtn = document.getElementById('bps-404-clean-noise');
-            if (noiseBtn) noiseBtn.addEventListener('click', function () {
-                BPS.modal({
-                    title: 'Clear bot-scan noise from the 404 log?',
-                    body: '<p>This deletes 404 entries whose URL matches a known attack / scanner pattern (/.env, /wp-config.bak, /xmlrpc.php, etc.). Real 404s from missing pages are not touched.</p>',
-                    okLabel: 'Clear noise',
-                    cancelLabel: 'Cancel',
-                    onOk: function (close) {
-                        close(true);
-                        noiseBtn.disabled = true;
-                        setStatus('Scanning…');
-                        BPS.rest('/redirects/clean-noise', { method: 'POST' })
-                            .then(function (res) {
-                                BPS.toast('Removed ' + (res.deleted || 0) + ' noise entries from ' + (res.scanned || 0) + ' scanned.', 'success', 5000);
-                                setTimeout(function () { window.location.reload(); }, 1200);
-                            })
-                            .catch(function (err) {
-                                BPS.toast((err && err.message) || 'Cleanup failed', 'error');
-                                noiseBtn.disabled = false;
-                            });
-                    },
-                });
-            });
-
-            // ---------- Add-form: 410/451 hide target requirement ----------
-            // Maintenance codes don't need a destination URL. Toggle the `required`
-            // attribute and the visual hint so the form's HTML5 validation matches.
-            var codeSel = document.getElementById('bps_red_code');
-            var tgtInput = document.getElementById('bps_red_target');
-            var tgtHint = document.getElementById('bps_red_target_hint');
-            function syncTargetRequired() {
-                if (!codeSel || !tgtInput) return;
-                var c = parseInt(codeSel.value, 10);
-                var maintenance = (c === 410 || c === 451);
-                tgtInput.required = !maintenance;
-                tgtInput.disabled = maintenance;
-                if (tgtHint) tgtHint.style.display = maintenance ? 'block' : 'none';
-            }
-            if (codeSel) {
-                codeSel.addEventListener('change', syncTargetRequired);
-                syncTargetRequired();
-            }
-
-            // ---------- Add-form: dynamic source placeholder ----------
-            // The same input means different things per match type. A static placeholder
-            // pegged to "exact" misleads users on Contains / Starts / Ends / Regex. Update
-            // the placeholder live so users see the right hint inline.
-            var matchSel = document.getElementById('bps_red_match_type');
-            var srcInput = document.getElementById('bps_red_source');
-            var placeholders = {
-                exact:    '/old-page/',
-                contains: 'oranges',
-                starts:   '/category/old/',
-                ends:     '.html',
-                regex:    '^/blog/(.+)$'
-            };
-            function syncSourcePlaceholder() {
-                if (!matchSel || !srcInput) return;
-                srcInput.placeholder = placeholders[matchSel.value] || '/old-page/';
-            }
-            if (matchSel) {
-                matchSel.addEventListener('change', syncSourcePlaceholder);
-                syncSourcePlaceholder();
-            }
-
-            // ---------- Active redirects: search, bulk actions, edit modal, toggle, export ----------
-            var tableBody = document.querySelector('.bps-redirects-table tbody');
-            var searchInput = document.getElementById('bps-redirects-search');
-            var countLabel = document.getElementById('bps-redirects-count');
-            var bulkSel = document.getElementById('bps-redirects-bulk-action');
-            var bulkApply = document.getElementById('bps-redirects-bulk-apply');
-            var selectAll = document.getElementById('bps-redirects-selectall');
-            var selectedLabel = document.getElementById('bps-redirects-selected');
-            var exportBtn = document.getElementById('bps-redirects-export');
-
-            function getRows() { return tableBody ? Array.prototype.slice.call(tableBody.querySelectorAll('tr.bps-redirect-row')) : []; }
-
-            function refreshSelected() {
-                var rows = getRows();
-                var checked = rows.filter(function (r) {
-                    var cb = r.querySelector('.bps-redirect-cb');
-                    return cb && cb.checked && r.style.display !== 'none';
-                });
-                if (selectedLabel) selectedLabel.textContent = checked.length + ' <?php echo esc_js(__('selected', 'binaryph-ai-seo')); ?>';
-                if (bulkApply) bulkApply.disabled = !(checked.length > 0 && bulkSel && bulkSel.value);
-                if (selectAll) {
-                    var visible = rows.filter(function (r) { return r.style.display !== 'none'; });
-                    selectAll.checked = visible.length > 0 && checked.length === visible.length;
-                    selectAll.indeterminate = checked.length > 0 && checked.length < visible.length;
-                }
-            }
-
-            // Client-side search filter — instant, no REST round-trip. Hides rows whose
-            // pre-rendered `data-haystack` (lowercased "source target match_type") doesn't
-            // include the search term. Selected-but-hidden rows stay checked so the count
-            // doesn't lie, but they're excluded from bulk actions.
-            if (searchInput) {
-                searchInput.addEventListener('input', function () {
-                    var q = (searchInput.value || '').trim().toLowerCase();
-                    var rows = getRows();
-                    var visible = 0;
-                    rows.forEach(function (r) {
-                        var hay = r.dataset.haystack || '';
-                        var match = !q || hay.indexOf(q) !== -1;
-                        r.style.display = match ? '' : 'none';
-                        if (match) visible++;
-                    });
-                    if (countLabel) countLabel.textContent = q
-                        ? (visible + ' <?php echo esc_js(__('match', 'binaryph-ai-seo')); ?>' + (visible === 1 ? '' : 'es'))
-                        : (rows.length + ' <?php echo esc_js(__('redirects', 'binaryph-ai-seo')); ?>');
-                    refreshSelected();
-                });
-            }
-
-            if (selectAll) {
-                selectAll.addEventListener('change', function () {
-                    var on = selectAll.checked;
-                    getRows().forEach(function (r) {
-                        if (r.style.display === 'none') return;
-                        var cb = r.querySelector('.bps-redirect-cb');
-                        if (cb) cb.checked = on;
-                    });
-                    refreshSelected();
-                });
-            }
-
-            if (tableBody) {
-                tableBody.addEventListener('change', function (e) {
-                    if (e.target.classList.contains('bps-redirect-cb')) refreshSelected();
-                });
-            }
-            if (bulkSel) bulkSel.addEventListener('change', refreshSelected);
-
-            // Bulk apply: collect checked-and-visible row ids, confirm destructive actions,
-            // hit /redirects/bulk-action, reload on success. We avoid optimistic DOM removal
-            // because the row markup carries a lot of derived state (status switch, schedule
-            // text, etc.) — easier to just reload than reconstruct.
-            if (bulkApply) {
-                bulkApply.addEventListener('click', function () {
-                    var action = bulkSel && bulkSel.value;
-                    if (!action) return;
-                    var ids = getRows().filter(function (r) {
-                        if (r.style.display === 'none') return false;
-                        var cb = r.querySelector('.bps-redirect-cb');
-                        return cb && cb.checked;
-                    }).map(function (r) { return parseInt(r.dataset.id, 10); }).filter(Boolean);
-                    if (!ids.length) return;
-                    var doIt = function () {
-                        bulkApply.disabled = true;
-                        BPS.rest('/redirects/bulk-action', { method: 'POST', data: { action: action, ids: ids } })
-                            .then(function (res) {
-                                BPS.toast(action + ': ' + (res.count || 0) + ' redirect(s)', 'success', 4000);
-                                setTimeout(function () { window.location.reload(); }, 800);
-                            })
-                            .catch(function (err) {
-                                bulkApply.disabled = false;
-                                BPS.toast((err && err.message) || 'Bulk action failed', 'error');
-                            });
-                    };
-                    if (action === 'delete') {
-                        BPS.modal({
-                            title: 'Delete ' + ids.length + ' redirect(s)?',
-                            body: '<p>This cannot be undone. Visitors hitting these source URLs will get a 404 again.</p>',
-                            okLabel: 'Delete',
-                            cancelLabel: 'Cancel',
-                            onOk: function (close) { close(true); doIt(); },
-                        });
-                    } else {
-                        doIt();
-                    }
-                });
-            }
-
-            // Per-row Active switch — single-click toggle, persists immediately.
-            if (tableBody) {
-                tableBody.addEventListener('change', function (e) {
-                    if (!e.target.classList.contains('bps-redirect-active-toggle')) return;
-                    var input = e.target;
-                    var id = parseInt(input.dataset.id, 10);
-                    if (!id) return;
-                    var newActive = input.checked ? 1 : 0;
-                    input.disabled = true;
-                    BPS.rest('/redirects/update', { method: 'POST', data: { id: id, data: { active: newActive } } })
-                        .then(function () {
-                            input.disabled = false;
-                            var row = input.closest('tr.bps-redirect-row');
-                            // Update row's data-active so next bulk filter sees fresh state,
-                            // and refresh the switch tooltip — it was server-rendered with
-                            // the old state and would stay stale forever otherwise.
-                            if (row) row.dataset.active = String(newActive);
-                            var lab = input.closest('.bps-switch');
-                            if (lab) {
-                                lab.title = newActive
-                                    ? '<?php echo esc_js(__('Active — click to pause', 'binaryph-ai-seo')); ?>'
-                                    : '<?php echo esc_js(__('Paused — click to activate', 'binaryph-ai-seo')); ?>';
-                            }
-                            BPS.toast(newActive ? 'Activated' : 'Deactivated', 'success', 2500);
-                        })
-                        .catch(function (err) {
-                            input.checked = !newActive;
-                            input.disabled = false;
-                            BPS.toast((err && err.message) || 'Could not update', 'error');
-                        });
-                });
-            }
-
-            // Edit modal — pre-fills from row dataset so we don't need an extra REST call.
-            // The match-type select drives whether ignore_case is meaningful; for now we
-            // expose all fields and let the user see what they're editing.
-            function openEditModal(row) {
-                var bodyEl = document.createElement('div');
-                bodyEl.className = 'bps-edit-modal';
-                bodyEl.innerHTML = ''
-                    + '<div class="bps-form-row">'
-                    +   '<label>Source</label>'
-                    +   '<input type="text" id="bps-edit-source" class="bps-input" value="">'
-                    + '</div>'
-                    + '<div class="bps-form-row bps-form-row-split">'
-                    +   '<div>'
-                    +     '<label>Match type</label>'
-                    +     '<select id="bps-edit-match-type" class="bps-input">'
-                    +       '<option value="exact">Exact</option>'
-                    +       '<option value="contains">Contains</option>'
-                    +       '<option value="starts">Starts with</option>'
-                    +       '<option value="ends">Ends with</option>'
-                    +       '<option value="regex">Regex</option>'
-                    +     '</select>'
-                    +   '</div>'
-                    +   '<div>'
-                    +     '<label class="bps-checkbox-row"><input type="checkbox" id="bps-edit-ignore-case"> Ignore case</label>'
-                    +   '</div>'
-                    + '</div>'
-                    + '<div class="bps-form-row">'
-                    +   '<label>Target</label>'
-                    +   '<input type="text" id="bps-edit-target" class="bps-input" value="">'
-                    + '</div>'
-                    + '<div class="bps-form-row bps-form-row-split">'
-                    +   '<div>'
-                    +     '<label>Code</label>'
-                    +     '<select id="bps-edit-code" class="bps-input">'
-                    +       '<option value="301">301 — permanent</option>'
-                    +       '<option value="302">302 — temporary</option>'
-                    +       '<option value="307">307 — temporary (preserves method)</option>'
-                    +       '<option value="410">410 — content deleted</option>'
-                    +       '<option value="451">451 — unavailable for legal reasons</option>'
-                    +     '</select>'
-                    +   '</div>'
-                    +   '<div>'
-                    +     '<label class="bps-checkbox-row"><input type="checkbox" id="bps-edit-active"> Active</label>'
-                    +   '</div>'
-                    + '</div>'
-                    + '<div class="bps-form-row bps-form-row-split">'
-                    +   '<div><label>Activate at</label><input type="datetime-local" id="bps-edit-activate-at" class="bps-input"></div>'
-                    +   '<div><label>Deactivate at</label><input type="datetime-local" id="bps-edit-deactivate-at" class="bps-input"></div>'
-                    + '</div>';
-
-                // Convert UTC mysql datetime back to a datetime-local-friendly string in
-                // site time so the input shows what the user expects.
-                function utcToLocalInput(utcStr) {
-                    if (!utcStr) return '';
-                    // The server already passed it through mysql2date in a wider format for
-                    // the schedule-meta line, but the data attribute is raw UTC. We treat
-                    // it as UTC and shift to the local timezone for display.
-                    var safe = utcStr.replace(' ', 'T') + 'Z';
-                    var d = new Date(safe);
-                    if (isNaN(d.getTime())) return '';
-                    var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
-                    return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate())
-                        + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
-                }
-                function localInputToUtcMysql(local) {
-                    if (!local) return null;
-                    var d = new Date(local);
-                    if (isNaN(d.getTime())) return null;
-                    var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
-                    return d.getUTCFullYear() + '-' + pad(d.getUTCMonth()+1) + '-' + pad(d.getUTCDate())
-                        + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
-                }
-
-                bodyEl.querySelector('#bps-edit-source').value = row.dataset.source || '';
-                bodyEl.querySelector('#bps-edit-target').value = row.dataset.target || '';
-                bodyEl.querySelector('#bps-edit-match-type').value = row.dataset.matchType || 'exact';
-                bodyEl.querySelector('#bps-edit-ignore-case').checked = row.dataset.ignoreCase === '1';
-                bodyEl.querySelector('#bps-edit-active').checked = row.dataset.active === '1';
-                bodyEl.querySelector('#bps-edit-code').value = row.dataset.code || '301';
-                bodyEl.querySelector('#bps-edit-activate-at').value = utcToLocalInput(row.dataset.activateAt);
-                bodyEl.querySelector('#bps-edit-deactivate-at').value = utcToLocalInput(row.dataset.deactivateAt);
-
-                BPS.modal({
-                    title: 'Edit redirect',
-                    body: bodyEl,
-                    okLabel: 'Save changes',
-                    cancelLabel: 'Cancel',
-                    onOk: function (close) {
-                        var data = {
-                            source: bodyEl.querySelector('#bps-edit-source').value,
-                            target: bodyEl.querySelector('#bps-edit-target').value,
-                            match_type: bodyEl.querySelector('#bps-edit-match-type').value,
-                            ignore_case: bodyEl.querySelector('#bps-edit-ignore-case').checked ? 1 : 0,
-                            active: bodyEl.querySelector('#bps-edit-active').checked ? 1 : 0,
-                            code: parseInt(bodyEl.querySelector('#bps-edit-code').value, 10),
-                            activate_at: localInputToUtcMysql(bodyEl.querySelector('#bps-edit-activate-at').value),
-                            deactivate_at: localInputToUtcMysql(bodyEl.querySelector('#bps-edit-deactivate-at').value),
-                        };
-                        var id = parseInt(row.dataset.id, 10);
-                        BPS.rest('/redirects/update', { method: 'POST', data: { id: id, data: data } })
-                            .then(function () {
-                                close(true);
-                                BPS.toast('Redirect updated', 'success', 3000);
-                                setTimeout(function () { window.location.reload(); }, 800);
-                            })
-                            .catch(function (err) {
-                                BPS.toast((err && err.message) || 'Could not save', 'error');
-                            });
-                    },
-                });
-            }
-
-            if (tableBody) {
-                tableBody.addEventListener('click', function (e) {
-                    var btn = e.target.closest('.bps-redirect-edit');
-                    if (!btn) return;
-                    var row = btn.closest('tr.bps-redirect-row');
-                    if (row) openEditModal(row);
-                });
-            }
-
-            // CSV export — direct navigation to the GET endpoint with the WP-Nonce param.
-            // wp_rest expects either an X-WP-Nonce header or the `_wpnonce` query arg; the
-            // latter is what works for a direct download click.
-            if (exportBtn) {
-                exportBtn.addEventListener('click', function () {
-                    var url = (window.bpsCore && window.bpsCore.rest_url ? window.bpsCore.rest_url : '/wp-json/bps/v1/')
-                        + 'redirects/export-csv?_wpnonce=' + encodeURIComponent(window.bpsCore.nonce);
-                    window.location.href = url;
-                });
-            }
-        })();
-        </script>
+        <?php // Page behavior lives in assets/js/pages/redirects.js (auto-enqueued by slug). ?>
         <?php
     }
 
@@ -934,9 +337,15 @@ class BPS_Page_Redirects {
         }
     }
 
-    private static function handle_post() {
+    /**
+     * POST handler, hooked on admin_init (POST → redirect → GET): processing inside
+     * render() meant F5 after "Add redirect"/"Dismiss" re-submitted the form. The
+     * outcome travels as a ?bps_notice= code that render() maps back to a notice.
+     */
+    public static function handle_post() {
         if (empty($_POST['bps_redirect_nonce'])) return;
         if (!BPS_Capabilities::user_can()) return;
+        $notice = '';
 
         $action = isset($_POST['bps_action']) ? sanitize_key(wp_unslash($_POST['bps_action'])) : '';
         if ($action === 'add' && wp_verify_nonce(sanitize_key(wp_unslash($_POST['bps_redirect_nonce'])), 'bps_redirect_add')) {
@@ -963,28 +372,53 @@ class BPS_Page_Redirects {
                     'activate_at'   => $activate_at,
                     'deactivate_at' => $deactivate_at,
                 ]);
-                if ($ok) {
-                    add_settings_error('bps', 'bps_redirect', __('Redirect added.', 'binaryph-ai-seo'), 'updated');
-                } else {
-                    // The most common reasons add() returns false: homepage/system-path
-                    // source guard, or a duplicate source (the DB enforces unique sources
-                    // across all match types — two rules with the same source would be
-                    // ambiguous since only one could ever fire).
-                    add_settings_error('bps', 'bps_redirect_failed', __('Could not add redirect. Each source must be unique, and the homepage or WordPress system paths cannot be redirected.', 'binaryph-ai-seo'), 'error');
-                }
+                // The failure branch's most common causes: homepage/system-path source
+                // guard, or a duplicate source (the DB enforces unique sources across
+                // all match types — two rules with the same source would be ambiguous
+                // since only one could ever fire).
+                $notice = $ok ? 'added' : 'add_failed';
             }
         }
         if ($action === 'delete' && wp_verify_nonce(sanitize_key(wp_unslash($_POST['bps_redirect_nonce'])), 'bps_redirect_delete')) {
             $id = isset($_POST['id']) ? absint(wp_unslash($_POST['id'])) : 0;
-            if ($id) BPS_Redirects::delete($id);
+            if ($id) {
+                BPS_Redirects::delete($id);
+                $notice = 'deleted';
+            }
         }
         if ($action === 'delete_404' && wp_verify_nonce(sanitize_key(wp_unslash($_POST['bps_redirect_nonce'])), 'bps_redirect_delete_404')) {
             $id = isset($_POST['id']) ? absint(wp_unslash($_POST['id'])) : 0;
-            if ($id) BPS_Redirects::delete_404($id);
+            if ($id) {
+                BPS_Redirects::delete_404($id);
+                $notice = 'dismissed';
+            }
         }
         if ($action === 'clear_404s' && wp_verify_nonce(sanitize_key(wp_unslash($_POST['bps_redirect_nonce'])), 'bps_redirect_clear404')) {
             BPS_Redirects::clear_404s();
-            add_settings_error('bps', 'bps_404_cleared', __('404 log cleared.', 'binaryph-ai-seo'), 'updated');
+            $notice = 'cleared404';
+        }
+
+        // Only redirect when one of OUR actions actually ran. This hook fires on every
+        // admin_init; a foreign form that happens to carry a bps_redirect_nonce field
+        // (or a failed nonce) must fall through untouched, not get hijacked to our page.
+        if ($notice === '') return;
+        wp_safe_redirect(add_query_arg('bps_notice', $notice, admin_url('admin.php?page=binaryph-seo-redirects')));
+        exit;
+    }
+
+    /** Maps the post-redirect ?bps_notice= code back to a rendered notice. */
+    private static function render_notice_from_query() {
+        $code = isset($_GET['bps_notice']) ? sanitize_key(wp_unslash($_GET['bps_notice'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only notice code from our own PRG redirect.
+        if ($code === '') return;
+        $map = [
+            'added'      => [__('Redirect added.', 'binaryph-ai-seo'), 'updated'],
+            'add_failed' => [__('Could not add redirect. Each source must be unique, and the homepage or WordPress system paths cannot be redirected.', 'binaryph-ai-seo'), 'error'],
+            'deleted'    => [__('Redirect deleted.', 'binaryph-ai-seo'), 'updated'],
+            'dismissed'  => [__('404 entry dismissed.', 'binaryph-ai-seo'), 'updated'],
+            'cleared404' => [__('404 log cleared.', 'binaryph-ai-seo'), 'updated'],
+        ];
+        if (isset($map[$code])) {
+            add_settings_error('bps', 'bps_redirect_' . $code, $map[$code][0], $map[$code][1]);
         }
     }
 }

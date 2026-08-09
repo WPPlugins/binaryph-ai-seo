@@ -101,6 +101,12 @@
 .bps-card .description { color: var(--bps-text-muted); font-size: var(--bps-fs-sm); margin: 4px 0 0 0; }
 
 /* === Stat tile === */
+/* Five-up stat row (dashboard): flex, not the 12-col grid — an odd card count
+   would otherwise leave a hole; cards share the row equally and wrap on phones. */
+.bps-stat-row { display: flex; gap: 16px; flex-wrap: wrap; }
+.bps-stat-row > div { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; }
+.bps-stat-row > div > .bps-stat, .bps-stat-row > div > a { flex: 1; }
+
 .bps-stat {
     position: relative;
     display: flex; flex-direction: column; gap: 6px;

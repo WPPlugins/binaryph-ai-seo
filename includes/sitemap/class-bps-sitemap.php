@@ -79,19 +79,33 @@ class BPS_Sitemap {
     }
 
     private static function render_index() {
+        // Cached 1h (busted on publish/delete below): crawlers hit the index constantly
+        // and the uncached build ran a double-meta_query WP_Query count plus a MAX()
+        // aggregate per post type per hit.
+        $cached = get_transient('bps_sitemap_index');
+        if (is_string($cached) && $cached !== '') {
+            echo $cached; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML built below from escaped parts.
+            return;
+        }
         $per_page = 1000;
-        echo '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
-        echo '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
+        $out = '<?xml version="1.0" encoding="UTF-8"?>' . "\n";
+        $out .= '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' . "\n";
         foreach (self::types() as $type) {
             $count = self::count($type);
             $pages = max(1, (int) ceil($count / $per_page));
             for ($i = 1; $i <= $pages; $i++) {
                 $url = home_url("/sitemap-{$type}-{$i}.xml");
-                $lastmod = self::last_modified($type, $i);
-                echo "<sitemap><loc>" . esc_url($url) . "</loc>" . ($lastmod ? "<lastmod>" . esc_html($lastmod) . "</lastmod>" : '') . "</sitemap>\n";
+                // <lastmod> only on page 1: feeds are ordered modified-DESC, so the most
+                // recently modified post always lands on page 1. The old code stamped the
+                // SAME site-wide max on every page, which told crawlers deep pages had
+                // changed when they hadn't.
+                $lastmod = ($i === 1) ? self::last_modified($type) : '';
+                $out .= "<sitemap><loc>" . esc_url($url) . "</loc>" . ($lastmod ? "<lastmod>" . esc_html($lastmod) . "</lastmod>" : '') . "</sitemap>\n";
             }
         }
-        echo '</sitemapindex>';
+        $out .= '</sitemapindex>';
+        set_transient('bps_sitemap_index', $out, HOUR_IN_SECONDS);
+        echo $out; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML built above from escaped parts.
     }
 
     private static function render_feed($type, $page) {
@@ -168,7 +182,7 @@ class BPS_Sitemap {
         return (int) $q->found_posts;
     }
 
-    private static function last_modified($type, $page) {
+    private static function last_modified($type) {
         global $wpdb;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- per-request aggregate; see count() above.
         $r = $wpdb->get_var($wpdb->prepare("SELECT MAX(post_modified_gmt) FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'publish'", $type));
@@ -182,3 +196,12 @@ class BPS_Sitemap {
 }
 
 add_action('update_option_bps_sitemap_enabled', ['BPS_Sitemap', 'flush_rules']);
+
+// Publish/delete invalidates the cached index (autosaves/revisions must not thrash it).
+add_action('save_post', function ($post_id) {
+    if (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id)) return;
+    delete_transient('bps_sitemap_index');
+});
+add_action('deleted_post', function () {
+    delete_transient('bps_sitemap_index');
+});

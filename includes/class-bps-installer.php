@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Installer {
-    const DB_VERSION = '2.8.2';
+    const DB_VERSION = '2.9.0';
     const DB_VERSION_OPTION = 'bps_db_version';
 
     public static function activate() {
@@ -22,6 +22,8 @@ class BPS_Installer {
         // legacy-chain conversion on deactivate/reactivate upgrades.
         self::maybe_migrate_lb_config();
         self::seed_defaults_if_missing();
+
+        self::schedule_maintenance();
 
         if (get_option('bps_schedule_enabled', '0') === '1') {
             self::schedule_cron();
@@ -108,6 +110,14 @@ class BPS_Installer {
                 update_option('bps_ai_cache_ver', (int) get_option('bps_ai_cache_ver', 1) + 1);
             }
 
+            // v2.9.0: log pruning moved to its own daily event so it keeps running when
+            // the automation schedule is off (the audit/AI-call/404 tables previously
+            // grew unbounded in that state). Indexes on bps_audit.field/source come from
+            // the install_tables() dbDelta above.
+            if (version_compare($current, '2.9.0', '<')) {
+                self::schedule_maintenance();
+            }
+
             update_option(self::DB_VERSION_OPTION, self::DB_VERSION);
         }
     }
@@ -144,7 +154,9 @@ class BPS_Installer {
             created_at DATETIME NOT NULL,
             PRIMARY KEY  (id),
             KEY post_id (post_id),
-            KEY created_at (created_at)
+            KEY created_at (created_at),
+            KEY field (field),
+            KEY source (source)
         ) $charset;");
 
         $redirects = $wpdb->prefix . 'bps_redirects';
@@ -281,9 +293,20 @@ class BPS_Installer {
      * visit repairs the schedule without the user touching settings.
      */
     public static function ensure_cron_scheduled() {
+        // Maintenance (log pruning) is deliberately independent of the automation
+        // toggle: 404 logging and audit writes continue while automation is off, and
+        // pre-2.9.0 the pruners only ran from the automation run's tail — turning the
+        // schedule off let three tables grow forever.
+        self::schedule_maintenance();
         if (get_option('bps_schedule_enabled', '0') !== '1') return;
         if (!wp_next_scheduled('binaryph_ai_seo_cron_hook')) {
             self::schedule_cron();
+        }
+    }
+
+    public static function schedule_maintenance() {
+        if (!wp_next_scheduled('bps_maintenance_hook')) {
+            wp_schedule_event(time() + HOUR_IN_SECONDS, 'daily', 'bps_maintenance_hook');
         }
     }
 

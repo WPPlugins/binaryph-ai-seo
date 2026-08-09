@@ -448,6 +448,14 @@ class BPS_Migrator {
 
         self::clear_cancel();
 
+        // Redirect imports write straight to the table (bypassing BPS_Redirects::add()),
+        // so the front-end rule-count cache must be busted whenever rows landed. Done
+        // HERE — after the try/catch — so a cancel-early-return or a mid-loop exception
+        // that already committed rows still invalidates the cache.
+        if (!$dry_run && !empty($summary['redirects_copied']) && class_exists('BPS_Redirects')) {
+            BPS_Redirects::bust_rule_counts();
+        }
+
         // Only persist `bps_last_import` for completed (or genuinely-attempted) runs. A
         // cancelled run that wrote zero data shouldn't silence the stale-data nudge —
         // earlier versions did, and the user lost the prompt to ever finish migrating.

@@ -25,12 +25,19 @@ class BPS_LLMS_Txt {
         $path = trim((string) wp_parse_url($request_uri, PHP_URL_PATH), '/');
         if ($path !== 'llms.txt' && (int) get_query_var('bps_llms') !== 1) return;
 
-        nocache_headers();
         header('Content-Type: text/markdown; charset=' . get_bloginfo('charset'));
+        // Cached 12h: this is a public endpoint advertised to AI crawlers, and the
+        // uncached build was two get_posts() + up to 80 excerpt renders per hit.
+        // Busted on publish/delete and when the intro option changes (hooks below).
+        $body = get_transient('bps_llms_txt');
+        if (!is_string($body) || $body === '') {
+            $body = self::build_markdown();
+            set_transient('bps_llms_txt', $body, 12 * HOUR_IN_SECONDS);
+        }
         // build_markdown() returns plain Markdown text, not HTML. Escaping for HTML
         // contexts would actually corrupt the response. The body is sent directly to
         // the wire with a text/markdown Content-Type.
-        echo self::build_markdown(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+        echo $body; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
         exit;
     }
 
@@ -77,4 +84,21 @@ class BPS_LLMS_Txt {
 // settings-save path, which is fine on save but brittle if other code paths toggle it.
 add_action('update_option_bps_llms_txt_enabled', function () {
     set_transient('bps_flush_rewrites', 1, MINUTE_IN_SECONDS);
+    delete_transient('bps_llms_txt');
+});
+
+// Content changes invalidate the cached document. transition_post_status catches every
+// direction — publish, unpublish (publish → draft/private/pending), trash — where a
+// save_post gate on the NEW status missed unpublishing entirely. Autosaves/revisions
+// never transition a real post's status, so no thrash guard is needed here.
+add_action('transition_post_status', function ($new_status, $old_status, $post) {
+    if ($new_status === 'publish' || $old_status === 'publish') {
+        delete_transient('bps_llms_txt');
+    }
+}, 10, 3);
+add_action('deleted_post', function () {
+    delete_transient('bps_llms_txt');
+});
+add_action('update_option_bps_llms_txt_intro', function () {
+    delete_transient('bps_llms_txt');
 });

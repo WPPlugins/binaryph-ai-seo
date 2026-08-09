@@ -47,10 +47,18 @@ class BPS_Redirects {
         // Never redirect core WordPress system endpoints (saves DB lookups on high-volume API/cron traffic)
         if (preg_match('#/wp-(login|json|cron|includes)(/|\.php|$)#i', $req)) return;
 
+        // Cached rule counts: most sites have zero redirects, and this hook runs on
+        // EVERY front-end request — without the short-circuit each pageview paid 1-2
+        // uncached queries for nothing. Counts ignore active/schedule state on purpose
+        // (conservative — the real lookups below still enforce it) so time passing
+        // can't make the cache wrong.
+        $counts = self::rule_counts();
+        if ($counts['exact'] === 0 && $counts['pattern'] === 0) return;
+
         // 1) Exact-match (indexed) — handles match_type='exact' rows. The single SQL covers
         //    both case-sensitive (BINARY equality) and case-insensitive (default collation
         //    equality, but only when the row opts into ignore_case) lookups.
-        $row = self::find_exact_match($req);
+        $row = $counts['exact'] > 0 ? self::find_exact_match($req) : null;
 
         // 2) Pattern scan — match_type IN ('contains','starts','ends','regex'). Bounded fetch
         //    + PHP-side test of each row's pattern. Older versions had an `~...~`-wrapped
@@ -60,7 +68,7 @@ class BPS_Redirects {
         //    Pattern matching uses the RAW request path (no trailing-slash normalization)
         //    so "ends with .html" rules can match `/old-page.html`. The exact-match path
         //    above keeps the normalization since it backs the UNIQUE-source dedupe.
-        if (!$row) {
+        if (!$row && $counts['pattern'] > 0) {
             $row = self::find_pattern_match(self::current_raw_path());
         }
         if (!$row) return;
@@ -155,7 +163,10 @@ class BPS_Redirects {
         $url = self::current_path();
         if (!$url) return;
         // Skip bot-scan / attack-probe noise so it doesn't pollute the score and the UI.
-        if (self::is_noise_url($url)) return;
+        // The live query string is passed explicitly — this is the ONLY caller that may
+        // match against it (see is_noise_url).
+        $qs = isset($_SERVER['QUERY_STRING']) ? (string) wp_unslash($_SERVER['QUERY_STRING']) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- regex match only; never echoed/stored.
+        if (self::is_noise_url($url, $qs)) return;
         global $wpdb;
         $table = $wpdb->prefix . 'bps_404s';
         // Atomic upsert via INSERT ... ON DUPLICATE KEY UPDATE — concurrent 404s for the
@@ -183,7 +194,7 @@ class BPS_Redirects {
      * Filter `bps_404_noise_patterns` to add/remove. Set option `bps_404_filter_noise`
      * to '0' to disable filtering entirely (defaults to '1').
      */
-    public static function is_noise_url($url) {
+    public static function is_noise_url($url, $query = null) {
         if (get_option('bps_404_filter_noise', '1') !== '1') return false;
         $patterns = apply_filters('bps_404_noise_patterns', [
             // Secrets/config probes
@@ -209,13 +220,12 @@ class BPS_Redirects {
             // Vendor leak probes
             '#/vendor/phpunit/#i',
         ]);
-        // The path is what's stored in bps_404s.url. The query string is matched
-        // separately because current_path() strips it — without this, query-only
-        // patterns like ?author=N would be dead code (the supplied $url never
-        // contains a `?`).
-        $query = (isset($_SERVER['QUERY_STRING']) && $_SERVER['QUERY_STRING'] !== '')
-            ? '?' . wp_unslash($_SERVER['QUERY_STRING']) // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- regex match only; never echoed/stored.
-            : '';
+        // The query string is matched only when the CALLER passes it (ingest time —
+        // maybe_log_404). This used to read $_SERVER['QUERY_STRING'] directly, which
+        // poisoned stored-row sweeps: clean_noise()/bulk_404_summary() iterate SAVED
+        // rows, and a triggering request that itself carried e.g. ?author=1 classified
+        // every scanned row as noise — one Clean-noise click could wipe the whole log.
+        $query = (is_string($query) && $query !== '') ? '?' . ltrim($query, '?') : '';
         // Test both the raw path and a trailing-slash-stripped variant. maybe_log_404()
         // stores URLs via current_path(), which appends a trailing slash, so $-anchored
         // extension patterns (\.zip$, /.htaccess$) would never match a probe like
@@ -282,16 +292,48 @@ class BPS_Redirects {
         global $wpdb;
         $table = $wpdb->prefix . 'bps_redirects';
         $where_active = self::effective_active_sql();
+        // The ci-collation equality `source = %s` leads so the UNIQUE source(191) index
+        // is used (a leading BINARY cast forced a full scan); its match set is a
+        // superset of binary equality, and the residual predicate then enforces
+        // exact-case unless the row opted into ignore_case. Identical results.
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         return $wpdb->get_row($wpdb->prepare(
             "SELECT * FROM $table
              WHERE match_type='exact'
                AND $where_active
-               AND ((BINARY source = %s) OR (source = %s AND ignore_case=1))
+               AND source = %s
+               AND ((BINARY source = %s) OR ignore_case = 1)
              LIMIT 1",
             $req,
             $req
         ));
+    }
+
+    /**
+     * Cached {exact, pattern} rule counts for the front-end short-circuit. Busted by
+     * every mutation path (add/update/delete/bulk ops — CSV import funnels through
+     * add()). 12h TTL is only a safety net.
+     */
+    private static function rule_counts() {
+        $counts = get_transient('bps_redirect_counts');
+        if (is_array($counts) && isset($counts['exact'], $counts['pattern'])) {
+            return ['exact' => (int) $counts['exact'], 'pattern' => (int) $counts['pattern']];
+        }
+        global $wpdb;
+        $table = $wpdb->prefix . 'bps_redirects';
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $counts = [
+            'exact'   => (int) $wpdb->get_var("SELECT COUNT(*) FROM $table WHERE match_type='exact'"),
+            'pattern' => (int) $wpdb->get_var("SELECT COUNT(*) FROM $table WHERE match_type <> 'exact'"),
+        ];
+        // phpcs:enable
+        set_transient('bps_redirect_counts', $counts, 12 * HOUR_IN_SECONDS);
+        return $counts;
+    }
+
+    /** @internal Call after any write to the redirects table. */
+    public static function bust_rule_counts() {
+        delete_transient('bps_redirect_counts');
     }
 
     /**
@@ -468,6 +510,7 @@ class BPS_Redirects {
             $deleted = (int) $wpdb->query($wpdb->prepare("DELETE FROM $logs404 WHERE url = %s", $source));
             if ($deleted > 0) delete_transient('bps_404_summary');
         }
+        self::bust_rule_counts();
         return $insert_id;
     }
 
@@ -532,6 +575,7 @@ class BPS_Redirects {
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $r = $wpdb->update($table, $clean, ['id' => $id]);
         if ($r === false) return false;
+        self::bust_rule_counts();
         // Same 404-row cleanup add() does: if the user changed an exact-match source to
         // resolve a different 404 URL, the matching 404 row should be removed so it stops
         // appearing in the redirects page UI and stops counting against the score.
@@ -565,7 +609,9 @@ class BPS_Redirects {
         $table = $wpdb->prefix . 'bps_redirects';
         $in = implode(',', $ids);
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        return (int) $wpdb->query("DELETE FROM $table WHERE id IN ($in)");
+        $n = (int) $wpdb->query("DELETE FROM $table WHERE id IN ($in)");
+        self::bust_rule_counts();
+        return $n;
     }
 
     /**
@@ -581,7 +627,9 @@ class BPS_Redirects {
         $table = $wpdb->prefix . 'bps_redirects';
         $in = implode(',', $ids);
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        return (int) $wpdb->query($wpdb->prepare("UPDATE $table SET active=%d WHERE id IN ($in)", $active));
+        $n = (int) $wpdb->query($wpdb->prepare("UPDATE $table SET active=%d WHERE id IN ($in)", $active));
+        self::bust_rule_counts();
+        return $n;
     }
 
     /**
@@ -879,7 +927,9 @@ class BPS_Redirects {
         global $wpdb;
         $table = $wpdb->prefix . 'bps_redirects';
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        return $wpdb->delete($table, ['id' => (int) $id]);
+        $r = $wpdb->delete($table, ['id' => (int) $id]);
+        self::bust_rule_counts();
+        return $r;
     }
 
     public static function all($limit = 200) {

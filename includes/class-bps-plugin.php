@@ -51,6 +51,10 @@ class BPS_Plugin {
             add_action('admin_init', ['BPS_Installer', 'ensure_cron_scheduled']);
             // Settings POST handling must run before output so post/redirect/get works.
             add_action('admin_init', ['BPS_Page_Settings', 'handle_post']);
+            // Same PRG contract for the Redirects page. Registered HERE (boot runs on
+            // plugins_loaded) — an add_action at the bottom of the lazily-autoloaded
+            // page class would only register after admin_init had already fired.
+            add_action('admin_init', ['BPS_Page_Redirects', 'handle_post']);
         }
     }
 }

@@ -24,7 +24,7 @@ if (!function_exists('bps_uninstall_site')) {
             $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}{$t}");
         }
 
-        foreach (['binaryph_ai_seo_cron_hook', 'bps_digest_hook', 'bps_link_scan_hook', 'bps_optimize_first_run'] as $hook) {
+        foreach (['binaryph_ai_seo_cron_hook', 'bps_digest_hook', 'bps_link_scan_hook', 'bps_optimize_first_run', 'bps_optimize_catchup', 'bps_maintenance_hook'] as $hook) {
             $ts = wp_next_scheduled($hook);
             while ($ts) {
                 wp_unschedule_event($ts, $hook);
@@ -47,6 +47,10 @@ if (!function_exists('bps_uninstall_site')) {
         // Term-level SEO fields (focus kw, meta desc, canonical, noindex) are
         // stored in termmeta by BPS_Term_SEO and the migrator.
         $wpdb->query("DELETE FROM {$wpdb->termmeta} WHERE meta_key LIKE '\\_bps\\_%'");
+
+        // The raw DELETEs above bypass the object cache — on Redis/Memcached sites the
+        // deleted options/meta would keep being served from cache until natural expiry.
+        wp_cache_flush();
     }
 }
 

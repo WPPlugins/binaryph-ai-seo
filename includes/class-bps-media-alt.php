@@ -198,6 +198,29 @@ class BPS_Media_Alt {
     }
 
     /**
+     * LIMIT-1 probe for the automation catch-up chain: does any image attachment still
+     * lack alt text? Honors dry-run staging the same way the sweep's candidate query does.
+     */
+    public static function has_missing() {
+        global $wpdb;
+        $like_image = $wpdb->esc_like('image/') . '%';
+        $not_exists = "NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key='_wp_attachment_image_alt' AND pm.meta_value <> '')";
+        if (get_option('bps_dry_run_mode', '0') === '1') {
+            $not_exists .= " AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm2 WHERE pm2.post_id = p.ID AND pm2.meta_key='_bps_proposed_image_alt' AND pm2.meta_value <> '')";
+        }
+        // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $id = $wpdb->get_var($wpdb->prepare(
+            "SELECT p.ID FROM {$wpdb->posts} p
+             WHERE p.post_type='attachment' AND p.post_mime_type LIKE %s
+               AND $not_exists
+             LIMIT 1",
+            $like_image
+        ));
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        return !empty($id);
+    }
+
+    /**
      * Fills alt text for up to $limit image attachments that lack it. Shared worker for
      * the daily cron sweep (the admin-ajax bulk tool above keeps its own loop for
      * cancel/progress bookkeeping). AI mode falls back to the heuristic per image when

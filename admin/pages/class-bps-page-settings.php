@@ -216,6 +216,8 @@ class BPS_Page_Settings {
                 update_option('bps_schedule_time', $time_raw);
             }
             self::save_int('bps_max_api_calls_per_run', 1, 200, 10);
+            self::save_checkbox('bps_catchup_enabled');
+            self::save_int('bps_daily_ai_call_cap', 1, 1000, 50);
             self::save_int('bps_optimizer_click_max', 1, 2000, 50);
             self::save_select('bps_optimizer_ai_mode', ['heuristic','ai']);
 
@@ -251,6 +253,14 @@ class BPS_Page_Settings {
             if (get_option('bps_schedule_enabled', '0') === '1') {
                 BPS_Installer::schedule_cron();
             }
+            // A queued catch-up one-shot must die with either toggle — the handler
+            // re-checks the options anyway, but leaving the event queued shows a
+            // misleading "catch-up active" line on the dashboard.
+            if (get_option('bps_schedule_enabled', '0') !== '1' || get_option('bps_catchup_enabled', '1') !== '1') {
+                wp_clear_scheduled_hook('bps_optimize_catchup');
+            }
+            // Automation settings feed the dashboard's throughput forecast — refresh it.
+            delete_transient('bps_backlog_forecast');
         }
 
         if ($tab === 'advanced') {
@@ -258,6 +268,7 @@ class BPS_Page_Settings {
             self::save_select('bps_seo_target', ['auto','native','yoast','rankmath','aioseo']);
             self::save_textarea('bps_robots_txt');
             self::save_checkbox('bps_audit_log_enabled');
+            if (isset($_POST['bps_audit_max_rows'])) self::save_int('bps_audit_max_rows', 0, 1000000, 5000);
             self::save_checkbox('bps_redirect_404_logging');
             self::save_checkbox('bps_404_filter_noise');
             self::save_checkbox('bps_dry_run_mode');
@@ -647,9 +658,19 @@ class BPS_Page_Settings {
         if ($click_cap < 1 || $click_cap > 2000) $click_cap = 50;
         ?>
         <div class="bps-form-row">
-            <label for="bps_max_api_calls_per_run"><?php esc_html_e('Items per scheduled run', 'binaryph-ai-seo'); ?></label>
+            <label for="bps_max_api_calls_per_run"><?php esc_html_e('AI calls per scheduled run', 'binaryph-ai-seo'); ?></label>
             <input type="number" id="bps_max_api_calls_per_run" name="bps_max_api_calls_per_run" min="1" max="200" value="<?php echo esc_attr($items_per_run); ?>">
-            <p class="description"><?php esc_html_e('In AI mode this is the AI-call budget per run — a post missing keyword, snippet, title, and alt can use up to 4 calls, so 10 calls ≈ 2–3 fully-filled posts. Part of the budget is reserved for the media-library alt sweep and orphan pass. Without AI it caps items touched (up to 200).', 'binaryph-ai-seo'); ?></p>
+            <p class="description"><?php esc_html_e('The AI-call budget per run. A post missing keyword, snippet, title, and alt uses up to 4 calls, and part of the budget is reserved for the media-library alt sweep and the orphan pass — so with the default 10, one run fully fills roughly 1–2 posts. Catch-up mode below schedules extra runs until the backlog is gone. Without AI, heuristic fills are capped separately at 200 items per run.', 'binaryph-ai-seo'); ?></p>
+        </div>
+        <?php
+        $daily_cap = (int) get_option('bps_daily_ai_call_cap', 50);
+        if ($daily_cap < 1 || $daily_cap > 1000) $daily_cap = 50;
+        ?>
+        <?php self::checkbox_row('bps_catchup_enabled', __('Keep running until caught up', 'binaryph-ai-seo'), __('When a run finishes with work left over, schedule another run ~20 minutes later (same per-run caps) until the backlog is gone — bounded by the daily AI-call limit below. Without this, a site that publishes faster than one run per day can fill will fall behind forever.', 'binaryph-ai-seo')); ?>
+        <div class="bps-form-row">
+            <label for="bps_daily_ai_call_cap"><?php esc_html_e('Daily AI-call limit (catch-up)', 'binaryph-ai-seo'); ?></label>
+            <input type="number" id="bps_daily_ai_call_cap" name="bps_daily_ai_call_cap" min="1" max="1000" value="<?php echo esc_attr($daily_cap); ?>">
+            <p class="description"><?php esc_html_e('Hard ceiling on automation AI calls per day across the scheduled run and all catch-up runs. The monthly budget (AI & Search → Advanced) still applies on top.', 'binaryph-ai-seo'); ?></p>
         </div>
         <div class="bps-form-row">
             <label for="bps_optimizer_click_max"><?php esc_html_e('Default cap for 1-Click Optimize', 'binaryph-ai-seo'); ?></label>
@@ -769,7 +790,7 @@ class BPS_Page_Settings {
             <p class="bps-card-meta">
                 <?php
                 /* translators: %d: cap on items processed per run */
-                echo esc_html(sprintf(__('Triggers the same automation that runs on your schedule. Limited to %d items per run to protect your server.', 'binaryph-ai-seo'), $cap_per_run));
+                echo esc_html(sprintf(__('Triggers the same automation that runs on your schedule. In AI mode it is limited to %d AI calls per run (a post can use up to 4); heuristic fills are capped separately at 200 items.', 'binaryph-ai-seo'), $cap_per_run));
                 ?>
             </p>
             <form method="post" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -814,6 +835,15 @@ class BPS_Page_Settings {
             <p class="description"><?php esc_html_e('Use {sitemap} as a placeholder for your sitemap URL.', 'binaryph-ai-seo'); ?></p>
         </div>
         <?php self::checkbox_row('bps_audit_log_enabled', __('Keep an audit log of every change', 'binaryph-ai-seo'), ''); ?>
+        <?php
+        $audit_max = (int) get_option('bps_audit_max_rows', 5000);
+        if ($audit_max < 0 || $audit_max > 1000000) $audit_max = 5000;
+        ?>
+        <div class="bps-form-row">
+            <label for="bps_audit_max_rows"><?php esc_html_e('Audit log retention (entries)', 'binaryph-ai-seo'); ?></label>
+            <input type="number" id="bps_audit_max_rows" name="bps_audit_max_rows" min="0" max="1000000" value="<?php echo esc_attr($audit_max); ?>">
+            <p class="description"><?php esc_html_e('Oldest entries beyond this count are pruned automatically once a day. 0 = keep everything. You can also clear entries manually on the Audit Log page.', 'binaryph-ai-seo'); ?></p>
+        </div>
         <?php self::checkbox_row('bps_404_filter_noise', __('Filter bot-scan noise from the 404 log', 'binaryph-ai-seo'), __('Skips known attacker probes (/.env, /wp-config.bak, /xmlrpc.php, etc.) so the log only contains real broken URLs.', 'binaryph-ai-seo')); ?>
         <?php self::checkbox_row('bps_redirect_404_logging', __('Log 404s for redirect suggestions', 'binaryph-ai-seo'), ''); ?>
         <?php self::checkbox_row('bps_dry_run_mode', __('Dry-run mode (preview only — no real saves)', 'binaryph-ai-seo'), __('Generated values are staged instead of applied. Review them below, then apply or discard.', 'binaryph-ai-seo')); ?>

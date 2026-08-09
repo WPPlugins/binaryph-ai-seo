@@ -28,12 +28,66 @@ function bps_run_automation_manual() {
     bps_run_automation('manual');
 }
 
+// Catch-up chain: when a run finishes with work left over (and made progress), it
+// self-schedules this one-shot ~20 minutes out, bounded by the daily AI-call cap.
+// The recurring daily run alone is a fixed drip that steady new-content inflow can
+// outpace forever — this is what lets the backlog actually converge to zero.
+add_action('bps_optimize_catchup', 'bps_catchup_handler');
+function bps_catchup_handler() {
+    if (get_option('bps_schedule_enabled', '0') !== '1') return;
+    if (get_option('bps_catchup_enabled', '1') !== '1') return;
+    bps_run_automation('catchup');
+}
+
+// Log-table maintenance, independent of the automation toggle: 404 logging and audit
+// writes continue while automation is off, and pre-2.9.0 the pruners only ran from the
+// automation run's tail — turning the schedule off let three tables grow unbounded.
+add_action('bps_maintenance_hook', 'bps_maintenance_handler');
+function bps_maintenance_handler() {
+    if (class_exists('BPS_Audit_Logger')) {
+        BPS_Audit_Logger::prune();
+        BPS_Audit_Logger::ai_call_prune();
+    }
+    if (class_exists('BPS_Redirects')) {
+        BPS_Redirects::prune_old_404s();
+    }
+}
+
 // A post the automation flagged as unfillable (empty/stopword title → nothing to
 // generate from) gets another chance as soon as the user edits it.
 add_action('save_post', function ($post_id) {
+    if (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id)) return;
     delete_post_meta($post_id, '_bps_needs_manual');
     delete_post_meta($post_id, '_bps_fill_attempts');
 });
+
+/**
+ * LIMIT-1 probe: is there still automation-eligible work? Uses the same candidate
+ * query as the run itself (so needs-manual exclusions and dry-run staged values are
+ * respected — a backlog of only flagged/staged posts must NOT re-arm the chain), plus
+ * a missing-alt probe when the media sweep is enabled. Orphans are deliberately not
+ * probed: the orphan pass rides along on every run anyway, and chaining runs just to
+ * warm suggestion caches would burn AI budget without moving any dashboard count.
+ */
+function bps_automation_backlog_remaining($features) {
+    // Probe ONLY the enabled fields: a post missing a DISABLED field is not work this
+    // automation can do, and counting it would hold the catch-up chain open forever.
+    $enabled_fields = [];
+    foreach (['focus_kw', 'meta_desc', 'seo_title', 'image_alt'] as $f) {
+        if (($features[$f] ?? 'off') !== 'off') $enabled_fields[] = $f;
+    }
+    if ($enabled_fields) {
+        $post_types = ['post', 'page'];
+        if (class_exists('WooCommerce')) $post_types[] = 'product';
+        foreach ($post_types as $pt) {
+            if (!empty(binaryph_ai_seo_get_posts_without_keywords($pt, false, $enabled_fields, 1))) return true;
+        }
+    }
+    if (($features['image_alt'] ?? 'off') !== 'off' && class_exists('BPS_Media_Alt') && BPS_Media_Alt::has_missing()) {
+        return true;
+    }
+    return false;
+}
 
 /**
  * Worker. Honors a transient lock to prevent overlapping runs.
@@ -162,6 +216,7 @@ function bps_run_automation($context = 'cron') {
     // providers, exactly the state that produces an empty chain on every call. Downgrade
     // to heuristic for this run (one clear notice) instead of burning the whole run on
     // guaranteed-empty calls.
+    $features_downgraded = false;
     if (in_array('ai', $features, true)) {
         // A missing router class (partial deploy) genuinely means no routable pool —
         // there is no meaningful fallback test, so treat it as empty and downgrade.
@@ -170,6 +225,12 @@ function bps_run_automation($context = 'cron') {
             foreach ($features as $f_key => $f_mode) {
                 if ($f_mode === 'ai') $features[$f_key] = 'heuristic';
             }
+            // Remembered by the catch-up re-arm at the end of the run: a downgraded run
+            // must NOT chain — chaining would heuristic-convert the user's whole AI
+            // backlog at 20-minute cadence instead of the bounded one-run-per-schedule
+            // the downgrade is meant to be (and the daily AI-call cap can't brake it,
+            // since a downgraded run dispatches zero AI calls).
+            $features_downgraded = true;
             bps_remember_admin_notice(__('Automation ran heuristic-only: no AI provider is enabled and configured. Check Settings → AI & Search.', 'binaryph-ai-seo'), 'warning');
         }
     }
@@ -237,7 +298,10 @@ function bps_run_automation($context = 'cron') {
             if ($calls >= $post_ai_cap && !$any_heuristic) break;
             if ($items_done >= $heuristic_cap) break;
 
-            $posts = binaryph_ai_seo_get_posts_without_keywords($post_type, false, true);
+            // Catch-up runs drain the tail oldest-first; the regular scheduled run keeps
+            // serving fresh content newest-first. The two orderings meet in the middle,
+            // so old backlog can no longer be starved forever by steady new publishing.
+            $posts = binaryph_ai_seo_get_posts_without_keywords($post_type, false, true, 2000, $context === 'catchup' ? 'ASC' : 'DESC');
             foreach ($posts as $post) {
                 if ($items_done >= $heuristic_cap) break 2;
                 if ($calls >= $post_ai_cap && !$any_heuristic) break 2;
@@ -519,6 +583,13 @@ function bps_run_automation($context = 'cron') {
         }
     }
 
+    // Field-work progress snapshot for the catch-up re-arm: the orphan pass below
+    // increments $processed for pure suggestion-cache warming, which must not count as
+    // chain progress — the backlog probe doesn't measure orphans, and counting them
+    // would let stale-orphan churn re-arm the chain forever (72 runs/day) while the
+    // probed field backlog never moves.
+    $field_processed = $processed;
+
     // ---- Orphans ----
     // Cache up to N orphan suggestion sets per run. The orphans tab reads `_bps_orphan_suggestions`
     // post meta on render, so a few daily runs warm the whole site over a week.
@@ -613,6 +684,44 @@ function bps_run_automation($context = 'cron') {
     // bps_404_prune_days). Score component only counts last-30-day rows, so anything
     // older is storage bloat.
     if (class_exists('BPS_Redirects')) BPS_Redirects::prune_old_404s();
+
+    // ---- Catch-up chain ----
+    // Daily AI-call accounting (site-timezone day, same convention as the monthly gate).
+    $today = wp_date('Y-m-d');
+    $daily = get_option('bps_auto_calls_today', []);
+    if (!is_array($daily) || ($daily['date'] ?? '') !== $today) {
+        $daily = ['date' => $today, 'calls' => 0];
+    }
+    $daily['calls'] += $calls;
+    if (false === add_option('bps_auto_calls_today', $daily, '', 'no')) {
+        update_option('bps_auto_calls_today', $daily, false);
+    }
+
+    // Re-arm a follow-up run iff: both toggles on, this run was NOT provider-downgraded,
+    // work remains, and THIS run made FIELD progress (a zero-progress run — provider
+    // outage, everything deferred — breaks the chain so it can't spin all night; the
+    // next regular scheduled run re-arms it. Orphan cache warming deliberately doesn't
+    // count — see $field_processed above). The 20-minute spacing clears the 15-minute
+    // stale-lock window, so a catch-up event can never race a live run into double spend.
+    if (get_option('bps_schedule_enabled', '0') === '1'
+            && get_option('bps_catchup_enabled', '1') === '1'
+            && !$features_downgraded
+            && ($field_processed > 0 || $calls > 0)
+            && !wp_next_scheduled('bps_optimize_catchup')
+            && bps_automation_backlog_remaining($features)) {
+        $ai_on = in_array('ai', $features, true);
+        $daily_cap = max(1, (int) apply_filters('bps_daily_ai_call_cap', (int) get_option('bps_daily_ai_call_cap', 50)));
+        if (!$ai_on || ($monthly_budget_ok && $daily['calls'] < $daily_cap)) {
+            $delay_s = max(5 * MINUTE_IN_SECONDS, (int) apply_filters('bps_catchup_delay', 20 * MINUTE_IN_SECONDS));
+            wp_schedule_single_event(time() + $delay_s, 'bps_optimize_catchup');
+        } elseif ($ai_on && $monthly_budget_ok) {
+            // Daily cap reached with work left: resume shortly after the counter's
+            // site-local midnight reset. Without this, a weekly schedule would stall
+            // the chain for days instead of hours once the cap tripped.
+            $next_midnight = (new DateTimeImmutable('tomorrow', wp_timezone()))->getTimestamp();
+            wp_schedule_single_event($next_midnight + 5 * MINUTE_IN_SECONDS, 'bps_optimize_catchup');
+        }
+    }
 
     // Same TOCTOU guard as the shutdown handler: only delete the lock if it's still ours.
     if ((int) get_option('bps_cron_lock', 0) === $lock_time) {

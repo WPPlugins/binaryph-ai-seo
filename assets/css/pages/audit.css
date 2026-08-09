@@ -1,0 +1,36 @@
+/* Audit page: filter toolbar + colour-coded field/source pills.
+ * Colours mirror the URL-category pill scheme in core.css — blue = content fields,
+ * amber = image alt, purple = structural (canonical/noindex/slug); sources tint by
+ * origin so a scan distinguishes automation writes from human ones at a glance. */
+
+.bps-audit-field, .bps-audit-source {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    text-transform: none;
+    letter-spacing: 0;
+}
+
+.bps-audit-field[data-field="focus_kw"]  { background: #dbeafe; color: #1e40af; border-color: #bfdbfe; }
+.bps-audit-field[data-field="meta_desc"] { background: #dbeafe; color: #1e40af; border-color: #bfdbfe; }
+.bps-audit-field[data-field="seo_title"] { background: #d1fae5; color: #065f46; border-color: #a7f3d0; }
+.bps-audit-field[data-field="image_alt"] { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+.bps-audit-field[data-field="canonical"],
+.bps-audit-field[data-field="noindex"],
+.bps-audit-field[data-field="slug"]      { background: #ede9fe; color: #5b21b6; border-color: #ddd6fe; }
+
+.bps-audit-source[data-source="cron"],
+.bps-audit-source[data-source="catchup"],
+.bps-audit-source[data-source="first_run"]    { background: #dbeafe; color: #1e40af; border-color: #bfdbfe; }
+.bps-audit-source[data-source="optimizer"],
+.bps-audit-source[data-source="bulk"],
+.bps-audit-source[data-source="bulk-edit"],
+.bps-audit-source[data-source="media-bulk"]   { background: #ede9fe; color: #5b21b6; border-color: #ddd6fe; }
+.bps-audit-source[data-source="manual"],
+.bps-audit-source[data-source="metabox"]      { background: #d1fae5; color: #065f46; border-color: #a7f3d0; }
+.bps-audit-source[data-source="staged-apply"] { background: #fef3c7; color: #92400e; border-color: #fde68a; }
+
+#bps-audit-table code {
+    white-space: normal;
+    word-break: break-word;
+}

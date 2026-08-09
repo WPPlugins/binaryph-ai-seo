@@ -83,6 +83,111 @@ class BPS_Score {
         return $totals;
     }
 
+    /**
+     * Backlog vs throughput forecast for the dashboard/optimize flows. Answers the
+     * question users actually ask ("automation runs every day — why is there always
+     * work left?"): compares the AI-call backlog against the realistic daily budget
+     * and the site's publishing pace.
+     *
+     * @return array{backlog_calls:int, budget_per_day:int, inflow_per_day:float,
+     *               days:int|null, verdict:string} verdict: clear|days|never|heuristic|off
+     */
+    public static function backlog_forecast() {
+        $cached = get_transient('bps_backlog_forecast');
+        if (is_array($cached)) return $cached;
+
+        $features = class_exists('BPS_Optimizer') ? BPS_Optimizer::resolve_features() : [];
+        $t = self::content_totals();
+        $field_map = [
+            'focus_kw'  => max(0, ($t['posts'] ?? 0) - ($t['with_kw'] ?? 0)),
+            'meta_desc' => max(0, ($t['posts'] ?? 0) - ($t['with_desc'] ?? 0)),
+            'seo_title' => max(0, ($t['posts'] ?? 0) - ($t['with_title'] ?? 0)),
+            'image_alt' => max(0, ($t['imgs'] ?? 0) - ($t['imgs_with_alt'] ?? 0)),
+        ];
+        // Split by mode: only AI-mode fields consume the AI-call budget — heuristic
+        // fields clear at up to 200/run with zero AI calls, and lumping them into the
+        // AI math wildly overstated the ETA. Off-mode fields with missing items get
+        // their own verdict so the dashboard can say WHY those counts are frozen.
+        $backlog_ai = 0;
+        $backlog_heur = 0;
+        $backlog_uncovered = 0;
+        $ai_post_features = 0;
+        $ai_alt = false;
+        foreach ($field_map as $f => $missing) {
+            $mode = $features[$f] ?? 'off';
+            if ($mode === 'off') {
+                $backlog_uncovered += $missing;
+                continue;
+            }
+            if ($mode === 'ai') {
+                $backlog_ai += $missing;
+                if ($f === 'image_alt') $ai_alt = true;
+                else $ai_post_features++;
+            } else {
+                $backlog_heur += $missing;
+            }
+        }
+
+        if ($backlog_ai === 0 && $backlog_heur === 0) {
+            $verdict = $backlog_uncovered > 0 ? 'uncovered' : 'clear';
+            $out = ['backlog_calls' => $backlog_uncovered, 'budget_per_day' => 0, 'inflow_per_day' => 0.0, 'days' => 0, 'verdict' => $verdict, 'uncovered' => $backlog_uncovered];
+            set_transient('bps_backlog_forecast', $out, 5 * MINUTE_IN_SECONDS);
+            return $out;
+        }
+        // Schedule-off check BEFORE the heuristic-only branch: a heuristic backlog on a
+        // disabled schedule will also never auto-fill, and hiding the warning there was
+        // exactly the silent frozen-counts state this helper exists to explain.
+        if (get_option('bps_schedule_enabled', '0') !== '1') {
+            $out = ['backlog_calls' => $backlog_ai + $backlog_heur, 'budget_per_day' => 0, 'inflow_per_day' => 0.0, 'days' => null, 'verdict' => 'off', 'uncovered' => $backlog_uncovered];
+            set_transient('bps_backlog_forecast', $out, 5 * MINUTE_IN_SECONDS);
+            return $out;
+        }
+        if ($backlog_ai === 0) {
+            // Only heuristic work left — capped at 200 items/run, effectively one run.
+            $out = ['backlog_calls' => $backlog_heur, 'budget_per_day' => 200, 'inflow_per_day' => 0.0, 'days' => 1, 'verdict' => 'heuristic', 'uncovered' => $backlog_uncovered];
+            set_transient('bps_backlog_forecast', $out, 5 * MINUTE_IN_SECONDS);
+            return $out;
+        }
+
+        // Realistic per-run ceiling: the wall clock (100s × 65% post-loop share) binds
+        // before a large call cap does — assume ~(delay + 3s latency) per call.
+        $per_run = max(1, (int) get_option('bps_max_api_calls_per_run', 10));
+        $delay = max(0, (int) get_option('bps_ai_call_delay', 2));
+        $per_run = min($per_run, max(1, (int) floor(65 / ($delay + 3))));
+        if (get_option('bps_catchup_enabled', '1') === '1') {
+            $budget = (float) max($per_run, (int) apply_filters('bps_daily_ai_call_cap', (int) get_option('bps_daily_ai_call_cap', 50)));
+        } else {
+            // Float math — weekly at a small cap is ~1.4 calls/day, and the old integer
+            // floor turned that into 0, forcing a false "never clears" verdict.
+            $freq = get_option('bps_schedule_frequency', 'daily');
+            $runs_per_day = $freq === 'hourly' ? 24.0 : ($freq === 'weekly' ? 1 / 7 : 1.0);
+            $budget = $per_run * $runs_per_day;
+        }
+
+        // Publishing pace: AI fields added per day = recent posts/day × AI-mode post
+        // features (+1 when featured-image alts are AI too — approximation, close
+        // enough for an honest ETA). Heuristic-mode fields don't consume AI budget.
+        global $wpdb;
+        $since = gmdate('Y-m-d H:i:s', time() - 14 * DAY_IN_SECONDS);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $recent = (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_status='publish' AND post_type IN ('post','page') AND post_date_gmt >= %s",
+            $since
+        ));
+        $fields_per_post = $ai_post_features + ($ai_alt ? 1 : 0);
+        $inflow = round($recent / 14 * $fields_per_post, 1);
+
+        $net = $budget - $inflow;
+        $budget_display = max(1, (int) round($budget)); // weekly sub-1/day budgets must not render "~0 calls/day"
+        if ($net <= 0) {
+            $out = ['backlog_calls' => $backlog_ai, 'budget_per_day' => $budget_display, 'inflow_per_day' => $inflow, 'days' => null, 'verdict' => 'never', 'uncovered' => $backlog_uncovered];
+        } else {
+            $out = ['backlog_calls' => $backlog_ai, 'budget_per_day' => $budget_display, 'inflow_per_day' => $inflow, 'days' => max(1, (int) ceil($backlog_ai / $net)), 'verdict' => 'days', 'uncovered' => $backlog_uncovered];
+        }
+        set_transient('bps_backlog_forecast', $out, 5 * MINUTE_IN_SECONDS);
+        return $out;
+    }
+
     private static function count_with_meta($keys, $types) {
         global $wpdb;
         // Both $in_keys and $in_types are built from caller-controlled whitelists via esc_sql; safe-by-construction.
@@ -187,7 +292,12 @@ class BPS_Score {
     }
 }
 
-add_action('save_post',          ['BPS_Score', 'bust_cache']);
+// Autosave/revision guard: editor keystrokes fire save_post constantly; each one used
+// to wipe the 5-minute totals transient, forcing a full recount on the next dashboard load.
+add_action('save_post', function ($post_id) {
+    if (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id)) return;
+    BPS_Score::bust_cache();
+});
 add_action('deleted_post',       ['BPS_Score', 'bust_cache']);
 add_action('added_post_meta',    ['BPS_Score', 'maybe_bust_cache_for_meta'], 10, 3);
 add_action('updated_post_meta',  ['BPS_Score', 'maybe_bust_cache_for_meta'], 10, 3);

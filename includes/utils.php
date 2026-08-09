@@ -11,8 +11,9 @@ if (!defined('ABSPATH')) exit;
  * cron re-generates (and re-bills) the exact same posts every run while dry-run is on.
  * Bounded to $limit rows so a 100k-post site can't blow memory hydrating full post objects.
  */
-function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $include_existing = false, $strict_all_seo = false, $limit = 2000) {
+function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $include_existing = false, $strict_all_seo = false, $limit = 2000, $order = 'DESC') {
     $limit = max(1, min(5000, (int) $limit));
+    $order = strtoupper((string) $order) === 'ASC' ? 'ASC' : 'DESC';
     if ($include_existing) {
         return get_posts([
             'post_type'      => $post_type,
@@ -40,25 +41,43 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
     $title_in = "'" . implode("','", array_map('esc_sql', $title_keys)) . "'";
     $alt_in   = "'" . implode("','", array_map('esc_sql', $alt_keys)) . "'";
 
-    $where_cond = "(NOT EXISTS (
-        SELECT 1 FROM {$wpdb->postmeta} pm_kw
-        WHERE pm_kw.post_id = p.ID AND pm_kw.meta_key IN ($kw_in) AND pm_kw.meta_value <> ''
-    ))";
+    // $strict_all_seo: false = keyword only (legacy); true = any of the four SEO fields;
+    // ARRAY = just those fields. The catch-up backlog probe passes the ENABLED features
+    // — probing disabled fields would hold the chain open forever on posts the run can
+    // never act on.
+    $all_fields = ['focus_kw', 'meta_desc', 'seo_title', 'image_alt'];
+    if (is_array($strict_all_seo)) {
+        $fields = array_values(array_intersect($all_fields, $strict_all_seo));
+    } else {
+        $fields = $strict_all_seo ? $all_fields : ['focus_kw'];
+    }
+    if (empty($fields)) return [];
 
-    if ($strict_all_seo) {
-        $where_cond .= " OR (NOT EXISTS (
+    $conds = [];
+    if (in_array('focus_kw', $fields, true)) {
+        $conds[] = "(NOT EXISTS (
+            SELECT 1 FROM {$wpdb->postmeta} pm_kw
+            WHERE pm_kw.post_id = p.ID AND pm_kw.meta_key IN ($kw_in) AND pm_kw.meta_value <> ''
+        ))";
+    }
+    if (in_array('meta_desc', $fields, true)) {
+        $conds[] = "(NOT EXISTS (
             SELECT 1 FROM {$wpdb->postmeta} pm_desc
             WHERE pm_desc.post_id = p.ID AND pm_desc.meta_key IN ($desc_in) AND pm_desc.meta_value <> ''
         ))";
+    }
+    if (in_array('seo_title', $fields, true)) {
         // seo_title became a first-class feature in v2.3.0 (BPS_Optimizer::missing_fields()
         // checks 4 fields), but this pre-filter was only checking 3. Posts missing only
         // seo_title (had keyword + snippet + alt) were silently excluded from the candidate
         // list, so the heuristic seo_title pass never reached them.
-        $where_cond .= " OR (NOT EXISTS (
+        $conds[] = "(NOT EXISTS (
             SELECT 1 FROM {$wpdb->postmeta} pm_title
             WHERE pm_title.post_id = p.ID AND pm_title.meta_key IN ($title_in) AND pm_title.meta_value <> ''
         ))";
-        $where_cond .= " OR EXISTS (
+    }
+    if (in_array('image_alt', $fields, true)) {
+        $conds[] = "EXISTS (
             SELECT 1 FROM {$wpdb->postmeta} pm_thumb
             WHERE pm_thumb.post_id = p.ID
               AND pm_thumb.meta_key = '_thumbnail_id'
@@ -71,6 +90,7 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
               )
         )";
     }
+    $where_cond = implode(' OR ', $conds);
 
     // Posts the cron flagged unfillable (empty/stopword-only titles — see the
     // needs-manual logic in bps_run_automation) are excluded so they stop re-burning
@@ -88,7 +108,7 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
     // $where_cond is built above from hard-coded SQL fragments + esc_sql'd meta key whitelists; safe-by-construction.
     // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
     $post_ids = $wpdb->get_col($wpdb->prepare(
-        "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status = 'publish' AND ($where_cond)$needs_manual ORDER BY p.ID DESC LIMIT %d",
+        "SELECT p.ID FROM {$wpdb->posts} p WHERE p.post_type = %s AND p.post_status = 'publish' AND ($where_cond)$needs_manual ORDER BY p.ID $order LIMIT %d",
         $post_type,
         $limit
     ));

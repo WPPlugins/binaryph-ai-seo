@@ -114,4 +114,7 @@ class BPS_Post_List {
     }
 }
 
-add_action('save_post', ['BPS_Post_List', 'bust_score_cache']);
+add_action('save_post', function ($post_id) {
+    if (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id)) return;
+    BPS_Post_List::bust_score_cache($post_id);
+});

@@ -83,11 +83,43 @@ class BPS_Page_Dashboard {
                     <span><?php echo esc_html(sprintf(__('Optimize my whole site', 'binaryph-ai-seo'))); ?></span>
                 </button>
                 <div class="bps-hero-cta-sub">
-                    <?php /* translators: %d: total number of SEO items (missing keywords + descriptions + alt texts) */ ?>
+                    <?php /* translators: %d: total number of SEO items (missing keywords + descriptions + titles + alt texts) */ ?>
                     <?php echo esc_html(sprintf(_n('%d item needs attention', '%d items need attention', $needing, 'binaryph-ai-seo'), $needing)); ?>
                     &nbsp;·&nbsp;
                     <a href="#" id="bps-optimize-preview"><?php esc_html_e('See what will change first', 'binaryph-ai-seo'); ?></a>
                 </div>
+                <?php
+                // Honest throughput math: automation that can never outrun the site's
+                // publishing pace used to just silently leave the counts frozen — say so.
+                $forecast = ($needing > 0 && class_exists('BPS_Score')) ? BPS_Score::backlog_forecast() : null;
+                if (is_array($forecast) && in_array($forecast['verdict'], ['days', 'never', 'off', 'uncovered'], true)): ?>
+                    <div class="bps-hero-cta-sub" style="margin-top:4px">
+                        <?php if ($forecast['verdict'] === 'days'): ?>
+                            <span><?php
+                                /* translators: 1: AI calls available per day; 2: estimated number of days to clear the backlog */
+                                echo esc_html(sprintf(_n(
+                                    'At your current budget (~%1$d AI calls/day) and publishing pace, this clears in about %2$d day.',
+                                    'At your current budget (~%1$d AI calls/day) and publishing pace, this clears in about %2$d days.',
+                                    (int) $forecast['days'], 'binaryph-ai-seo'
+                                ), (int) $forecast['budget_per_day'], (int) $forecast['days']));
+                                if (!empty($forecast['uncovered'])) {
+                                    /* translators: %d: number of missing items whose automation feature is turned off */
+                                    echo ' ' . esc_html(sprintf(__('(%d of these belong to features turned off in automation and will not fill.)', 'binaryph-ai-seo'), (int) $forecast['uncovered']));
+                                } ?></span>
+                        <?php elseif ($forecast['verdict'] === 'never'): ?>
+                            <span style="color:var(--bps-warning)"><?php
+                                /* translators: 1: AI calls available per day; 2: new fields added per day by publishing */
+                                echo esc_html(sprintf(__('At ~%1$d AI calls/day your site adds work faster than automation clears it (~%2$s new fields/day) — this backlog will never finish.', 'binaryph-ai-seo'), (int) $forecast['budget_per_day'], number_format_i18n($forecast['inflow_per_day'], 1))); ?>
+                                <a href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=automation')); ?>"><?php esc_html_e('Raise the daily limit', 'binaryph-ai-seo'); ?></a></span>
+                        <?php elseif ($forecast['verdict'] === 'uncovered'): ?>
+                            <span style="color:var(--bps-warning)"><?php esc_html_e('These missing items belong to features that are turned off in automation, so runs will never fill them.', 'binaryph-ai-seo'); ?>
+                                <a href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=automation')); ?>"><?php esc_html_e('Enable the features in Settings → Automation', 'binaryph-ai-seo'); ?></a></span>
+                        <?php else: ?>
+                            <span style="color:var(--bps-warning)"><?php esc_html_e('Scheduled automation is disabled — these items will not fill themselves.', 'binaryph-ai-seo'); ?>
+                                <a href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=automation')); ?>"><?php esc_html_e('Enable it in Settings → Automation', 'binaryph-ai-seo'); ?></a></span>
+                        <?php endif; ?>
+                    </div>
+                <?php endif; ?>
 
                 <?php
                 // AI mode quick toggle. State derived from `bps_opt_features` — "On" if every
@@ -171,17 +203,23 @@ class BPS_Page_Dashboard {
                 </div>
             </div>
 
-            <div class="bps-grid" style="margin-top:24px">
-                <div class="bps-col-3">
+            <?php // Flex row (not the 12-col grid): five cards now that Missing SEO title is
+                  // visible — it was always counted in the headline but had no card, so the
+                  // cards could never sum to the "N items need attention" number. ?>
+            <div class="bps-stat-row" style="margin-top:24px">
+                <div>
                     <?php self::stat(__('Missing keyword', 'binaryph-ai-seo'), $missing_kw, $missing_kw > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=focus_kw&type=all')); ?>
                 </div>
-                <div class="bps-col-3">
+                <div>
                     <?php self::stat(__('Missing snippet', 'binaryph-ai-seo'), $missing_desc, $missing_desc > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=meta_desc&type=all')); ?>
                 </div>
-                <div class="bps-col-3">
+                <div>
+                    <?php self::stat(__('Missing SEO title', 'binaryph-ai-seo'), $missing_title, $missing_title > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-content&missing=seo_title&type=all')); ?>
+                </div>
+                <div>
                     <?php self::stat(__('Missing image alt', 'binaryph-ai-seo'), $missing_alt, $missing_alt > 0 ? 'warn' : 'ok', admin_url('admin.php?page=binaryph-seo-media')); ?>
                 </div>
-                <div class="bps-col-3" id="bps-orphan-stat-host" title="<?php esc_attr_e('Orphan pages need internal links from other posts. With the Orphan auto-link toggle on, Optimize wires them automatically; Tools → Orphan pages gives per-page control.', 'binaryph-ai-seo'); ?>">
+                <div id="bps-orphan-stat-host" title="<?php esc_attr_e('Orphan pages need internal links from other posts. With the Orphan auto-link toggle on, Optimize wires them automatically; Tools → Orphan pages gives per-page control.', 'binaryph-ai-seo'); ?>">
                     <?php
                     if ($orphans === null) {
                         // Render a lazy-load placeholder; dashboard.js will replace this stat.
@@ -195,7 +233,9 @@ class BPS_Page_Dashboard {
                     }
                     ?>
                 </div>
+            </div>
 
+            <div class="bps-grid" style="margin-top:24px">
                 <div class="bps-col-8">
                     <div class="bps-card">
                         <h2><?php esc_html_e('Score breakdown', 'binaryph-ai-seo'); ?></h2>
@@ -261,6 +301,19 @@ class BPS_Page_Dashboard {
                                 ?></p>
                             <?php endif;
                         endif;
+                        // Catch-up chain visibility: when a follow-up run is queued, show it
+                        // with the daily-budget position so "is it still working?" has an answer.
+                        $catchup_ts = wp_next_scheduled('bps_optimize_catchup');
+                        if ($catchup_ts):
+                            $daily = get_option('bps_auto_calls_today', []);
+                            $used = (is_array($daily) && ($daily['date'] ?? '') === wp_date('Y-m-d')) ? (int) ($daily['calls'] ?? 0) : 0;
+                            $cap = max(1, (int) apply_filters('bps_daily_ai_call_cap', (int) get_option('bps_daily_ai_call_cap', 50)));
+                            ?>
+                            <p class="bps-card-meta"><?php
+                                /* translators: 1: human-readable time until the follow-up run; 2: AI calls used today; 3: daily AI call limit */
+                                echo esc_html(sprintf(__('Catch-up active — next follow-up run in %1$s (%2$d of %3$d daily AI calls used).', 'binaryph-ai-seo'), human_time_diff(time(), $catchup_ts), $used, $cap));
+                            ?></p>
+                        <?php endif;
                         // Orphan pass truth-telling: with the orphans feature on but autolink
                         // EFFECTIVELY off (toggle off, or dry-run suppressing it), the cron can
                         // only cache suggestions — the orphan count will never drop. The toggle

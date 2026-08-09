@@ -80,10 +80,3 @@ class BPS_Admin_Menu {
     }
 }
 
-// Map legacy callbacks to no-ops (legacy admin/settings*.php files should not register their own menus anymore).
-add_action('plugins_loaded', function () {
-    // Cancel old menu registrations from admin/settings.php by removing its action.
-    remove_action('admin_menu', 'binaryph_ai_seo_admin_menu');
-    remove_action('admin_init', 'binaryph_ai_seo_schedule_settings_init');
-    remove_action('admin_init', 'binaryph_ai_seo_api_settings_init');
-}, 20);

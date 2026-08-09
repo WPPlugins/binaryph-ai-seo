@@ -173,14 +173,31 @@
             var inlineCount = (state && state.total) || 0;
             var scheduledFeatures = (state && state.scheduled) || [];
 
+            // Honest ETA for the background AI work, from the server-side forecast.
+            function aiScheduleMessage() {
+                var f = state && state.forecast;
+                var base = 'AI features (' + scheduledFeatures.join(', ') + ') run in the background. First batch starts within a minute';
+                if (!f || !f.backlog_calls) return base + '.';
+                if (state.catchup_enabled === false) {
+                    return base + '. ~' + f.backlog_calls + ' AI calls needed — catch-up mode is off, so this proceeds one scheduled run at a time (enable it in Settings → Automation to finish sooner).';
+                }
+                if (f.verdict === 'days' && f.days) {
+                    return base + '; ~' + f.backlog_calls + ' AI calls needed at up to ' + f.budget_per_day + '/day — done in about ' + f.days + ' day' + (f.days === 1 ? '' : 's') + '. Progress shows under "Last automation run".';
+                }
+                if (f.verdict === 'never') {
+                    return base + ', but at ~' + f.budget_per_day + ' calls/day your site publishes faster than automation can fill — raise the daily limit in Settings → Automation.';
+                }
+                return base + '.';
+            }
+
             // Case 1: no inline work — only AI was selected. Skip the progress modal.
             if (inlineCount === 0) {
                 if (scheduledFeatures.length) {
-                    BPS.toast('AI features scheduled (' + scheduledFeatures.join(', ') + '). First background run starts within a minute.', 'success', 6000);
+                    BPS.toast(aiScheduleMessage(), 'success', 9000);
                 } else {
                     BPS.toast('Nothing to do — every selected feature is already filled.', 'info', 5000);
                 }
-                setTimeout(function () { window.location.reload(); }, 1500);
+                setTimeout(function () { window.location.reload(); }, 2500);
                 return;
             }
 
@@ -188,7 +205,7 @@
             var bodyEl = document.createElement('div');
             bodyEl.innerHTML = buildProgressUI(state);
             var schedNote = scheduledFeatures.length
-                ? '<p class="bps-card-meta" style="margin-top:8px">AI features (' + scheduledFeatures.join(', ') + ') will run in the background on your daily schedule. First AI batch in ~1 minute.</p>'
+                ? '<p class="bps-card-meta" style="margin-top:8px">' + aiScheduleMessage().replace(/</g, '&lt;') + '</p>'
                 : '';
             bodyEl.insertAdjacentHTML('beforeend', schedNote);
             var m = BPS.modal({
@@ -275,7 +292,7 @@
             + '<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center;margin-top:12px;padding-top:10px;border-top:1px solid var(--bps-divider)">'
             +   '<label style="display:inline-flex;align-items:center;gap:8px;font-size:var(--bps-fs-md)" title="Max posts processed inline this click. Heuristic features only — AI features always go to the daily cron."><strong>Heuristic cap</strong>'
             +     '<input type="number" id="bps-opt-limit" value="' + clickMax + '" min="1" max="2000" style="width:80px"> posts</label>'
-            +   '<label style="display:inline-flex;align-items:center;gap:8px;font-size:var(--bps-fs-md)" title="Max API calls per cron run. One post can use multiple calls (kw + snippet + title + alt = up to 4 each)."><strong>AI calls / day</strong>'
+            +   '<label style="display:inline-flex;align-items:center;gap:8px;font-size:var(--bps-fs-md)" title="Max API calls per cron run — with catch-up mode on, several runs can happen per day up to the daily limit in Settings. One post can use multiple calls (kw + snippet + title + alt = up to 4 each)."><strong>AI calls / run</strong>'
             +     '<input type="number" id="bps-opt-per-day" value="' + schedMax + '" min="1" max="200" style="width:64px"></label>'
             + '</div>';
 

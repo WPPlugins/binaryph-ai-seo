@@ -24,10 +24,11 @@ class BPS_Settings_IO {
             'bps_ollama_model', 'bps_openwebui_model',
             // Automation
             'bps_schedule_enabled', 'bps_schedule_frequency', 'bps_schedule_time', 'bps_max_api_calls_per_run',
+            'bps_catchup_enabled', 'bps_daily_ai_call_cap',
             'bps_optimizer_ai_mode', 'bps_optimizer_click_max', 'bps_media_alt_ai_mode', 'bps_opt_features',
             // Advanced
             'bps_coexistence_mode', 'bps_seo_target', 'bps_robots_txt',
-            'bps_audit_log_enabled', 'bps_redirect_404_logging', 'bps_dry_run_mode',
+            'bps_audit_log_enabled', 'bps_audit_max_rows', 'bps_redirect_404_logging', 'bps_dry_run_mode',
             'bps_show_advanced_settings', 'bps_locale_aware_prompts',
             // Verifications
             'bps_verify_google', 'bps_verify_bing', 'bps_verify_yandex', 'bps_verify_pinterest',
@@ -103,6 +104,14 @@ class BPS_Settings_IO {
                 BPS_Installer::schedule_cron();
             }
         }
+        // Same side effects the Automation-tab save performs: a queued catch-up one-shot
+        // must die when the imported config turns either toggle off (else the dashboard
+        // shows a misleading "catch-up active" line), and imported automation settings
+        // change the throughput forecast.
+        if (get_option('bps_schedule_enabled', '0') !== '1' || get_option('bps_catchup_enabled', '1') !== '1') {
+            wp_clear_scheduled_hook('bps_optimize_catchup');
+        }
+        delete_transient('bps_backlog_forecast');
         return ['ok' => true, 'imported' => $imported];
     }
 
@@ -128,6 +137,7 @@ class BPS_Settings_IO {
         ];
         $bool_keys[] = 'bps_orphan_autolink_enabled';
         $bool_keys[] = 'bps_404_filter_noise';
+        $bool_keys[] = 'bps_catchup_enabled';
         if (in_array($key, $bool_keys, true)) {
             if (is_bool($value) || is_int($value) || is_string($value)) {
                 return ($value === '1' || $value === 1 || $value === true || $value === 'true') ? '1' : '0';
@@ -137,12 +147,14 @@ class BPS_Settings_IO {
 
         // Integer settings (range-clamped where an out-of-range import would be
         // harmful: a huge bps_ai_call_delay would stall every cron run).
-        $int_keys = ['bps_max_api_calls_per_run', 'bps_monthly_budget_cents', 'bps_optimizer_click_max', 'bps_lb_cooldown_secs', 'bps_ai_call_delay'];
+        $int_keys = ['bps_max_api_calls_per_run', 'bps_monthly_budget_cents', 'bps_optimizer_click_max', 'bps_lb_cooldown_secs', 'bps_ai_call_delay', 'bps_daily_ai_call_cap', 'bps_audit_max_rows'];
         if (in_array($key, $int_keys, true)) {
             if (!is_numeric($value)) return null;
             $v = (int) $value;
             if ($key === 'bps_ai_call_delay') return max(0, min(30, $v));
             if ($key === 'bps_lb_cooldown_secs') return max(30, min(3600, $v));
+            if ($key === 'bps_daily_ai_call_cap') return max(1, min(1000, $v));
+            if ($key === 'bps_audit_max_rows') return max(0, min(1000000, $v));
             return $v;
         }
 
