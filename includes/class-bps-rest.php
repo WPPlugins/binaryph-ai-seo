@@ -72,7 +72,13 @@ class BPS_REST {
         register_rest_route(self::NS, '/optimize/cancel', ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => fn() => rest_ensure_response(BPS_Optimizer::cancel())]);
         register_rest_route(self::NS, '/optimize/status', ['methods' => 'GET',  'permission_callback' => [__CLASS__, 'permission'], 'callback' => fn() => rest_ensure_response(BPS_Optimizer::status())]);
         register_rest_route(self::NS, '/optimize/retry',  ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => function ($req) {
-            return rest_ensure_response(BPS_Optimizer::retry($req->get_json_params()));
+            // get_json_params() is null for a missing/non-JSON body — passing that on
+            // TypeErrors in array_merge(). Reject anything that isn't an item object.
+            $item = $req->get_json_params();
+            if (!is_array($item) || empty($item)) {
+                return new WP_Error('bad_request', __('Retry expects a JSON queue item.', 'binaryph-ai-seo'), ['status' => 400]);
+            }
+            return rest_ensure_response(BPS_Optimizer::retry($item));
         },]);
         register_rest_route(self::NS, '/optimize/autolink', ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => function ($req) {
             // Toggle the orphan auto-link feature from the dashboard. Saves the same options
@@ -435,8 +441,11 @@ class BPS_REST {
         register_rest_route(self::NS, '/orphans/similar/(?P<id>\d+)', [
             'methods' => 'POST',
             'permission_callback' => [__CLASS__, 'permission'],
-            'callback' => function ($req) {
+            'callback' => function ($req) use ($access_guard) {
                 $id = (int) $req['id'];
+                // Writes suggestion meta onto this post — same per-post check as /ai/*.
+                $err = $access_guard($id);
+                if ($err) return $err;
                 $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
                 // Larger candidate pool when autolink is on so ensure_targets has fallback
                 // room when popular source posts hit the per-source cap. Display still gets
@@ -473,6 +482,8 @@ class BPS_REST {
                 foreach ($ids as $orphan_id) {
                     $orphan_id = (int) $orphan_id;
                     if ($orphan_id <= 0) continue;
+                    // Per-post check (writes suggestion meta onto the orphan) — skip, don't fail the batch.
+                    if (!current_user_can('edit_post', $orphan_id)) continue;
                     if (++$count > 25) break;
                     $pool = BPS_Orphan_Detector::similar_pages($orphan_id, $autolink_on ? 50 : 5);
                     $pool = is_array($pool) ? array_values($pool) : [];
@@ -583,15 +594,20 @@ class BPS_REST {
                 if (empty($data)) return new WP_Error('no_changes', __('No fields to update.', 'binaryph-ai-seo'), ['status' => 400]);
                 // Sanitize at the boundary: only known columns, typed values.
                 $clean = [];
-                if (isset($data['source'])) $clean['source'] = sanitize_text_field((string) $data['source']);
-                if (isset($data['target'])) $clean['target'] = sanitize_text_field((string) $data['target']);
-                if (isset($data['code'])) {
-                    $code = (int) $data['code'];
-                    $clean['code'] = in_array($code, [301, 302, 307, 410, 451], true) ? $code : 301;
-                }
                 if (isset($data['match_type'])) {
                     $mt = sanitize_key((string) $data['match_type']);
                     if (in_array($mt, ['exact', 'contains', 'starts', 'ends', 'regex'], true)) $clean['match_type'] = $mt;
+                }
+                // Shared redirect sanitizer (keeps %XX encoding; regex sources keep their
+                // syntax). The source's mode follows the new match_type, else the stored one.
+                if (isset($data['source'])) {
+                    $src_mt = $clean['match_type'] ?? BPS_Redirects::match_type_of($id);
+                    $clean['source'] = BPS_Redirects::sanitize_path_or_url($data['source'], $src_mt);
+                }
+                if (isset($data['target'])) $clean['target'] = BPS_Redirects::sanitize_path_or_url($data['target']);
+                if (isset($data['code'])) {
+                    $code = (int) $data['code'];
+                    $clean['code'] = in_array($code, [301, 302, 307, 410, 451], true) ? $code : 301;
                 }
                 foreach (['ignore_case', 'active'] as $flag) {
                     if (isset($data[$flag])) $clean[$flag] = !empty($data[$flag]) ? 1 : 0;
@@ -787,7 +803,9 @@ class BPS_REST {
             $downgraded = true;
         }
 
-        $title = get_the_title($post_id);
+        // get_the_title() is display-escaped (wptexturize → &#8217; etc.); decode so the
+        // entities don't leak into heuristics, AI prompts and the generated value.
+        $title = html_entity_decode((string) get_the_title($post_id), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         // Null platform = the load balancer picks the provider per call.
         $platform = null;
         $kw = bps_get_field($post_id, 'focus_kw');

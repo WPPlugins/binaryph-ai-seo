@@ -43,8 +43,11 @@ class BPS_Settings_IO {
             'bps_schema_faq_enabled', 'bps_schema_howto_enabled', 'bps_schema_product_enabled',
             'bps_schema_recipe_enabled', 'bps_schema_event_enabled', 'bps_schema_course_enabled',
             'bps_schema_jobposting_enabled', 'bps_schema_localbusiness_locations',
-            // llms.txt
-            'bps_llms_txt_enabled', 'bps_llms_txt_intro',
+            // llms.txt + AI visibility
+            'bps_llms_txt_enabled', 'bps_llms_txt_intro', 'bps_markdown_enabled', 'bps_ai_crawler_policy',
+            'bps_indexnow_enabled', 'bps_faq_display',
+            // Social
+            'bps_social_profiles', 'bps_default_og_image',
             // Orphan auto-link
             'bps_orphan_autolink_enabled', 'bps_orphan_autolink_count',
             // 404 noise filter
@@ -145,12 +148,16 @@ class BPS_Settings_IO {
             return null;
         }
 
-        // Integer settings (range-clamped where an out-of-range import would be
-        // harmful: a huge bps_ai_call_delay would stall every cron run).
+        // Integer settings, clamped to the same bounds the Settings page's save_int()
+        // enforces — an out-of-range import is harmful (a huge bps_ai_call_delay stalls
+        // every cron run; an unbounded bps_max_api_calls_per_run lifts the AI spend cap).
         $int_keys = ['bps_max_api_calls_per_run', 'bps_monthly_budget_cents', 'bps_optimizer_click_max', 'bps_lb_cooldown_secs', 'bps_ai_call_delay', 'bps_daily_ai_call_cap', 'bps_audit_max_rows'];
         if (in_array($key, $int_keys, true)) {
             if (!is_numeric($value)) return null;
             $v = (int) $value;
+            if ($key === 'bps_max_api_calls_per_run') return max(1, min(200, $v));
+            if ($key === 'bps_optimizer_click_max') return max(1, min(2000, $v));
+            if ($key === 'bps_monthly_budget_cents') return max(0, $v);
             if ($key === 'bps_ai_call_delay') return max(0, min(30, $v));
             if ($key === 'bps_lb_cooldown_secs') return max(30, min(3600, $v));
             if ($key === 'bps_daily_ai_call_cap') return max(1, min(1000, $v));
@@ -222,19 +229,26 @@ class BPS_Settings_IO {
         }
 
         // URL-style strings.
-        $url_keys = ['bps_org_logo', 'bps_openwebui_instance_url'];
+        $url_keys = ['bps_org_logo', 'bps_openwebui_instance_url', 'bps_default_og_image'];
         if (in_array($key, $url_keys, true)) {
             return is_string($value) ? esc_url_raw($value) : null;
         }
 
         // Free-form text fields where multi-line is allowed.
-        $textarea_keys = ['bps_robots_txt', 'bps_org_address', 'bps_llms_txt_intro', 'bps_schema_localbusiness_locations'];
+        $textarea_keys = ['bps_robots_txt', 'bps_org_address', 'bps_llms_txt_intro', 'bps_schema_localbusiness_locations', 'bps_social_profiles'];
         if (in_array($key, $textarea_keys, true)) {
             return is_string($value) ? sanitize_textarea_field($value) : null;
         }
 
         // Enumerated keys (slugs/identifiers).
-        $key_keys = ['bps_default_ai', 'bps_coexistence_mode', 'bps_seo_target', 'bps_schedule_frequency', 'bps_org_type'];
+        $key_keys = ['bps_default_ai', 'bps_coexistence_mode', 'bps_seo_target', 'bps_schedule_frequency'];
+        // Schema @type — case-sensitive, so sanitize_key() (which lowercases) would break it.
+        if ($key === 'bps_org_type') {
+            return in_array($value, ['Organization', 'LocalBusiness', 'Person', 'Restaurant', 'Store'], true) ? $value : null;
+        }
+        if ($key === 'bps_ai_crawler_policy') {
+            return in_array($value, BPS_Robots::POLICIES, true) ? $value : null;
+        }
         if (in_array($key, $key_keys, true)) {
             return is_string($value) ? sanitize_key($value) : null;
         }

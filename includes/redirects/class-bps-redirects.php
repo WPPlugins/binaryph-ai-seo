@@ -133,9 +133,14 @@ class BPS_Redirects {
 
         // Self-target check: prevents the simplest form of redirect loop where the user
         // wrote `source=/foo/, target=/foo/`. Without this we'd send the browser back to
-        // the same URL (or its trailing-slash variant) until it gives up.
-        $target_path = wp_parse_url($target, PHP_URL_PATH);
-        if ($target_path) {
+        // the same URL (or its trailing-slash variant) until it gives up. Only same-site
+        // targets can loop — a cross-domain rule like /pricing/ → https://newbrand.com/pricing/
+        // shares the path but leaves this install, so it must still fire.
+        $target_parts = wp_parse_url($target);
+        $target_host  = is_array($target_parts) ? (string) ($target_parts['host'] ?? '') : '';
+        $site_host    = (string) wp_parse_url(home_url(), PHP_URL_HOST);
+        $target_path  = is_array($target_parts) ? ($target_parts['path'] ?? '') : '';
+        if ($target_path && ($target_host === '' || strcasecmp($target_host, $site_host) === 0)) {
             $target_norm = rtrim((string) $target_path, '/') . '/';
             if ($target_norm === $req) return;
         }
@@ -149,7 +154,9 @@ class BPS_Redirects {
         // (a substituted host that differs from the stored one is refused).
         if ($stored_target_host) {
             add_filter('allowed_redirect_hosts', function ($hosts) use ($stored_target_host) {
-                $hosts[] = $stored_target_host;
+                // wp_validate_redirect() lowercases the target host before its in_array()
+                // check, so a mixed-case stored host (NewBrand.com) must be lowercased too.
+                $hosts[] = strtolower((string) $stored_target_host);
                 return $hosts;
             });
         }
@@ -277,6 +284,18 @@ class BPS_Redirects {
         $table = $wpdb->prefix . 'bps_redirects';
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         return $wpdb->get_row($wpdb->prepare("SELECT * FROM $table WHERE source = %s LIMIT 1", $source));
+    }
+
+    /**
+     * Stored match_type of a rule by id ('exact' when the row is missing). Lets the REST
+     * inline-edit path pick the right sanitizer mode when only the source is changing.
+     */
+    public static function match_type_of($id) {
+        global $wpdb;
+        $table = $wpdb->prefix . 'bps_redirects';
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $mt = $wpdb->get_var($wpdb->prepare("SELECT match_type FROM $table WHERE id = %d", (int) $id));
+        return in_array($mt, self::MATCH_TYPES, true) ? $mt : 'exact';
     }
 
     /**
@@ -409,7 +428,9 @@ class BPS_Redirects {
             $body = $source;
         }
         if ($body === '') return null;
-        $body = str_replace('#', '\#', $body);
+        // Escape bare `#` delimiters only — a user who already wrote `\#` would otherwise
+        // get `\\#` (a literal backslash followed by an unescaped delimiter = broken regex).
+        $body = preg_replace('/(?<!\\\\)#/', '\#', $body);
         return '#' . $body . '#' . ($case_insensitive ? 'i' : '');
     }
 
@@ -649,7 +670,9 @@ class BPS_Redirects {
         // filesystem write — this stream is never visible outside the request.
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
         $out = fopen('php://temp', 'r+');
-        fputcsv($out, ['source', 'target', 'match_type', 'ignore_case', 'active', 'activate_at', 'deactivate_at', 'code', 'hits', 'last_hit', 'created_at']);
+        // Separator/enclosure/escape passed explicitly: PHP 8.4 deprecates relying on the
+        // default $escape. "\\" keeps the exact pre-8.4 output (and matches the importer).
+        fputcsv($out, ['source', 'target', 'match_type', 'ignore_case', 'active', 'activate_at', 'deactivate_at', 'code', 'hits', 'last_hit', 'created_at'], ',', '"', '\\');
         if ($rows) {
             foreach ($rows as $r) {
                 fputcsv($out, [
@@ -664,7 +687,7 @@ class BPS_Redirects {
                     (int) $r->hits,
                     (string) ($r->last_hit ?? ''),
                     (string) ($r->created_at ?? ''),
-                ]);
+                ], ',', '"', '\\');
             }
         }
         rewind($out);
@@ -867,6 +890,35 @@ class BPS_Redirects {
     }
 
     /**
+     * Shared input sanitizer for redirect sources and targets — every write boundary
+     * (admin form, REST inline edit, review modal, CSV import) funnels through here.
+     *
+     * sanitize_text_field() was used before and silently destroyed percent-encoded
+     * paths (it strips every `%XX` octet), so /caf%C3%A9/ was saved as /caf/. This keeps
+     * `%XX` intact, strips control characters (header-injection / invisible junk) and,
+     * for non-regex values, HTML tags. Absolute http(s) URLs go through esc_url_raw().
+     * Regex sources keep every character (`(?<name>…)`, `<`, `>`) — only control chars
+     * are stripped and the value trimmed.
+     *
+     * Expects already-unslashed input (callers wp_unslash() superglobals themselves;
+     * unslashing again here would eat regex backslashes like `\d`).
+     *
+     * @param mixed  $value      Raw source/target value.
+     * @param string $match_type The rule's match type; 'regex' preserves regex syntax.
+     * @return string
+     */
+    public static function sanitize_path_or_url($value, $match_type = 'exact') {
+        if (!is_scalar($value)) return '';
+        $v = preg_replace('/[\x00-\x1F\x7F]/', '', (string) $value);
+        if (!is_string($v)) return '';
+        if ($match_type === 'regex') return trim($v);
+        $v = trim(wp_strip_all_tags($v));
+        if ($v === '') return '';
+        if (preg_match('#^https?://#i', $v)) return (string) esc_url_raw($v, ['http', 'https']);
+        return $v;
+    }
+
+    /**
      * Removes a 404 log row by id.
      */
     public static function delete_404($id) {
@@ -1059,8 +1111,8 @@ class BPS_Redirects {
         $created = 0; $skipped = 0; $errors = 0;
         foreach ($items as $item) {
             if (!is_array($item)) { $errors++; continue; }
-            $source = isset($item['source']) ? sanitize_text_field((string) $item['source']) : '';
-            $target = isset($item['target']) ? sanitize_text_field((string) $item['target']) : '';
+            $source = isset($item['source']) ? self::sanitize_path_or_url($item['source']) : '';
+            $target = isset($item['target']) ? self::sanitize_path_or_url($item['target']) : '';
             if ($source === '' || $target === '') { $errors++; continue; }
             // Re-check self-redirect server-side — JS preview already filters these,
             // but a hand-crafted POST could submit them.

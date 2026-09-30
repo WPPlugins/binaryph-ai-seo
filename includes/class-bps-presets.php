@@ -98,16 +98,24 @@ class BPS_Presets {
             'bps_schema_breadcrumb_enabled'   => '1',
             'bps_schema_org_enabled'          => '1',
             'bps_schema_faq_enabled'          => '1',
-            'bps_schema_howto_enabled'        => '1',
+            'bps_schema_howto_enabled'        => '0', // Google retired HowTo rich results (2023)
             'bps_schema_product_enabled'      => '1',
             'bps_schema_recipe_enabled'       => '1',
             'bps_schema_event_enabled'        => '1',
-            'bps_schema_course_enabled'       => '1',
+            'bps_schema_course_enabled'       => '0', // Course Info rich result retired (2025)
             'bps_schema_jobposting_enabled'   => '1',
 
             // ---- v2.1 llms.txt ----
             'bps_llms_txt_enabled'            => '1',
             'bps_llms_txt_intro'              => '',
+
+            // ---- v3.0 AI visibility ----
+            'bps_markdown_enabled'            => '1',     // /post.md copies for AI agents (noindexed)
+            'bps_ai_crawler_policy'           => 'allow', // robots.txt stays open to AI bots unless the owner opts out
+            'bps_indexnow_enabled'            => '0',     // external service — opt-in only
+            'bps_faq_display'                 => '0',     // changes public post output — opt-in
+            'bps_social_profiles'             => '',
+            'bps_default_og_image'            => '',
 
             // ---- v2.1 Archive noindex (sensible defaults) ----
             'bps_noindex_author'              => '0',
@@ -141,8 +149,9 @@ class BPS_Presets {
     }
 
     public static function default_robots_txt() {
-        $sitemap = home_url('/sitemap.xml');
-        return "User-agent: *\nDisallow: /wp-admin/\nAllow: /wp-admin/admin-ajax.php\n\nSitemap: $sitemap";
+        // {sitemap} is resolved at request time (BPS_Robots), so the line follows site-URL
+        // changes and whichever sitemap is actually active.
+        return "User-agent: *\nDisallow: /wp-admin/\nAllow: /wp-admin/admin-ajax.php\n\nSitemap: {sitemap}";
     }
 
     public static function presets() {

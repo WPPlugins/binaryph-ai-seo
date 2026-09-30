@@ -8,8 +8,23 @@ class BPS_RankMath_Adapter implements BPS_SEO_Adapter {
     public function label() { return 'Rank Math'; }
     public function is_active() { return defined('RANK_MATH_VERSION') || class_exists('RankMath'); }
 
-    public function get_focus_kw($post_id)   { return (string) get_post_meta($post_id, 'rank_math_focus_keyword', true); }
-    public function set_focus_kw($post_id, $v) { return update_post_meta($post_id, 'rank_math_focus_keyword', sanitize_text_field($v)); }
+    /**
+     * rank_math_focus_keyword is a comma-separated list: the first entry is the focus
+     * keyword, the rest are secondary keywords (Rank Math PRO). Only the first is ours.
+     */
+    public function get_focus_kw($post_id) {
+        $parts = explode(',', (string) get_post_meta($post_id, 'rank_math_focus_keyword', true));
+        return trim($parts[0]);
+    }
+    public function set_focus_kw($post_id, $v) {
+        $parts = array_map('trim', explode(',', (string) get_post_meta($post_id, 'rank_math_focus_keyword', true)));
+        $secondary = array_values(array_filter(array_slice($parts, 1), 'strlen'));
+        // A comma inside the new keyword would split it into focus + a bogus secondary.
+        // Clearing the focus promotes the first secondary (Rank Math has no empty slot).
+        $focus = trim(preg_replace('/\s+/', ' ', str_replace(',', ' ', sanitize_text_field($v))));
+        $list = $focus !== '' ? array_merge([$focus], $secondary) : $secondary;
+        return update_post_meta($post_id, 'rank_math_focus_keyword', implode(',', $list));
+    }
 
     public function get_meta_desc($post_id)   { return (string) get_post_meta($post_id, 'rank_math_description', true); }
     public function set_meta_desc($post_id, $v) { return update_post_meta($post_id, 'rank_math_description', sanitize_text_field($v)); }

@@ -27,6 +27,13 @@ class BPS_Plugin {
         BPS_Robots::init();
         BPS_Schema::init();
         BPS_Redirects::init();
+        BPS_IndexNow::init();
+        BPS_Markdown::init();
+        BPS_User_Profile::init();
+
+        // Deferred rewrite flush: settings saves run on admin_init, before the new option
+        // value has registered its rules, so they queue a flush for the next request's init.
+        add_action('init', [__CLASS__, 'maybe_flush_rewrites'], 99);
 
         BPS_Score::init();
         BPS_Optimizer::init();
@@ -55,6 +62,13 @@ class BPS_Plugin {
             // plugins_loaded) — an add_action at the bottom of the lazily-autoloaded
             // page class would only register after admin_init had already fired.
             add_action('admin_init', ['BPS_Page_Redirects', 'handle_post']);
+        }
+    }
+
+    public static function maybe_flush_rewrites() {
+        if (get_transient('bps_flush_rewrites')) {
+            delete_transient('bps_flush_rewrites');
+            flush_rewrite_rules(false);
         }
     }
 }

@@ -29,6 +29,9 @@ class BPS_Crypto {
 
     public static function encrypt($plaintext) {
         if ($plaintext === '' || $plaintext === null) return '';
+        // A key is being (re-)saved — the remedy the undecryptable notice asks for. Clear
+        // the flag; any OTHER key that still can't be opened re-flags on its next read.
+        delete_transient('bps_crypto_undecryptable');
         if (!self::available()) return $plaintext;
         try {
             $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
@@ -100,8 +103,12 @@ class BPS_Crypto {
 
     public static function undecryptable_warning() {
         if (!current_user_can('manage_options')) return;
+        // Re-check at render time: a key saved earlier in this request clears the flag.
+        if (!get_transient('bps_crypto_undecryptable')) return;
         echo '<div class="notice notice-error"><p><strong>BinaryPH AI SEO:</strong> ';
-        echo esc_html__('Previously-encrypted API keys cannot be read because libsodium is no longer available. Re-enter your provider keys in Settings → AI & Search, or restore libsodium on the server.', 'binaryph-ai-seo');
+        // Two causes set the flag — salt rotation / a DB migrated from another site (the
+        // common one) and libsodium going missing — so don't blame either outright.
+        echo esc_html__('Some saved API keys cannot be decrypted. They were encrypted with different WordPress salts (for example after a site migration or salt change), or libsodium is missing on this server. Re-enter your provider keys in Settings → AI & Search.', 'binaryph-ai-seo');
         echo '</p></div>';
     }
 }

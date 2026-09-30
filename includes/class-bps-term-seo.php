@@ -133,12 +133,24 @@ class BPS_Term_SEO {
         $term = get_queried_object();
         if (!$term || empty($term->term_id)) return;
 
-        $desc  = get_term_meta($term->term_id, self::META_DESC, true);
-        $can   = get_term_meta($term->term_id, self::META_CAN, true);
-        $nox   = get_term_meta($term->term_id, self::META_NOIDX, true);
+        $desc = (string) get_term_meta($term->term_id, self::META_DESC, true);
+        if ($desc === '') $desc = BPS_Native_Output::trim_text(term_description($term), 155);
+        $can  = (string) get_term_meta($term->term_id, self::META_CAN, true);
+        if ($can === '') {
+            // Self-referencing, page-aware canonical (page 2 canonicalises to page 2, not page 1).
+            $link = get_term_link($term);
+            if (!is_wp_error($link)) $can = BPS_Native_Output::paged_url($link, max(1, (int) get_query_var('paged')));
+        }
+        $title = (string) get_term_meta($term->term_id, self::META_TITLE, true);
+        if ($title === '') $title = $term->name;
+        // Robots (term noindex) is applied via wp_robots in BPS_Native_Output::robots().
 
-        if ($desc) printf('<meta name="description" content="%s" />' . "\n", esc_attr($desc));
-        if ($can)  printf('<link rel="canonical" href="%s" />' . "\n", esc_url($can));
-        if ($nox === '1') echo '<meta name="robots" content="noindex,follow" />' . "\n";
+        echo "\n<!-- BinaryPH AI SEO -->\n";
+        if ($desc) printf('<meta name="description" content="%s">' . "\n", esc_attr($desc));
+        if ($can)  printf('<link rel="canonical" href="%s">' . "\n", esc_url($can));
+        if (get_option('bps_og_tags_enabled', '1') === '1' && $can) {
+            BPS_Native_Output::og_common('website', $title, $desc, $can, BPS_Native_Output::share_image());
+        }
+        echo "<!-- /BinaryPH AI SEO -->\n";
     }
 }

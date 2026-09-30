@@ -1,14 +1,14 @@
 === BinaryPH AI SEO ===
 Contributors: BinaryPH
-Tags: seo, ai, schema, sitemap, redirects
+Tags: seo, ai, schema, sitemap, llms.txt
 Requires at least: 6.5
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 2.9.0
+Stable tag: 3.0.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-A complete WordPress SEO plugin powered by AI. Focus keywords, meta descriptions, alt text, schema, sitemap, redirects, and 1-click optimization.
+SEO for Google and for AI answer engines. AI keywords, snippets, alt text, schema, sitemaps, llms.txt, IndexNow, redirects, 1-click optimization.
 
 == Description ==
 
@@ -20,9 +20,19 @@ BinaryPH AI SEO is a complete, standalone SEO plugin built for non-technical sit
 * **Quick Setup with best-default config.** Pick a profile (Blog / WooCommerce / News) or hit "Apply best defaults" — sitemap, schema, social tags, daily automation, robots.txt all configured for you.
 * **AI focus keywords + search snippets** for posts, pages, and WooCommerce products.
 * **AI-powered image alt text** using vision-capable providers (Gemini, OpenRouter vision, Pollinations, Ollama llava).
-* **XML sitemap.** A real sitemap-index that scales to large sites.
-* **Schema (rich result info).** Article, Breadcrumb, and Organization JSON-LD out of the box.
-* **Open Graph and Twitter Card** tags for nice link previews on Facebook, X, LinkedIn.
+* **XML sitemap.** A real sitemap index that scales to large sites — posts, pages, products and every public post type, category/tag archives, and featured images as image-sitemap entries. Hidden and password-protected content is left out automatically.
+* **Connected schema graph.** Organization (with your social profiles), WebSite, WebPage, Article, author Person (job title + profiles), BreadcrumbList, and ProfilePage on author archives — plus FAQ, Product, Recipe, Event, JobPosting and LocalBusiness.
+* **Open Graph and Twitter Card** tags on every page type, with a default share image fallback.
+* **Robots meta done right.** One merged robots tag through the WordPress API, with full-length snippet permissions (max-snippet:-1) for featured snippets and AI Overviews.
+
+= Built for AI answer engines (AEO / GEO) =
+
+* **llms.txt** — a Markdown guide to your site for ChatGPT, Claude, Perplexity and other AI agents.
+* **Markdown copies** — add .md to any post URL for a clean, noindexed Markdown version that AI agents read cheaply and accurately.
+* **AI crawler control** — allow all AI bots, keep AI search but block model training (GPTBot, ClaudeBot, Google-Extended, CCBot…), or block them all. Written to robots.txt with a Content-Signal line.
+* **IndexNow** — instantly notify Bing (which powers ChatGPT search and Copilot), Yandex, Seznam, Naver and Yep when you publish, update or delete.
+* **Answer-first FAQ** — show the FAQ from the SEO box on the page ([bps_faq] or automatically), so FAQ schema always matches visible content.
+* **Author expertise** — job title and social profiles on each user profile feed the author schema (E-E-A-T).
 * **Per-post meta box** with focus keyword, SEO title, search snippet, canonical, "Hide from Google" toggle, and a live SERP preview.
 * **301 redirects + 404 logger.** When pages move, redirect them. We log 404s so you can fix them with one click.
 * **robots.txt editor.** No file editing required.
@@ -72,6 +82,8 @@ This plugin connects to third-party AI APIs to generate SEO content based on the
 * Ollama (local) — https://ollama.com/ — Runs on your own server.
 * OpenWebUI (self-hosted) — https://openwebui.com/ — Runs on your own server.
 
+IndexNow (opt-in, Settings → AI Visibility): when enabled, the URLs of posts you publish, update or delete — and nothing else — are sent to https://api.indexnow.org/indexnow, which shares them with participating search engines (Bing, Yandex, Seznam, Naver, Yep). Terms: https://www.indexnow.org/terms — Bing privacy: https://privacy.microsoft.com/privacystatement
+
 When web-search context is enabled, the plugin can also query these search services with the post title (never full content): Brave Search API (https://brave.com/search/api/ — Privacy: https://brave.com/privacy/browser/), Google Custom Search JSON API (https://developers.google.com/custom-search/v1/overview — Privacy: https://policies.google.com/privacy), or a Mistral agent you built on your own Mistral account.
 
 == Installation ==
@@ -99,11 +111,42 @@ If you stay on the free tiers (Groq, Gemini flash, Cerebras, Mistral, OpenRouter
 
 Encrypted at rest using libsodium (sodium_crypto_secretbox). If your PHP build is missing libsodium we fall back to plaintext and show an admin notice.
 
+= Google Search Console shows my sitemap as "Success" but 0 discovered pages =
+
+That is normal for a few hours after submitting a sitemap index: Google reads the index first and the child sitemaps it lists afterwards. Versions before 3.0.0 could also answer child sitemaps with a redirect on sites whose permalinks end in "/", which slowed discovery down — update, purge any page cache (LiteSpeed, Cloudflare…), and resubmit.
+
+= Will blocking AI training bots hide me from ChatGPT or Google? =
+
+No. "AI search & assistants only" blocks crawlers that collect training data (GPTBot, ClaudeBot, Google-Extended, CCBot…) but keeps the ones that power AI search answers (OAI-SearchBot, Claude-SearchBot, PerplexityBot). Google Search and Bing are never affected.
+
 = Can I undo a change? =
 
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 3.0.0 =
+SEO for the AI era — sitemap fix, answer-engine features, and a full correctness audit.
+
+* Fix: every sitemap URL (/sitemap.xml and each child sitemap) was 301-redirected to a trailing-slash variant on sites whose permalinks end in "/" — Search Console could report "Success" with 0 discovered pages. Sitemaps now answer 200 directly (the slash form is accepted too) and send X-Robots-Tag: noindex.
+* New: taxonomy sitemaps (categories, tags, product categories — empty and hidden terms skipped), featured images as image-sitemap entries, the homepage entry for blog-front sites, every public post type included, and a readable browser view (/sitemap.xsl).
+* New: AI Visibility settings tab — AI crawler policy for robots.txt (allow all / block training only / block all, with a Content-Signal line), IndexNow instant indexing (opt-in), and Markdown copies of every post (append .md) for AI agents.
+* New: llms.txt rebuilt to the current llmstxt.org shape — sections per post type, topic map, Optional section, SEO descriptions, links to Markdown copies; noindexed and password-protected content excluded; HTML entities decoded.
+* New: connected schema graph — WebSite, WebPage, primary ImageObject, author Person (with job title and social profiles from the user profile), ProfilePage on author archives, Organization sameAs from a new Social profiles setting.
+* New: robots meta through the WordPress wp_robots API — one merged tag (previously noindexed pages printed two conflicting robots tags) with max-snippet:-1 / max-video-preview:-1 on indexable pages.
+* New: Open Graph/Twitter on author, post-type and term archives; og:locale, article times and section, image dimensions, twitter:site from your X profile, and a default share image fallback. Self-referencing canonicals on paginated archives and the paged homepage.
+* New: [bps_faq] shortcode and an option to show the SEO-box FAQ on the page. FAQ and HowTo schema are now only emitted when that content is visible (markup for invisible content violates Google's structured-data policy). HowTo and Course default to off on new installs (Google retired those rich results).
+* Fix: SEO titles and descriptions imported from Yoast (%%title%%), Rank Math (%title%) and AIOSEO (#post_title) printed their template variables literally — they are now resolved, including on already-imported data.
+* Fix: a static front page's own SEO title and snippet are now used on the homepage.
+* Fix: "Strip category base" could turn every page, post, robots.txt and sitemap URL into a 404 after a rewrite flush (catch-all category rule). It now registers explicit per-category rules and 301-redirects old /category/ links.
+* Fix: robots.txt no longer advertises the sitemap of a site set to "Discourage search engines", and the sitemap line now follows site-URL changes ({sitemap} placeholder).
+* Fix: cross-domain redirects (same path on a new domain) were blocked by the self-loop guard; percent-encoded redirect URLs (non-ASCII slugs) were corrupted on save; mixed-case target hosts were rejected.
+* Fix: importers — Rank Math redirections with several sources imported only the first, 410/451 rules were dropped, CSV files with a UTF-8 BOM imported their header row as a redirect.
+* Fix: automation candidate queries counted disabled fields, so posts missing only a disabled field could block the queue; titles with HTML entities leaked into generated keywords and titles.
+* Fix: the monthly budget cap undercounted Gemini spend (outdated prices, thinking tokens and search grounding ignored). Default Gemini model is now gemini-flash-latest and Ollama's is gemma3; reasoning models' think blocks are stripped from replies.
+* Fix: dry-run mode no longer swallows manual edits in the SEO box; editors without the SEO capability no longer see AI buttons that could only fail; plugin error notices are shown only to SEO managers.
+* Improved: block editor — SEO fields registered in the REST API, the snippet preview reads the block editor's title, and suggested slugs apply through the editor. The SEO box now appears on every public post type.
+* Improved: PHP 8.4/8.5 compatibility (explicit CSV escape arguments), an upgrade lock against concurrent upgrade runs, and many smaller fixes (verification-tag paste, JSON-LD field sanitizing, title capitalization, WooCommerce list columns, Rank Math/AIOSEO secondary keyphrases preserved, localized image alt text).
 
 = 2.9.0 =
 Convergence release: scheduled automation now actually finishes the backlog, the audit log becomes a real tool, and a broad production-hardening pass.

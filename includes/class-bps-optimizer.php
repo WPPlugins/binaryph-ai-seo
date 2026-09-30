@@ -337,6 +337,11 @@ class BPS_Optimizer {
     }
 
     public static function retry($item) {
+        // The REST route validates too; this guards any other caller from a TypeError
+        // (process_item()/array_merge() require an array).
+        if (!is_array($item)) {
+            return ['item' => null, 'error' => 'invalid item', 'state' => self::status()];
+        }
         $result = self::process_item($item);
         return ['item' => array_merge($item, $result), 'state' => self::status()];
     }
@@ -370,17 +375,21 @@ class BPS_Optimizer {
 
         // ---- Post items (kw / desc / seo_title / alt) ----
         $post_features = ['focus_kw', 'meta_desc', 'seo_title', 'image_alt'];
-        $any_post_feature_active = false;
+        // Only ENABLED fields go into the candidate query (same list-building as
+        // bps_automation_backlog_remaining()). Passing `true` (missing ANY of the four)
+        // let posts missing only a disabled field fill the query's LIMIT window, then get
+        // filtered out below — starving posts the run could actually fix.
+        $enabled_fields = [];
         foreach ($post_features as $f) {
-            if (($features_map[$f] ?? 'off') !== 'off') { $any_post_feature_active = true; break; }
+            if (($features_map[$f] ?? 'off') !== 'off') $enabled_fields[] = $f;
         }
 
-        if ($any_post_feature_active) {
+        if (!empty($enabled_fields)) {
             $types = ['post', 'page'];
             if (class_exists('WooCommerce')) $types[] = 'product';
 
             foreach ($types as $t) {
-                foreach (binaryph_ai_seo_get_posts_without_keywords($t, false, true) as $p) {
+                foreach (binaryph_ai_seo_get_posts_without_keywords($t, false, $enabled_fields) as $p) {
                     if (count($queue) >= $hard_cap) { $capped = true; return $queue; }
                     $missing = self::missing_fields($p->ID);
                     // Filter to fields the user actually opted into.
@@ -467,7 +476,9 @@ class BPS_Optimizer {
         // an authenticated user with the cap from rewriting posts they cannot otherwise edit.
         if (!current_user_can('edit_post', $post_id)) return ['ok' => false, 'error' => 'no permission for this post'];
 
-        $title = get_the_title($post_id);
+        // get_the_title() is display-escaped (wptexturize → &#8217; etc.); decode so the
+        // entities don't leak into heuristics, AI prompts and stored keywords/titles.
+        $title = html_entity_decode((string) get_the_title($post_id), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         if (!$title) return ['ok' => false, 'error' => 'post not found'];
 
         // Per-field mode (new). Falls back to the run-wide mode for legacy queue items
@@ -549,6 +560,9 @@ class BPS_Optimizer {
         $post_id = (int) ($item['post_id'] ?? 0);
         $mode    = ($item['mode'] ?? 'heuristic') === 'ai' ? 'ai' : 'heuristic';
         if (!$post_id) return ['ok' => false, 'error' => 'invalid post_id'];
+        // Same per-post capability check as post items — /optimize/retry accepts a
+        // client-supplied item, so the plugin-wide route gate alone isn't enough.
+        if (!current_user_can('edit_post', $post_id)) return ['ok' => false, 'error' => 'no permission for this post'];
 
         // Reuse fresh cached suggestions when present — when autolink was toggled on after the
         // last run, build_queue keeps the orphan in the queue (because the autolink targets
@@ -653,7 +667,7 @@ class BPS_Optimizer {
      * No external calls; safe locale-naive output.
      */
     public static function heuristic_seo_title($post_id, $title = '') {
-        if ($title === '') $title = (string) get_the_title($post_id);
+        if ($title === '') $title = html_entity_decode((string) get_the_title($post_id), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $title = trim(wp_strip_all_tags((string) $title));
         if ($title === '') return '';
 

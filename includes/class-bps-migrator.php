@@ -221,7 +221,7 @@ class BPS_Migrator {
                 // Match the run-path filters: skip empty source/target and disabled rows so
                 // preview matches what actually gets imported.
                 // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $result['redirects'] = (int) $wpdb->get_var("SELECT COUNT(*) FROM $rt WHERE source_url <> '' AND target_url <> '' AND (enabled IS NULL OR enabled = 1)");
+                $result['redirects'] = (int) $wpdb->get_var("SELECT COUNT(*) FROM $rt WHERE source_url <> '' AND (target_url <> '' OR type IN (410, 451)) AND (enabled IS NULL OR enabled = 1)");
             }
         } else {
             foreach (self::meta_map($source) as $src => $dst) {
@@ -248,10 +248,12 @@ class BPS_Migrator {
                     foreach ($rows as $r) {
                         $sources = self::unserialize_safe($r->sources);
                         if (!is_array($sources) || empty($sources)) continue;
-                        $first = reset($sources);
-                        $cmp = is_array($first) ? ($first['comparison'] ?? 'exact') : 'exact';
-                        if ($cmp === 'exact') $result['redirects']++;
-                        else $result['unsupported_redirects']++;
+                        // Per source, matching the run path (one imported row per exact source).
+                        foreach ($sources as $src_entry) {
+                            $cmp = is_array($src_entry) ? ($src_entry['comparison'] ?? 'exact') : 'exact';
+                            if ($cmp === 'exact') $result['redirects']++;
+                            else $result['unsupported_redirects']++;
+                        }
                     }
                 }
                 $lt = $wpdb->prefix . 'rank_math_404_logs';
@@ -626,31 +628,38 @@ class BPS_Migrator {
             if (($i++ % 50) === 0 && self::is_cancelled()) return;
             $sources = self::unserialize_safe($r->sources);
             if (!is_array($sources) || empty($sources)) { $summary['redirects_skipped']++; continue; }
-            $first = reset($sources);
-            $cmp = is_array($first) ? ($first['comparison'] ?? 'exact') : 'exact';
-            $pattern = is_array($first) ? ($first['pattern'] ?? '') : '';
-            if ($cmp !== 'exact' || !$pattern) { $summary['redirects_skipped']++; continue; }
-
-            $source = '/' . ltrim($pattern, '/');
-            $source = rtrim($source, '/') . '/';
             $target = (string) $r->url_to;
             $code = (int) $r->header_code ?: 301;
-            // '/' = homepage rule (or an empty source normalized to '/'). This path
-            // writes directly to the table, bypassing BPS_Redirects::add()'s
-            // homepage-lockout guard — skip it here, and rows with no target.
-            if ($source === '/' || $target === '') { $summary['redirects_skipped']++; continue; }
+            // 410 Gone / 451 Unavailable emit a status and never redirect, so Rank Math
+            // stores them with an empty url_to — that's a valid rule, not a broken one.
+            $is_maintenance = in_array($code, [410, 451], true);
 
-            if (!$dry_run) {
-                // INSERT IGNORE-style: use INSERT ... ON DUPLICATE KEY UPDATE on the unique source key.
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->query($wpdb->prepare(
-                    "INSERT INTO $dest (source, target, code, hits, created_at)
-                     VALUES (%s, %s, %d, %d, %s)
-                     ON DUPLICATE KEY UPDATE target = VALUES(target), code = VALUES(code)",
-                    $source, $target, $code, (int) $r->hits, current_time('mysql')
-                ));
+            // A Rank Math redirection can carry several sources sharing one target. Import
+            // one row per supported (exact) source; each unsupported/empty one is skipped.
+            foreach ($sources as $src_entry) {
+                $cmp = is_array($src_entry) ? ($src_entry['comparison'] ?? 'exact') : 'exact';
+                $pattern = is_array($src_entry) ? (string) ($src_entry['pattern'] ?? '') : '';
+                if ($cmp !== 'exact' || $pattern === '') { $summary['redirects_skipped']++; continue; }
+
+                $source = '/' . ltrim($pattern, '/');
+                $source = rtrim($source, '/') . '/';
+                // '/' = homepage rule (or an empty source normalized to '/'). This path
+                // writes directly to the table, bypassing BPS_Redirects::add()'s
+                // homepage-lockout guard — skip it here, and redirect rows with no target.
+                if ($source === '/' || ($target === '' && !$is_maintenance)) { $summary['redirects_skipped']++; continue; }
+
+                if (!$dry_run) {
+                    // INSERT IGNORE-style: use INSERT ... ON DUPLICATE KEY UPDATE on the unique source key.
+                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    $wpdb->query($wpdb->prepare(
+                        "INSERT INTO $dest (source, target, code, hits, created_at)
+                         VALUES (%s, %s, %d, %d, %s)
+                         ON DUPLICATE KEY UPDATE target = VALUES(target), code = VALUES(code)",
+                        $source, $target, $code, (int) $r->hits, current_time('mysql')
+                    ));
+                }
+                $summary['redirects_copied']++;
             }
-            $summary['redirects_copied']++;
         }
     }
 
@@ -739,8 +748,9 @@ class BPS_Migrator {
                 $target = (string) $r->target_url;
                 $code = (int) $r->type ?: 301;
                 // '/' = empty source_url normalized, or an explicit homepage rule —
-                // this direct INSERT bypasses add()'s homepage-lockout guard.
-                if ($source === '/' || $target === '') { $summary['redirects_skipped']++; continue; }
+                // this direct INSERT bypasses add()'s homepage-lockout guard. An empty
+                // target is only valid for 410/451, which emit a status instead of redirecting.
+                if ($source === '/' || ($target === '' && !in_array($code, [410, 451], true))) { $summary['redirects_skipped']++; continue; }
                 if (!$dry_run) {
                     // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->query($wpdb->prepare(

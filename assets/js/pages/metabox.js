@@ -11,9 +11,40 @@
     var serpTitle = document.getElementById('bps-serp-title');
     var serpDesc = document.getElementById('bps-serp-desc');
 
+    // Block editor: the post title lives in the core/editor store, not in a #title
+    // input. Gate on the body class — selecting core/editor on a classic screen where
+    // the store isn't registered logs errors in recent WP.
+    function blockEditor() {
+        return !!(document.body && document.body.classList.contains('block-editor-page')
+            && window.wp && wp.data && typeof wp.data.select === 'function'
+            && wp.data.select('core/editor'));
+    }
+    function postTitle() {
+        if (blockEditor()) {
+            var ed = wp.data.select('core/editor');
+            if (typeof ed.getEditedPostAttribute === 'function') {
+                var t = ed.getEditedPostAttribute('title');
+                if (typeof t === 'string') return t;
+            }
+        }
+        var el = document.getElementById('title');
+        return el ? el.value : '';
+    }
+
     function updateSerp() {
-        if (serpTitle) serpTitle.textContent = (titleInput && titleInput.value) || (document.querySelector('#title') ? document.querySelector('#title').value : '');
+        if (serpTitle) serpTitle.textContent = (titleInput && titleInput.value) || postTitle();
         if (serpDesc) serpDesc.textContent = (descInput && descInput.value) || '';
+    }
+
+    // Keep the SERP preview's fallback title live while the post title is edited.
+    if (blockEditor() && typeof wp.data.subscribe === 'function') {
+        var lastTitle = postTitle();
+        wp.data.subscribe(function () {
+            var t = postTitle();
+            if (t !== lastTitle) { lastTitle = t; updateSerp(); }
+        });
+    } else if (document.getElementById('title')) {
+        document.getElementById('title').addEventListener('input', updateSerp);
     }
 
     if (titleInput) {
@@ -144,15 +175,26 @@
             BPS.rest('/ai/slug/' + slugBtn.dataset.id, { method: 'POST', data: { mode: (window.bpsCore && window.bpsCore.opt_mode) || 'heuristic' } }).then(function (r) {
                 var slug = (r && r.slug) || '';
                 if (!slug) { showAi('<em>AI returned no slug.</em>'); return; }
-                var slugInput = document.getElementById('post_name') || document.querySelector('input[name="post_name"]');
+                // Block editor: the slug is post state in core/editor (there is no
+                // post_name input) — editPost marks it dirty and the next save persists it.
+                var useStore = blockEditor() && typeof wp.data.dispatch === 'function';
+                var slugInput = useStore ? null : (document.getElementById('post_name') || document.querySelector('input[name="post_name"]'));
                 var html = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
                            '<span>Suggested slug:</span> <code>' + escHtml(slug) + '</code>';
-                if (slugInput) html += '<button type="button" class="bps-btn bps-btn-primary" id="bps-apply-slug">Use it</button>';
-                else html += '<span class="bps-card-meta">— open the URL panel in the sidebar to apply it</span>';
+                if (useStore || slugInput) html += '<button type="button" class="bps-btn bps-btn-primary" id="bps-apply-slug">Use it</button>';
+                else html += '<span class="bps-card-meta">— open the Slug panel (Screen Options) to apply it</span>';
                 html += '</div>';
                 showAi(html);
                 var apply = document.getElementById('bps-apply-slug');
-                if (apply && slugInput) apply.addEventListener('click', function () { slugInput.value = slug; BPS.toast('Slug updated', 'success'); });
+                if (apply) apply.addEventListener('click', function () {
+                    if (useStore) {
+                        wp.data.dispatch('core/editor').editPost({ slug: slug });
+                        BPS.toast('Slug updated — save the post to apply it', 'success');
+                    } else if (slugInput) {
+                        slugInput.value = slug;
+                        BPS.toast('Slug updated', 'success');
+                    }
+                });
             }).catch(handleAiError).then(function () { aiBusy(slugBtn, false); });
             return;
         }

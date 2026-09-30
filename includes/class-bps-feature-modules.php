@@ -11,7 +11,7 @@ if (!defined('ABSPATH')) exit;
  *  - Strip category base
  *  - Redirect attachments to parent
  *  - Nofollow / new-tab external links
- *  - Optimize archive pages (basic title + noindex toggles)
+ *  (Archive noindex toggles live in BPS_Native_Output::robots().)
  */
 class BPS_Feature_Modules {
 
@@ -37,10 +37,18 @@ class BPS_Feature_Modules {
             add_filter('the_title', [__CLASS__, 'capitalize_title'], 10, 2);
         }
 
-        // Strip category base
+        // Strip category base: explicit per-category rules (the old approach rewrote the
+        // category permastruct to a bare %category%, which generated a catch-all rule that
+        // swallowed every page, post, robots.txt and sitemap URL into a category lookup).
         if (get_option('bps_strip_category_base', '0') === '1') {
-            add_action('init', [__CLASS__, 'strip_category_base']);
+            add_filter('category_rewrite_rules', [__CLASS__, 'category_rewrite_rules']);
             add_filter('term_link', [__CLASS__, 'fix_category_link'], 10, 3);
+            add_filter('query_vars', function ($v) { $v[] = 'bps_category_redirect'; return $v; });
+            add_filter('request', [__CLASS__, 'redirect_old_category_base']);
+        }
+        // New/renamed/deleted categories change the rule set (and the option itself toggles it).
+        foreach (['created_category', 'edited_category', 'delete_category', 'update_option_bps_strip_category_base'] as $hook) {
+            add_action($hook, [__CLASS__, 'queue_rewrite_flush']);
         }
 
         // Redirect attachments to parent
@@ -54,8 +62,8 @@ class BPS_Feature_Modules {
             add_filter('the_content', [__CLASS__, 'process_external_links'], 99);
         }
 
-        // Archive optimization (noindex empty / paginated / author / date / search archives)
-        add_action('wp_head', [__CLASS__, 'maybe_emit_archive_noindex'], 1);
+        // Archive noindex toggles are applied through core's wp_robots filter in
+        // BPS_Native_Output::robots() — one merged robots tag instead of a second echo.
     }
 
     /* --------- Site verification --------- */
@@ -97,7 +105,9 @@ class BPS_Feature_Modules {
         if (is_admin() || empty($title)) return $title;
         $smalls = ['a','an','and','the','or','but','for','of','in','on','to','at','by','with','from','as','is','it','if','vs','via','per'];
         $words = preg_split('/(\s+)/u', $title, -1, PREG_SPLIT_DELIM_CAPTURE);
-        $count = count($words);
+        // Count words only — the split keeps whitespace tokens, which previously meant
+        // $is_last never matched and a short final word ("for", "it") stayed lowercase.
+        $count = count(array_filter($words, function ($w) { return !preg_match('/^\s*$/u', $w); }));
         $result = [];
         $idx = 0;
         foreach ($words as $w) {
@@ -121,15 +131,51 @@ class BPS_Feature_Modules {
 
     /* --------- Strip category base --------- */
 
-    public static function strip_category_base() {
+    public static function queue_rewrite_flush() {
+        set_transient('bps_flush_rewrites', 1, MINUTE_IN_SECONDS);
+    }
+
+    private static function category_base() {
+        $base = trim((string) get_option('category_base'), '/');
+        return $base !== '' ? $base : 'category';
+    }
+
+    /**
+     * One rule set per category slug (with parent path for child categories), so only
+     * real category URLs match — never pages, posts or files.
+     */
+    public static function category_rewrite_rules($rules) {
         global $wp_rewrite;
-        if (!$wp_rewrite || empty($wp_rewrite->extra_permastructs['category'])) return;
-        $wp_rewrite->extra_permastructs['category']['struct'] = '%category%';
+        $new = [];
+        $paged = $wp_rewrite ? $wp_rewrite->pagination_base : 'page';
+        foreach (get_categories(['hide_empty' => false]) as $cat) {
+            $path = $cat->slug;
+            if ($cat->parent && (int) $cat->parent !== (int) $cat->term_id) {
+                $parents = get_category_parents($cat->parent, false, '/', true);
+                if (!is_wp_error($parents)) $path = $parents . $cat->slug;
+            }
+            $path = preg_quote($path, '#');
+            $new['(' . $path . ')/(?:feed/)?(feed|rdf|rss|rss2|atom)/?$'] = 'index.php?category_name=$matches[1]&feed=$matches[2]';
+            $new['(' . $path . ')/' . $paged . '/?([0-9]{1,})/?$']        = 'index.php?category_name=$matches[1]&paged=$matches[2]';
+            $new['(' . $path . ')/?$']                                     = 'index.php?category_name=$matches[1]';
+        }
+        // Old /category/slug/ links (bookmarks, backlinks) → 301 to the new URL.
+        $new[preg_quote(self::category_base(), '#') . '/(.+)$'] = 'index.php?bps_category_redirect=$matches[1]';
+        return $new;
+    }
+
+    public static function redirect_old_category_base($vars) {
+        if (!empty($vars['bps_category_redirect'])) {
+            $path = trim(sanitize_text_field($vars['bps_category_redirect']), '/');
+            wp_safe_redirect(home_url(user_trailingslashit($path, 'category')), 301);
+            exit;
+        }
+        return $vars;
     }
 
     public static function fix_category_link($url, $term, $taxonomy) {
         if ($taxonomy !== 'category') return $url;
-        return preg_replace('#/category/#', '/', $url, 1);
+        return preg_replace('#/' . preg_quote(self::category_base(), '#') . '/#', '/', $url, 1);
     }
 
     /* --------- Redirect attachments --------- */
@@ -178,17 +224,5 @@ class BPS_Feature_Modules {
             },
             $content
         );
-    }
-
-    /* --------- Archive noindex --------- */
-
-    public static function maybe_emit_archive_noindex() {
-        if (is_admin()) return;
-        $should = false;
-        if (is_author() && get_option('bps_noindex_author', '0') === '1') $should = true;
-        if (is_date()   && get_option('bps_noindex_date',   '1') === '1') $should = true;
-        if (is_search() && get_option('bps_noindex_search', '1') === '1') $should = true;
-        if (is_paged()  && get_option('bps_noindex_paged',  '0') === '1') $should = true;
-        if ($should) echo '<meta name="robots" content="noindex,follow" />' . "\n";
     }
 }

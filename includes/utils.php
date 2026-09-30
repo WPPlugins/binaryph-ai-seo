@@ -231,17 +231,28 @@ function binaryph_ai_seo_set_meta_description($post_id, $description) {
  * @param int    $post_id
  * @param string $field   focus_kw|meta_desc|seo_title|canonical|noindex
  * @param mixed  $value
- * @param string $source  manual|cron|ai|optimizer
+ * @param string $source  manual|metabox|cron|ai|optimizer|bulk|staged-apply
  */
 function bps_set_field($post_id, $field, $value, $source = 'manual') {
     $value = is_string($value) ? trim($value) : $value;
     $mode = get_option('bps_coexistence_mode', 'native');
 
-    // Dry-run mode short-circuits to a proposed-meta key.
-    if (get_option('bps_dry_run_mode', '0') === '1') {
+    // Any field write can change the post-list SEO score; save_post alone missed
+    // writes from the Content tab, REST, cron and staged-apply.
+    if (class_exists('BPS_Post_List')) BPS_Post_List::bust_score_cache($post_id);
+
+    // Dry-run mode short-circuits GENERATED values to a proposed-meta key. A human
+    // typing into the metabox / Content tab is not a generated value — staging it
+    // made the edit vanish on reload while the old value stayed live.
+    if (get_option('bps_dry_run_mode', '0') === '1' && !in_array($source, ['metabox', 'manual'], true)) {
         update_post_meta($post_id, '_bps_proposed_' . $field, is_array($value) ? maybe_serialize($value) : $value);
         BPS_Audit_Logger::log($post_id, $field, '', $value, $source . ':dryrun');
         return;
+    }
+    // A manual edit supersedes any staged proposal for the same field — otherwise a
+    // later "Apply staged changes" would silently overwrite what the user typed.
+    if (in_array($source, ['metabox', 'manual'], true)) {
+        delete_post_meta($post_id, '_bps_proposed_' . $field);
     }
 
     $primary = BPS_Adapter_Factory::primary();
@@ -276,6 +287,14 @@ function bps_set_field($post_id, $field, $value, $source = 'manual') {
     BPS_Audit_Logger::log($post_id, $field, $old, $value, $source);
 }
 
+// Register the metabox's _bps_* post meta for the REST API (block editor). Lives here,
+// not in BPS_Metabox::init(), because that only boots in wp-admin while block-editor
+// saves are REST requests. Late priority so CPTs registered on init (WooCommerce
+// products, etc.) exist when BPS_Metabox::post_types() enumerates them.
+add_action('init', function () {
+    if (class_exists('BPS_Metabox')) BPS_Metabox::register_meta();
+}, 99);
+
 function bps_get_field($post_id, $field, $adapter = null) {
     $adapter = $adapter ?: BPS_Adapter_Factory::primary();
     $getter = 'get_' . $field;
@@ -293,7 +312,16 @@ function bps_strip_for_prompt($text, $max = 200) {
 
 function bps_clean_ai_response($text) {
     if (!is_string($text)) return '';
-    $text = trim($text);
+    // Reasoning models (DeepSeek-R1, Qwen3, gpt-oss via some gateways) inline their
+    // chain of thought as <think>…</think> before the answer. Strip it BEFORE taking the
+    // first line, or the "answer" becomes the opening line of the reasoning. An
+    // unterminated leading <think> (output cut off mid-thought) holds no answer at all.
+    // Some chat templates put the opening tag in the prompt, so only an orphan closing
+    // tag comes back — the answer is whatever follows it.
+    $text = preg_replace('#<think(?:ing)?\b[^>]*>.*?</think(?:ing)?>#is', '', $text);
+    $text = preg_replace('#^.*</think(?:ing)?>#is', '', (string) $text);
+    $text = preg_replace('#^\s*<think(?:ing)?\b[^>]*>.*$#is', '', (string) $text);
+    $text = trim((string) $text);
     // Take first non-empty line (focus keywords / titles should be one-liners).
     $lines = preg_split('/\r\n|\r|\n/', $text);
     foreach ($lines as $l) {
@@ -301,7 +329,7 @@ function bps_clean_ai_response($text) {
         if ($l !== '') { $text = $l; break; }
     }
     // Strip surrounding markdown emphasis / quotes / backticks.
-    $text = preg_replace('/^(\*{1,3}|`+|"|\'|"|"|‘|’)+|(\*{1,3}|`+|"|\'|"|"|‘|’)+$/u', '', $text);
+    $text = preg_replace('/^(\*{1,3}|`+|["\'“”‘’«»])+|(\*{1,3}|`+|["\'“”‘’«»])+$/u', '', $text);
     // Strip leading "Focus keyword:", "Keyword:", "SEO keyword:" etc.
     $text = preg_replace('/^(focus\s+keyword|seo\s+keyword|keyword|focus|title|seo\s+title|meta\s+description|description)\s*[:\-]\s*/i', '', $text);
     return trim($text);

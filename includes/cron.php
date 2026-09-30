@@ -293,6 +293,15 @@ function bps_run_automation($context = 'cron') {
         $post_types = ['post', 'page'];
         if (class_exists('WooCommerce')) $post_types[] = 'product';
 
+        // Candidate query covers ONLY the enabled fields (same list as
+        // bps_automation_backlog_remaining()). Passing `true` (missing ANY of the four)
+        // let posts missing only a DISABLED field fill the LIMIT window as no-ops,
+        // starving posts this run could actually fix.
+        $enabled_fields = [];
+        foreach (['focus_kw', 'meta_desc', 'seo_title', 'image_alt'] as $f) {
+            if (($features[$f] ?? 'off') !== 'off') $enabled_fields[] = $f;
+        }
+
         foreach ($post_types as $post_type) {
             // Stop when AI cap is exhausted AND nothing else is heuristic-mode.
             if ($calls >= $post_ai_cap && !$any_heuristic) break;
@@ -301,14 +310,16 @@ function bps_run_automation($context = 'cron') {
             // Catch-up runs drain the tail oldest-first; the regular scheduled run keeps
             // serving fresh content newest-first. The two orderings meet in the middle,
             // so old backlog can no longer be starved forever by steady new publishing.
-            $posts = binaryph_ai_seo_get_posts_without_keywords($post_type, false, true, 2000, $context === 'catchup' ? 'ASC' : 'DESC');
+            $posts = binaryph_ai_seo_get_posts_without_keywords($post_type, false, $enabled_fields, 2000, $context === 'catchup' ? 'ASC' : 'DESC');
             foreach ($posts as $post) {
                 if ($items_done >= $heuristic_cap) break 2;
                 if ($calls >= $post_ai_cap && !$any_heuristic) break 2;
                 // Leave headroom for the media sweep + orphan pass + final stats write.
                 if (time() > $post_loop_deadline) break 2;
 
-                $title = get_the_title($post->ID);
+                // get_the_title() is display-escaped (wptexturize → &#8217; etc.); decode so
+                // entities don't leak into heuristics, AI prompts and stored keywords/titles.
+                $title = html_entity_decode((string) get_the_title($post->ID), ENT_QUOTES | ENT_HTML5, 'UTF-8');
                 $keyword = binaryph_ai_seo_get_existing_keyword($post->ID);
                 $desc = binaryph_ai_seo_get_existing_description($post->ID);
                 $thumb_id = get_post_thumbnail_id($post->ID);

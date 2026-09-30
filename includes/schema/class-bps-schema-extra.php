@@ -15,6 +15,10 @@ class BPS_Schema_Extra {
     public static function init() {
         add_action('wp_head', [__CLASS__, 'emit_per_post'], 11);
         add_action('wp_head', [__CLASS__, 'emit_localbusiness_locations'], 12);
+        add_shortcode('bps_faq', [__CLASS__, 'faq_shortcode']);
+        if (get_option('bps_faq_display', '0') === '1') {
+            add_filter('the_content', [__CLASS__, 'append_faq'], 20);
+        }
     }
 
     public static function emit_per_post() {
@@ -24,13 +28,13 @@ class BPS_Schema_Extra {
         if (!class_exists('BPS_Schema') || !BPS_Schema::should_emit()) return;
 
         $blocks = [];
-        if (get_option('bps_schema_faq_enabled',     '1') === '1') self::push($blocks, self::faq($post_id));
-        if (get_option('bps_schema_howto_enabled',   '1') === '1') self::push($blocks, self::howto($post_id));
-        if (get_option('bps_schema_product_enabled', '1') === '1') self::push($blocks, self::product($post_id));
-        if (get_option('bps_schema_recipe_enabled',  '1') === '1') self::push($blocks, self::recipe($post_id));
-        if (get_option('bps_schema_event_enabled',   '1') === '1') self::push($blocks, self::event($post_id));
-        if (get_option('bps_schema_course_enabled',  '1') === '1') self::push($blocks, self::course($post_id));
-        if (get_option('bps_schema_jobposting_enabled', '1') === '1') self::push($blocks, self::jobposting($post_id));
+        if (self::on('faq')) self::push($blocks, self::faq($post_id));
+        if (self::on('howto')) self::push($blocks, self::howto($post_id));
+        if (self::on('product')) self::push($blocks, self::product($post_id));
+        if (self::on('recipe')) self::push($blocks, self::recipe($post_id));
+        if (self::on('event')) self::push($blocks, self::event($post_id));
+        if (self::on('course')) self::push($blocks, self::course($post_id));
+        if (self::on('jobposting')) self::push($blocks, self::jobposting($post_id));
         self::push($blocks, self::custom($post_id));
 
         // Default `/` escaping kept intentionally — prevents a stray "</script>" inside any
@@ -38,6 +42,11 @@ class BPS_Schema_Extra {
         foreach ($blocks as $b) {
             echo '<script type="application/ld+json">' . wp_json_encode($b, JSON_UNESCAPED_UNICODE) . "</script>\n";
         }
+    }
+
+    private static function on($type) {
+        $key = 'bps_schema_' . $type . '_enabled';
+        return get_option($key, BPS_Presets::checkbox_default($key)) === '1';
     }
 
     private static function push(&$blocks, $b) {
@@ -48,22 +57,80 @@ class BPS_Schema_Extra {
 
     /* ---------------- FAQ ---------------- */
 
-    public static function faq($post_id) {
+    /** Valid [q, a] pairs from the metabox. */
+    public static function faq_items($post_id) {
         $items = get_post_meta($post_id, '_bps_faq_items', true);
-        if (!is_array($items) || empty($items)) return null;
+        if (!is_array($items)) return [];
+        $out = [];
+        foreach ($items as $row) {
+            $q = trim((string) ($row['q'] ?? ''));
+            $a = trim((string) ($row['a'] ?? ''));
+            if ($q !== '' && $a !== '') $out[] = ['q' => $q, 'a' => $a];
+        }
+        return $out;
+    }
+
+    /**
+     * Structured data must describe content visitors can see — FAQ markup for questions
+     * that only exist in a meta box is a spam-policy violation. Visible means: the FAQ is
+     * auto-displayed, the post contains [bps_faq], or every question already appears in
+     * the post body (the author wrote the FAQ into the content themselves).
+     */
+    public static function faq_visible($post_id, $items = null) {
+        $items = $items ?? self::faq_items($post_id);
+        if (!$items) return false;
+        if (get_option('bps_faq_display', '0') === '1') return true;
+        $content = (string) get_post_field('post_content', $post_id);
+        if (has_shortcode($content, 'bps_faq')) return true;
+        $body = self::normalize_text($content);
+        foreach ($items as $row) {
+            if (strpos($body, self::normalize_text($row['q'])) === false) return false;
+        }
+        return true;
+    }
+
+    private static function normalize_text($text) {
+        $text = html_entity_decode(wp_strip_all_tags((string) $text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        return trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', mb_strtolower($text)));
+    }
+
+    public static function faq($post_id) {
+        $items = self::faq_items($post_id);
+        if (!$items || !self::faq_visible($post_id, $items)) return null;
         $entities = [];
         foreach ($items as $row) {
-            $q = trim((string)($row['q'] ?? ''));
-            $a = trim((string)($row['a'] ?? ''));
-            if ($q === '' || $a === '') continue;
             $entities[] = [
                 '@type' => 'Question',
-                'name'  => $q,
-                'acceptedAnswer' => ['@type' => 'Answer', 'text' => $a],
+                'name'  => $row['q'],
+                'acceptedAnswer' => ['@type' => 'Answer', 'text' => $row['a']],
             ];
         }
-        if (!$entities) return null;
         return ['@context' => 'https://schema.org', '@type' => 'FAQPage', 'mainEntity' => $entities];
+    }
+
+    /** Visible FAQ section — question headings with the answer directly beneath (answer-first). */
+    public static function faq_html($post_id) {
+        $items = self::faq_items($post_id);
+        if (!$items) return '';
+        $heading = (string) apply_filters('bps_faq_heading', __('Frequently asked questions', 'binaryph-ai-seo'), $post_id);
+        $out = '<section class="bps-faq">';
+        if ($heading !== '') $out .= '<h2>' . esc_html($heading) . '</h2>';
+        foreach ($items as $row) {
+            $out .= '<h3>' . esc_html($row['q']) . '</h3>' . wpautop(esc_html($row['a']));
+        }
+        return $out . '</section>';
+    }
+
+    public static function faq_shortcode() {
+        $id = get_the_ID();
+        return $id ? self::faq_html($id) : '';
+    }
+
+    public static function append_faq($content) {
+        if (!is_singular() || !in_the_loop() || !is_main_query()) return $content;
+        $id = get_the_ID();
+        if (!$id || $id !== get_queried_object_id() || has_shortcode(get_post_field('post_content', $id), 'bps_faq')) return $content;
+        return $content . self::faq_html($id);
     }
 
     /* ---------------- HowTo ---------------- */
@@ -74,16 +141,21 @@ class BPS_Schema_Extra {
         if (!is_array($steps) || empty($steps)) return null;
         $step_objs = [];
         foreach ($steps as $i => $s) {
-            $text = trim((string)($s['text'] ?? ''));
+            $text = trim((string) ($s['text'] ?? ''));
             if ($text === '') continue;
             $step_objs[] = [
                 '@type' => 'HowToStep',
                 'position' => $i + 1,
-                'name' => trim((string)($s['name'] ?? ('Step ' . ($i+1)))),
+                'name' => trim((string) ($s['name'] ?? ('Step ' . ($i+1)))),
                 'text' => $text,
             ];
         }
         if (!$step_objs) return null;
+        // Same visibility rule as FAQ: only mark up steps that appear in the post body.
+        $body = self::normalize_text(get_post_field('post_content', $post_id));
+        foreach ($step_objs as $st) {
+            if (strpos($body, self::normalize_text($st['text'])) === false) return null;
+        }
         return ['@context' => 'https://schema.org', '@type' => 'HowTo', 'name' => $name, 'step' => $step_objs];
     }
 

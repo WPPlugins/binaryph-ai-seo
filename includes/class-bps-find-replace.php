@@ -30,7 +30,7 @@ class BPS_Find_Replace {
         // bad regex and the row loop just kept going.
         if ($regex) {
             // phpcs:ignore Generic.PHP.NoSilencedErrors.Discouraged
-            $check = @preg_match('#' . str_replace('#', '\#', $find) . '#u', '');
+            $check = @preg_match('#' . preg_replace('/(?<!\\\\)#/', '\#', $find) . '#u', '');
             if ($check === false) {
                 return [
                     'matched_posts' => 0,
@@ -145,8 +145,9 @@ class BPS_Find_Replace {
     private static function do_replace($haystack, $find, $replace, $regex, &$count) {
         $count = 0;
         if ($regex) {
-            // User-supplied regex MUST be delimited: prepend # delimiters and escape #'s.
-            $pattern = '#' . str_replace('#', '\#', $find) . '#u';
+            // User-supplied regex MUST be delimited: prepend # delimiters and escape bare #'s
+            // (an already-escaped \# is left alone — escaping it again yields \\# = broken).
+            $pattern = '#' . preg_replace('/(?<!\\\\)#/', '\#', $find) . '#u';
             $result  = @preg_replace($pattern, $replace, $haystack, -1, $count);
             if ($result === null) return null; // bad regex
             return $result;

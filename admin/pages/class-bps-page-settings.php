@@ -20,6 +20,7 @@ class BPS_Page_Settings {
             'general'    => __('General', 'binaryph-ai-seo'),
             'ai-search'  => __('AI & Search', 'binaryph-ai-seo'),
             'schema'     => __('Schema', 'binaryph-ai-seo'),
+            'ai-visibility' => __('AI Visibility', 'binaryph-ai-seo'),
             'tracking'   => __('Tracking & Verification', 'binaryph-ai-seo'),
             'links'      => __('Links & Archives', 'binaryph-ai-seo'),
             'automation' => __('Automation', 'binaryph-ai-seo'),
@@ -47,6 +48,7 @@ class BPS_Page_Settings {
                 <?php if ($tab === 'general')    self::tab_general(); ?>
                 <?php if ($tab === 'ai-search')  self::tab_ai_search(); ?>
                 <?php if ($tab === 'schema')     self::tab_schema(); ?>
+                <?php if ($tab === 'ai-visibility') self::tab_ai_visibility(); ?>
                 <?php if ($tab === 'tracking')   self::tab_tracking(); ?>
                 <?php if ($tab === 'links')      self::tab_links(); ?>
                 <?php if ($tab === 'automation') self::tab_automation(); ?>
@@ -130,6 +132,11 @@ class BPS_Page_Settings {
             self::save_checkbox('bps_schema_breadcrumb_enabled');
             self::save_checkbox('bps_schema_org_enabled');
             self::save_checkbox('bps_og_tags_enabled');
+            self::save_url('bps_default_og_image');
+            // One profile URL per line → sameAs on the Organization node, twitter:site.
+            $lines = preg_split('/[\r\n]+/', (string) wp_unslash($_POST['bps_social_profiles'] ?? '')); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each line esc_url_raw()'d below.
+            $urls  = array_unique(array_filter(array_map(['BPS_User_Profile', 'profile_url'], $lines)));
+            update_option('bps_social_profiles', implode("\n", $urls));
         }
 
         if ($tab === 'ai-search') {
@@ -282,14 +289,18 @@ class BPS_Page_Settings {
                 self::save_checkbox('bps_schema_' . $k . '_enabled');
             }
             if (isset($_POST['bps_schema_localbusiness_locations'])) {
-                // Body is JSON; we validate via json_decode below before saving.
-                $raw = trim(sanitize_textarea_field(wp_unslash($_POST['bps_schema_localbusiness_locations'])));
-                if ($raw === '' || json_decode($raw, true) !== null) {
-                    update_option('bps_schema_localbusiness_locations', $raw);
+                // Body is JSON: decode the raw value and store a re-encoded copy.
+                // sanitize_textarea_field() stripped %XX sequences out of URLs inside it.
+                $raw = trim((string) wp_unslash($_POST['bps_schema_localbusiness_locations'])); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- decoded, sanitized per field and re-encoded below.
+                $decoded = $raw === '' ? null : json_decode($raw, true);
+                if ($raw === '') {
+                    update_option('bps_schema_localbusiness_locations', '');
+                } elseif (is_array($decoded)) {
+                    array_walk_recursive($decoded, function (&$v) { if (is_string($v)) $v = sanitize_text_field($v); });
+                    update_option('bps_schema_localbusiness_locations', wp_json_encode($decoded));
                 }
             }
-            self::save_checkbox('bps_llms_txt_enabled');
-            self::save_textarea('bps_llms_txt_intro');
+            self::save_checkbox('bps_faq_display');
             $autolink_was = get_option('bps_orphan_autolink_enabled', '0');
             self::save_checkbox('bps_orphan_autolink_enabled');
             // Validated select: only 1 or 3 are allowed.
@@ -301,15 +312,33 @@ class BPS_Page_Settings {
             if ($autolink_was !== get_option('bps_orphan_autolink_enabled', '0') && class_exists('BPS_Orphan_Detector')) {
                 BPS_Orphan_Detector::invalidate();
             }
-            // Make sure llms.txt rewrite rule is registered after enabling.
-            flush_rewrite_rules(false);
+        }
+
+        if ($tab === 'ai-visibility') {
+            self::save_checkbox('bps_llms_txt_enabled');
+            self::save_textarea('bps_llms_txt_intro');
+            self::save_checkbox('bps_markdown_enabled');
+            self::save_select('bps_ai_crawler_policy', BPS_Robots::POLICIES);
+            $indexnow_was = get_option('bps_indexnow_enabled', '0');
+            self::save_checkbox('bps_indexnow_enabled');
+            if (get_option('bps_indexnow_enabled') === '1') {
+                BPS_IndexNow::key(); // generate the key now so its URL can be shown
+                if ($indexnow_was !== '1' || !empty($_POST['bps_indexnow_submit_all'])) {
+                    self::indexnow_submit_all();
+                }
+            }
+            // llms.txt rewrite rule must register on the next request (new option value).
+            set_transient('bps_flush_rewrites', 1, MINUTE_IN_SECONDS);
+            delete_transient('bps_llms_txt');
         }
 
         if ($tab === 'tracking') {
             foreach (['google','bing','yandex','pinterest','baidu','norton','alexa'] as $k) {
-                $raw = isset($_POST['bps_verify_' . $k]) ? sanitize_text_field(wp_unslash($_POST['bps_verify_' . $k])) : '';
+                // Extract content="…" from a pasted <meta> tag BEFORE sanitizing — tag
+                // stripping would otherwise reduce the whole tag to an empty string.
+                $raw = isset($_POST['bps_verify_' . $k]) ? (string) wp_unslash($_POST['bps_verify_' . $k]) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized below.
                 if (preg_match('/content=[\'"]([^\'"]+)[\'"]/i', $raw, $m)) $raw = $m[1];
-                update_option('bps_verify_' . $k, trim($raw));
+                update_option('bps_verify_' . $k, trim(sanitize_text_field($raw)));
             }
             self::save_string('bps_ga4_id');
             self::save_checkbox('bps_ga4_exclude_admins');
@@ -326,8 +355,10 @@ class BPS_Page_Settings {
             self::save_checkbox('bps_noindex_date');
             self::save_checkbox('bps_noindex_search');
             self::save_checkbox('bps_noindex_paged');
-            // strip_category_base needs a rewrite-flush to take effect
-            flush_rewrite_rules(false);
+            // strip_category_base needs a rewrite-flush to take effect. Deferred to the next
+            // request's init: the rules for the NEW value are only registered there (this
+            // handler runs on admin_init with the old value's hooks already in place).
+            set_transient('bps_flush_rewrites', 1, MINUTE_IN_SECONDS);
         }
 
         // Post/redirect/get: without this, refreshing after Save re-submits the form
@@ -399,7 +430,23 @@ class BPS_Page_Settings {
             <input type="text" id="bps_org_phone" name="bps_org_phone" value="<?php echo esc_attr(get_option('bps_org_phone', '')); ?>">
         </div>
 
+        <div class="bps-form-row">
+            <label for="bps_social_profiles"><?php esc_html_e('Social profiles (optional)', 'binaryph-ai-seo'); ?></label>
+            <textarea id="bps_social_profiles" name="bps_social_profiles" rows="3" placeholder="https://www.facebook.com/…&#10;https://x.com/…&#10;https://www.linkedin.com/company/…"><?php echo esc_textarea(get_option('bps_social_profiles', '')); ?></textarea>
+            <p class="description"><?php esc_html_e('One URL per line. Tells Google and AI assistants these accounts belong to you (schema "sameAs"). An X/Twitter profile also sets the twitter:site tag.', 'binaryph-ai-seo'); ?></p>
+        </div>
+        <div class="bps-form-row">
+            <label for="bps_default_og_image"><?php esc_html_e('Default share image URL (optional)', 'binaryph-ai-seo'); ?></label>
+            <input type="text" id="bps_default_og_image" name="bps_default_og_image" value="<?php echo esc_attr(get_option('bps_default_og_image', '')); ?>" placeholder="https://...">
+            <p class="description"><?php esc_html_e('Used for link previews when a page has no featured image (1200×630 works best). Falls back to your logo, then the site icon.', 'binaryph-ai-seo'); ?></p>
+        </div>
+
         <h3><?php esc_html_e('Features', 'binaryph-ai-seo'); ?></h3>
+        <?php
+        $sitemap_url = class_exists('BPS_Sitemap') ? BPS_Sitemap::url() : '';
+        if ($sitemap_url): ?>
+            <p class="description"><?php esc_html_e('Your sitemap:', 'binaryph-ai-seo'); ?> <a href="<?php echo esc_url($sitemap_url); ?>" target="_blank" rel="noopener"><?php echo esc_html($sitemap_url); ?></a> — <?php esc_html_e('submit this URL in Google Search Console and Bing Webmaster Tools.', 'binaryph-ai-seo'); ?></p>
+        <?php endif; ?>
         <?php self::checkbox_row('bps_sitemap_enabled', __('Enable XML sitemap', 'binaryph-ai-seo'), __('A map Google uses to find all your pages.', 'binaryph-ai-seo')); ?>
         <?php self::checkbox_row('bps_schema_article_enabled', __('Add article info for Google', 'binaryph-ai-seo'), __('Helps your blog posts show with author and date in search results.', 'binaryph-ai-seo')); ?>
         <?php self::checkbox_row('bps_schema_breadcrumb_enabled', __('Add breadcrumb info for Google', 'binaryph-ai-seo'), __('Shows clickable trail in search results.', 'binaryph-ai-seo')); ?>
@@ -505,7 +552,7 @@ class BPS_Page_Settings {
                         <?php elseif ($p === 'groq'): ?>
                             <p class="description"><?php esc_html_e('Native search routes the call through groq/compound-mini (built-in web search, free-tier eligible).', 'binaryph-ai-seo'); ?></p>
                         <?php elseif ($p === 'gemini'): ?>
-                            <p class="description"><?php esc_html_e('Native Google Search grounding is free on gemini-2.5-flash up to 500 requests/day.', 'binaryph-ai-seo'); ?></p>
+                            <p class="description"><?php esc_html_e('Native Google Search grounding includes a free daily quota on Flash models; beyond it Google bills per grounded request (counted toward your budget cap).', 'binaryph-ai-seo'); ?></p>
                         <?php endif; ?>
                     </div>
                 </div>
@@ -900,12 +947,12 @@ class BPS_Page_Settings {
         );
 
         $types = [
-            'faq'        => ['❓', __('FAQ',         'binaryph-ai-seo'), __('Question & answer pairs. Eligible for rich-result expansion in Google.', 'binaryph-ai-seo')],
-            'howto'      => ['📋', __('HowTo',       'binaryph-ai-seo'), __('Step-by-step instructions for a task. Best for tutorial posts.', 'binaryph-ai-seo')],
+            'faq'        => ['❓', __('FAQ',         'binaryph-ai-seo'), __('Question & answer pairs. Google retired FAQ rich results in 2026, but AI assistants (ChatGPT, Perplexity, Copilot) still read them. Only emitted when the questions are visible on the page.', 'binaryph-ai-seo')],
+            'howto'      => ['📋', __('HowTo',       'binaryph-ai-seo'), __('Step-by-step instructions. No longer shown as a Google rich result; still read by Bing and AI assistants. Only emitted when the steps appear in the post.', 'binaryph-ai-seo')],
             'product'    => ['🛒', __('Product',     'binaryph-ai-seo'), __('Auto-detected on WooCommerce products. Manual fields supported on any post type.', 'binaryph-ai-seo')],
             'recipe'     => ['🍽️', __('Recipe',      'binaryph-ai-seo'), __('Ingredients, prep time, instructions. Fill the recipe fields on a post.', 'binaryph-ai-seo')],
             'event'      => ['📅', __('Event',       'binaryph-ai-seo'), __('Live or virtual events with date, location, and offers.', 'binaryph-ai-seo')],
-            'course'     => ['🎓', __('Course',      'binaryph-ai-seo'), __('Educational courses with provider and description.', 'binaryph-ai-seo')],
+            'course'     => ['🎓', __('Course',      'binaryph-ai-seo'), __('Educational courses with provider and description. Google dropped the Course Info rich result in 2025.', 'binaryph-ai-seo')],
             'jobposting' => ['💼', __('Job Posting', 'binaryph-ai-seo'), __('Job openings with title, description, salary, and location.', 'binaryph-ai-seo')],
         ];
 
@@ -917,7 +964,7 @@ class BPS_Page_Settings {
                 $info[1] . ' ' . __('schema', 'binaryph-ai-seo'),
                 $info[2],
                 'bps_schema_' . $key . '_enabled',
-                get_option('bps_schema_' . $key . '_enabled', '1') === '1'
+                get_option('bps_schema_' . $key . '_enabled', BPS_Presets::checkbox_default('bps_schema_' . $key . '_enabled')) === '1'
             );
         }
         echo '</div>';
@@ -945,19 +992,14 @@ class BPS_Page_Settings {
         <!-- The structured rows are serialised into this hidden field on submit. -->
         <input type="hidden" name="bps_schema_localbusiness_locations" id="bps_schema_localbusiness_locations" value="<?php echo esc_attr($stored_json); ?>">
 
-        <h3 style="margin-top:32px"><?php esc_html_e('llms.txt (LLM crawler index)', 'binaryph-ai-seo'); ?></h3>
+        <h3 style="margin-top:32px"><?php esc_html_e('FAQ display', 'binaryph-ai-seo'); ?></h3>
         <div class="bps-form-row">
             <?php BPS_Admin_UI::switch_input(
-                'bps_llms_txt_enabled',
-                get_option('bps_llms_txt_enabled', '1') === '1',
-                __('Serve /llms.txt for AI crawlers', 'binaryph-ai-seo'),
-                __('Markdown index of your site at /llms.txt — the emerging standard for LLM crawlers.', 'binaryph-ai-seo')
+                'bps_faq_display',
+                get_option('bps_faq_display', '0') === '1',
+                __('Show the FAQ from the SEO box at the end of each post', 'binaryph-ai-seo'),
+                __('Question headings with the answer right below — the answer-first format AI Overviews and assistants quote. Or place [bps_faq] where you want it. FAQ schema is only output when the FAQ is visible.', 'binaryph-ai-seo')
             ); ?>
-        </div>
-        <div class="bps-form-row">
-            <label for="bps_llms_txt_intro"><?php esc_html_e('Intro paragraph', 'binaryph-ai-seo'); ?></label>
-            <textarea id="bps_llms_txt_intro" name="bps_llms_txt_intro" rows="3"><?php echo esc_textarea(get_option('bps_llms_txt_intro', '')); ?></textarea>
-            <p class="description"><?php esc_html_e('Shown at the top of /llms.txt. Leave blank to use your tagline.', 'binaryph-ai-seo'); ?></p>
         </div>
 
         <h3 style="margin-top:24px"><?php esc_html_e('Orphan auto-link', 'binaryph-ai-seo'); ?></h3>
@@ -1030,6 +1072,111 @@ class BPS_Page_Settings {
             </div>
         </div>
         <?php
+    }
+
+    private static function tab_ai_visibility() {
+        BPS_Admin_UI::help_card(
+            'settings_ai_visibility',
+            __('Get found — and quoted — by AI assistants', 'binaryph-ai-seo'),
+            __('ChatGPT, Claude, Perplexity, Copilot and Google AI Overviews answer questions by reading and citing web pages. These settings make your content easy for them to find, read and attribute — or keep it out of AI model training if you prefer.', 'binaryph-ai-seo')
+        );
+        $policy = BPS_Robots::policy();
+        ?>
+        <h3 style="margin-top:8px"><?php esc_html_e('AI crawlers', 'binaryph-ai-seo'); ?></h3>
+        <div class="bps-form-row">
+            <label for="bps_ai_crawler_policy"><?php esc_html_e('Which AI bots may read your site?', 'binaryph-ai-seo'); ?></label>
+            <select id="bps_ai_crawler_policy" name="bps_ai_crawler_policy">
+                <option value="allow" <?php selected($policy, 'allow'); ?>><?php esc_html_e('All AI bots (best visibility)', 'binaryph-ai-seo'); ?></option>
+                <option value="no_training" <?php selected($policy, 'no_training'); ?>><?php esc_html_e('AI search & assistants only — block model training', 'binaryph-ai-seo'); ?></option>
+                <option value="block_all" <?php selected($policy, 'block_all'); ?>><?php esc_html_e('Block all AI bots', 'binaryph-ai-seo'); ?></option>
+            </select>
+            <p class="description"><?php
+                /* translators: %s: comma-separated list of crawler names */
+                printf(esc_html__('Training bots: %s.', 'binaryph-ai-seo'), esc_html(implode(', ', BPS_Robots::AI_BOTS['training'])));
+                echo ' ';
+                /* translators: %s: comma-separated list of crawler names */
+                printf(esc_html__('AI search bots: %s.', 'binaryph-ai-seo'), esc_html(implode(', ', array_merge(BPS_Robots::AI_BOTS['search'], BPS_Robots::AI_BOTS['user']))));
+                echo ' ';
+                esc_html_e('Blocking AI search bots removes you from ChatGPT/Claude/Perplexity answers. Google Search and Bing are never affected. Written to robots.txt along with a Content-Signal line.', 'binaryph-ai-seo');
+            ?></p>
+            <p class="description"><a href="<?php echo esc_url(home_url('/robots.txt')); ?>" target="_blank" rel="noopener"><?php esc_html_e('View robots.txt', 'binaryph-ai-seo'); ?></a></p>
+        </div>
+
+        <h3 style="margin-top:24px"><?php esc_html_e('IndexNow — instant indexing', 'binaryph-ai-seo'); ?></h3>
+        <div class="bps-form-row">
+            <?php BPS_Admin_UI::switch_input(
+                'bps_indexnow_enabled',
+                BPS_IndexNow::enabled(),
+                __('Notify search engines the moment you publish, update or delete', 'binaryph-ai-seo'),
+                __('Sends changed URLs to IndexNow (Bing, Yandex, Seznam, Naver, Yep). Bing powers ChatGPT search and Copilot, so new posts can show up there within hours. Google does not use IndexNow — it reads your sitemap.', 'binaryph-ai-seo')
+            ); ?>
+        </div>
+        <?php if (BPS_IndexNow::enabled()):
+            $last = get_option('bps_indexnow_last', []);
+            ?>
+            <p class="description">
+                <?php esc_html_e('Key file:', 'binaryph-ai-seo'); ?> <a href="<?php echo esc_url(BPS_IndexNow::key_url()); ?>" target="_blank" rel="noopener"><?php echo esc_html(BPS_IndexNow::key_url()); ?></a><br>
+                <?php if (!BPS_IndexNow::can_submit()): ?>
+                    <strong><?php esc_html_e('Paused: this site is not public or not a production environment, so nothing is sent.', 'binaryph-ai-seo'); ?></strong>
+                <?php elseif (!empty($last['time'])): ?>
+                    <?php
+                    /* translators: 1: human time difference, 2: number of URLs, 3: result description */
+                    printf(esc_html__('Last submission %1$s ago: %2$d URL(s) — %3$s', 'binaryph-ai-seo'), esc_html(human_time_diff((int) $last['time'])), (int) $last['count'], esc_html(BPS_IndexNow::describe_code((int) $last['code']) . (!empty($last['error']) ? ' ' . $last['error'] : '')));
+                    ?>
+                <?php else: ?>
+                    <?php esc_html_e('No submissions yet — they start with your next publish or update.', 'binaryph-ai-seo'); ?>
+                <?php endif; ?>
+            </p>
+            <p><button type="submit" name="bps_indexnow_submit_all" value="1" class="bps-btn"><?php esc_html_e('Submit my latest URLs now', 'binaryph-ai-seo'); ?></button></p>
+        <?php endif; ?>
+
+        <h3 style="margin-top:24px"><?php esc_html_e('Markdown for AI agents', 'binaryph-ai-seo'); ?></h3>
+        <div class="bps-form-row">
+            <?php BPS_Admin_UI::switch_input(
+                'bps_markdown_enabled',
+                BPS_Markdown::enabled(),
+                __('Serve a clean Markdown copy of every post and page', 'binaryph-ai-seo'),
+                __('Add .md to any post URL (e.g. /my-post.md) to get the text without theme clutter — cheaper and more accurate for AI agents to read. Marked noindex with a canonical link to the real page, so it never competes in search.', 'binaryph-ai-seo')
+            ); ?>
+        </div>
+
+        <h3 style="margin-top:24px"><?php esc_html_e('llms.txt (AI site map)', 'binaryph-ai-seo'); ?></h3>
+        <div class="bps-form-row">
+            <?php BPS_Admin_UI::switch_input(
+                'bps_llms_txt_enabled',
+                get_option('bps_llms_txt_enabled', '1') === '1',
+                __('Serve /llms.txt for AI crawlers', 'binaryph-ai-seo'),
+                __('A Markdown guide to your site at /llms.txt (llmstxt.org) listing your key pages, posts and topics with short descriptions. Noindexed and password-protected content is left out.', 'binaryph-ai-seo')
+            ); ?>
+        </div>
+        <div class="bps-form-row">
+            <label for="bps_llms_txt_intro"><?php esc_html_e('Intro paragraph', 'binaryph-ai-seo'); ?></label>
+            <textarea id="bps_llms_txt_intro" name="bps_llms_txt_intro" rows="3"><?php echo esc_textarea(get_option('bps_llms_txt_intro', '')); ?></textarea>
+            <p class="description"><?php esc_html_e('One or two sentences on who you are and what the site covers. Leave blank to use your tagline.', 'binaryph-ai-seo'); ?>
+                <?php if (get_option('bps_llms_txt_enabled', '1') === '1'): ?>
+                    <a href="<?php echo esc_url(home_url('/llms.txt')); ?>" target="_blank" rel="noopener"><?php esc_html_e('View llms.txt', 'binaryph-ai-seo'); ?></a>
+                <?php endif; ?>
+            </p>
+        </div>
+        <p class="description"><?php esc_html_e('Also help AI answers: fill in author job titles and social profiles under Users → Profile, add your social profiles on the General tab, and keep the "last updated" date fresh by revising important posts.', 'binaryph-ai-seo'); ?></p>
+        <?php
+    }
+
+    /** One IndexNow request with the homepage and the most recently modified public URLs. */
+    private static function indexnow_submit_all() {
+        if (!BPS_IndexNow::can_submit()) return;
+        $types = class_exists('BPS_Sitemap') ? BPS_Sitemap::types() : ['post', 'page'];
+        $ids = get_posts([
+            'post_type'      => $types,
+            'post_status'    => 'publish',
+            'has_password'   => false,
+            'posts_per_page' => 500,
+            'orderby'        => 'modified',
+            'order'          => 'DESC',
+            'fields'         => 'ids',
+        ]);
+        $urls = array_merge([home_url('/')], array_map('get_permalink', $ids));
+        BPS_IndexNow::submit(array_values(array_filter($urls)));
     }
 
     private static function tab_tracking() {

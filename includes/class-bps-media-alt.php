@@ -28,13 +28,15 @@ class BPS_Media_Alt {
             function ($m) {
                 $tag = $m[0];
                 if (!preg_match('/wp-image-(\d+)/', $tag, $idm)) return $tag;
-                $has_alt = preg_match('/\balt=([\'"])(.*?)\1/i', $tag, $altm);
+                // (?<![\w-]) rather than \b: "-" is a word boundary, so \balt= also
+                // matched data-alt= and a lazy-load plugin's data-alt counted as the alt.
+                $has_alt = preg_match('/(?<![\w-])alt=([\'"])(.*?)\1/i', $tag, $altm);
                 if ($has_alt && trim($altm[2]) !== '') return $tag;
                 $alt = (string) get_post_meta((int) $idm[1], '_wp_attachment_image_alt', true);
                 if ($alt === '') return $tag;
                 $alt_attr = 'alt="' . esc_attr($alt) . '"';
                 return $has_alt
-                    ? preg_replace('/\balt=([\'"]).*?\1/i', $alt_attr, $tag, 1)
+                    ? preg_replace('/(?<![\w-])alt=([\'"]).*?\1/i', $alt_attr, $tag, 1)
                     : preg_replace('/^<img\b/i', '<img ' . $alt_attr, $tag, 1);
             },
             $content
@@ -139,8 +141,15 @@ class BPS_Media_Alt {
         // Null platform = the load balancer picks the provider per call.
         $platform = null;
         $done = 0;
+        // Wall-clock budget for this step, well inside the 120s limit above: a full
+        // failover chain per image (download + vision call per provider) can take 30s+,
+        // so four images without a deadline could outlive PHP/proxy timeouts and kill
+        // the response mid-batch. Same contract as the cron path (process_batch).
+        $deadline = time() + 90;
 
         foreach ($rows as $att_id) {
+            // Out of time — stop; the JS loop's next step picks up the rest.
+            if ($mode === 'ai' && time() >= $deadline) break;
             // Per-attachment capability: the route gate (bps_manage_seo) is plugin-wide;
             // this keeps a restricted editor from retitling attachments they can't edit.
             if (!current_user_can('edit_post', $att_id)) continue;
@@ -160,7 +169,12 @@ class BPS_Media_Alt {
             if ($mode === 'ai') {
                 $url = self::vision_url($att_id);
                 $context = self::context_for($att_id);
-                $alt = bps_get_image_alt($context, $url, $platform);
+                $alt = bps_get_image_alt($context, $url, $platform, ['deadline' => $deadline]);
+                // Deadline hit before any provider answered: defer this image to the
+                // next step instead of downgrading it to the filename heuristic.
+                if (!$alt && function_exists('bps_ai_last_call_status') && bps_ai_last_call_status() === 'deadline') {
+                    break;
+                }
                 if (!$alt) {
                     $alt = self::fallback_alt($att_id);
                 }

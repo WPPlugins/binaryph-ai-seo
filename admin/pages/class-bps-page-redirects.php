@@ -349,11 +349,13 @@ class BPS_Page_Redirects {
 
         $action = isset($_POST['bps_action']) ? sanitize_key(wp_unslash($_POST['bps_action'])) : '';
         if ($action === 'add' && wp_verify_nonce(sanitize_key(wp_unslash($_POST['bps_redirect_nonce'])), 'bps_redirect_add')) {
-            $src = sanitize_text_field(wp_unslash($_POST['source'] ?? ''));
-            $tgt = sanitize_text_field(wp_unslash($_POST['target'] ?? ''));
             $code = isset($_POST['code']) ? absint(wp_unslash($_POST['code'])) : 301;
             $match_type = sanitize_key(wp_unslash($_POST['match_type'] ?? 'exact'));
             if (!in_array($match_type, BPS_Redirects::MATCH_TYPES, true)) $match_type = 'exact';
+            // Shared redirect sanitizer: sanitize_text_field() stripped %XX octets (breaking
+            // percent-encoded paths) and mangled regex syntax like (?<name>…).
+            $src = BPS_Redirects::sanitize_path_or_url(wp_unslash($_POST['source'] ?? ''), $match_type); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized by BPS_Redirects::sanitize_path_or_url().
+            $tgt = BPS_Redirects::sanitize_path_or_url(wp_unslash($_POST['target'] ?? '')); // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized by BPS_Redirects::sanitize_path_or_url().
             $ignore_case = !empty($_POST['ignore_case']) ? 1 : 0;
             $active      = !empty($_POST['active']) ? 1 : 0;
             // Schedule fields. Empty means "no schedule". sanitize_text_field happens at

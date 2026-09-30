@@ -24,7 +24,7 @@ if (!function_exists('bps_uninstall_site')) {
             $wpdb->query("DROP TABLE IF EXISTS {$wpdb->prefix}{$t}");
         }
 
-        foreach (['binaryph_ai_seo_cron_hook', 'bps_digest_hook', 'bps_link_scan_hook', 'bps_optimize_first_run', 'bps_optimize_catchup', 'bps_maintenance_hook'] as $hook) {
+        foreach (['binaryph_ai_seo_cron_hook', 'bps_digest_hook', 'bps_link_scan_hook', 'bps_optimize_first_run', 'bps_optimize_catchup', 'bps_maintenance_hook', 'bps_indexnow_flush'] as $hook) {
             $ts = wp_next_scheduled($hook);
             while ($ts) {
                 wp_unschedule_event($ts, $hook);

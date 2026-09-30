@@ -37,7 +37,9 @@ function bps_get_seo_title($title, $keyword, $ai_platform = null, $opts = []) {
         $title, $keyword, $locale_hint
     );
     if (!isset($opts['search_query'])) $opts['search_query'] = trim($title . ' ' . $keyword);
-    return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 70);
+    // Clamp to the same 60 the prompt asks for and the metabox input's maxlength enforces —
+    // a 61-70 char value was saved, then silently truncated by the browser on the next edit.
+    return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 60);
 }
 
 /**
@@ -61,7 +63,8 @@ function bps_get_image_alt($context, $image_url = '', $ai_platform = null, $opts
     $context = bps_strip_for_prompt($context);
     $image_url = $image_url ? esc_url_raw($image_url) : '';
     if ($image_url && !preg_match('#^https?://#i', $image_url)) $image_url = '';
-    $prompt = sprintf("Describe this image in 5-12 plain words for an HTML alt attribute. No quotes, no labels. Context: %s", $context);
+    $locale_hint = bps_locale_hint();
+    $prompt = sprintf("Describe this image in 5-12 plain words for an HTML alt attribute. No quotes, no labels.%s Context: %s", $locale_hint, $context);
     $opts = is_array($opts) ? $opts : [];
     $opts['image_url'] = $image_url;
     return bps_call_ai($prompt, $ai_platform, $opts);
@@ -265,18 +268,21 @@ function bps_provider_chain($preferred = null) {
 
 /**
  * True when at least one provider that the user might actually use is configured.
- * Checks the load-balancer pool first, then every registry provider with a usable
- * key. Local providers (ollama) only count when deliberately enabled/chosen, so the
- * dashboard AI toggles don't claim AI works on a site that never set anything up.
+ * With the load balancer present this is exactly "the pool is non-empty" — the same
+ * set bps_call_ai() will route to. Local providers (ollama) only count when
+ * deliberately enabled/chosen, so the dashboard AI toggles don't claim AI works on a
+ * site that never set anything up.
  */
 function bps_has_any_provider_configured() {
-    // Anything enabled in the load-balancer pool is a yes — pool() already filters to
-    // providers whose credentials (or local endpoint) are in place, and a key-less
-    // local provider in the pool was deliberately enabled by the user. class_exists
-    // guard: on a partial deploy missing the router file this function is exactly the
-    // fallback code paths reach, so it must not fatal on the same missing class.
-    if (class_exists('BPS_AI_Router') && !empty(BPS_AI_Router::pool())) return true;
+    // pool() = providers that are ENABLED in the load balancer AND have credentials (or
+    // a local endpoint) in place. Counting any stored key instead made a key left behind
+    // for a provider the user disabled read as "configured": AI mode was never
+    // downgraded to the heuristic, and every call died with an empty chain.
+    if (class_exists('BPS_AI_Router')) return !empty(BPS_AI_Router::pool());
 
+    // Fallback for a partial deploy missing the router file (this function is exactly
+    // what fallback code paths reach, so it must not fatal on the same missing class):
+    // any registry provider with a usable key.
     $default = (string) get_option('bps_default_ai', '');
     foreach (BPS_Providers::ids() as $p) {
         if ($p === 'ollama') {
@@ -357,6 +363,9 @@ add_action('admin_notices', function () {
         }
     }
 
+    // Queued notices carry provider/key diagnostics and are consumed on display — a
+    // non-SEO-manager landing on the dashboard must neither see nor swallow them.
+    if (!BPS_Capabilities::user_can()) return;
     $notices = get_transient('bps_admin_notices');
     if (!$notices) return;
     foreach ($notices as $n) {
@@ -616,6 +625,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     $text = '';
     $prompt_tokens = 0;
     $completion_tokens = 0;
+    $gemini_grounded = false;
     // True only when the body parsed into the family's expected reply envelope. An
     // empty $text inside a real envelope is the MODEL producing nothing (strike-eligible
     // 'empty'); an empty $text without one (HTML challenge page, gateway junk, error
@@ -636,8 +646,14 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
                 if (!empty($part['thought'])) continue;
                 if (isset($part['text'])) $text .= $part['text'];
             }
-            $prompt_tokens = $data['usageMetadata']['promptTokenCount'] ?? 0;
-            $completion_tokens = $data['usageMetadata']['candidatesTokenCount'] ?? 0;
+            $prompt_tokens = (int) ($data['usageMetadata']['promptTokenCount'] ?? 0);
+            // Thinking tokens (2.5+/3.x) are billed at the output rate but reported
+            // separately from candidatesTokenCount — on short SEO prompts they are often
+            // the bulk of the bill.
+            $completion_tokens = (int) ($data['usageMetadata']['candidatesTokenCount'] ?? 0)
+                + (int) ($data['usageMetadata']['thoughtsTokenCount'] ?? 0);
+            // groundingMetadata is only present when the model actually ran a search.
+            $gemini_grounded = !empty($data['candidates'][0]['groundingMetadata']);
             break;
         case 'ollama':
             $envelope_ok = is_array($data) && array_key_exists('response', $data);
@@ -698,6 +714,12 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     // The OpenRouter web plugin bills ~$0.005 per request even on ':free' models —
     // without this surcharge the monthly budget gate could never see that spend.
     if ($native_kind === 'openrouter_plugin') $cost += 0.5;
+    // Gemini Google Search grounding bills per grounded request on the paid tier
+    // (~$35 / 1k requests) on top of tokens. Only counted when the response shows a
+    // search actually ran; filterable for free-tier / free-quota users.
+    if ($native_kind === 'gemini_tool' && $gemini_grounded) {
+        $cost += (float) apply_filters('bps_gemini_grounding_cents', 3.5, $model);
+    }
     bps_log_ai_call($ai_platform, $model, $prompt_tokens, $completion_tokens, $cost, true);
     if (class_exists('BPS_AI_Router')) BPS_AI_Router::record_success($ai_platform);
 
@@ -737,12 +759,32 @@ function bps_fetch_image_base64($url, $timeout = 15) {
 }
 
 /**
- * Static price table (cents per 1k tokens). Sources: provider docs as of late 2025; free providers = 0.
- * Conservative estimates; user can override via filter.
+ * Static price table (cents per 1k tokens). Sources: provider docs (paid tier, <=200k
+ * context) as of 2026; free providers = 0. Conservative estimates; user can override
+ * via filter.
+ *
+ * Model keys are matched exactly first, then as the LONGEST key that prefixes the model
+ * id — so dated/preview/-latest variants ("gemini-2.5-flash-preview-09-2025",
+ * "gemini-2.5-flash-lite-latest") price like their family instead of the default.
  */
 function bps_price_per_1k($provider, $model) {
+    $flash = ['in' => 0.03, 'out' => 0.25];   // gemini 2.5 flash: $0.30 / $2.50 per 1M
     $table = [
-        'gemini'    => ['gemini-2.0-flash' => ['in' => 0.0075, 'out' => 0.030], 'gemini-2.5-flash' => ['in' => 0.0075, 'out' => 0.030], 'default' => ['in' => 0.05, 'out' => 0.15]],
+        'gemini'    => [
+            'gemini-2.5-flash-lite'    => ['in' => 0.01, 'out' => 0.04],
+            'gemini-2.5-flash'         => $flash,
+            'gemini-2.5-pro'           => ['in' => 0.125, 'out' => 1.0],
+            'gemini-2.0-flash-lite'    => ['in' => 0.0075, 'out' => 0.03],
+            'gemini-2.0-flash'         => ['in' => 0.01, 'out' => 0.04],
+            // Stable aliases track the current generation — price them like 2.5.
+            'gemini-flash-lite-latest' => ['in' => 0.01, 'out' => 0.04],
+            'gemini-flash-latest'      => $flash,
+            'gemini-pro-latest'        => ['in' => 0.125, 'out' => 1.0],
+            // 3.x: no firm table here — treat as 2.5 flash so the budget gate still counts it.
+            'gemini-3'                 => $flash,
+            'gemma'                    => ['in' => 0, 'out' => 0], // Gemma on the Gemini API is free
+            'default'                  => $flash,
+        ],
         'grok'      => ['default' => ['in' => 0.20, 'out' => 1.50]],
         'openrouter' => ['default' => ['in' => 0.05, 'out' => 0.10]],
         // Pollinations is paid-tier as of 2025 (`enter.pollinations.ai`); leaving this at
@@ -759,7 +801,18 @@ function bps_price_per_1k($provider, $model) {
         'openwebui' => ['default' => ['in' => 0, 'out' => 0]],
     ];
     $row = $table[$provider]['default'] ?? ['in' => 0, 'out' => 0];
-    if (!empty($table[$provider][$model])) $row = $table[$provider][$model];
+    $mid = strtolower(preg_replace('#^models/#', '', (string) $model));
+    if (!empty($table[$provider][$mid])) {
+        $row = $table[$provider][$mid];
+    } elseif (!empty($table[$provider])) {
+        $best = '';
+        foreach (array_keys($table[$provider]) as $key) {
+            $key = (string) $key;
+            if ($key === 'default' || strlen($key) <= strlen($best)) continue;
+            if (strpos($mid, $key) === 0) $best = $key;
+        }
+        if ($best !== '') $row = $table[$provider][$best];
+    }
     // Free ':free' OpenRouter variants cost nothing regardless of the provider default.
     if ($provider === 'openrouter' && substr((string) $model, -5) === ':free') {
         $row = ['in' => 0, 'out' => 0];

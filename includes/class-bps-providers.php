@@ -40,7 +40,7 @@ class BPS_Providers {
                 'family'         => 'gemini',
                 'endpoint'       => 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
                 'models_url'     => 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',
-                'default_model'  => 'gemini-2.5-flash',
+                'default_model'  => 'gemini-flash-latest', // stable alias — survives model retirements
                 'needs_key'      => true,
                 'native_search'  => 'gemini_tool',
                 'vision'         => true,
@@ -113,7 +113,7 @@ class BPS_Providers {
                 'family'         => 'ollama',
                 'endpoint'       => 'http://localhost:11434/api/generate',
                 'models_url'     => 'http://localhost:11434/api/tags',
-                'default_model'  => 'llama2',
+                'default_model'  => 'gemma3', // multimodal, so the default also covers image alt
                 'needs_key'      => false,
                 'native_search'  => '',
                 'vision'         => true,
@@ -434,7 +434,8 @@ class BPS_Providers {
                 foreach ((array) ($data['models'] ?? []) as $m) {
                     $mid = (string) ($m['name'] ?? '');
                     if ($mid === '') continue;
-                    $out[] = ['id' => $mid, 'label' => $mid, 'free' => true, 'vision' => true];
+                    // /api/tags carries no capability info — flag vision from the name.
+                    $out[] = ['id' => $mid, 'label' => $mid, 'free' => true, 'vision' => (bool) preg_match(self::vision_fallback_pattern('ollama'), $mid)];
                 }
                 return $out;
 
@@ -485,11 +486,15 @@ class BPS_Providers {
         $def = self::get($id);
         if (!$def) return false;
         if (empty($def['vision'])) return false;
-        // Local ollama has no reliable capability metadata; trust the registry flag
-        // rather than blocking alt generation outright. (openwebui is denied above via
+        // Local ollama's /api/tags has no capability metadata, so a list fetch adds
+        // nothing — decide from the model name alone. Unknown names fail closed like
+        // every other provider: a text-only model (llama3, mistral…) handed an image
+        // silently ignores it and hallucinates alt text. (openwebui is denied above via
         // its registry vision=false — with no capability signal for arbitrary fronted
         // models, sending content arrays blind would reintroduce the doomed-request bug.)
-        if ($def['family'] === 'ollama') return true;
+        if ($def['family'] === 'ollama') {
+            return (bool) preg_match(self::vision_fallback_pattern($id), (string) $model);
+        }
 
         $cached = self::models_cached($id);
         // $fetch_timeout < 3 means the caller has no time budget left for a network
@@ -524,6 +529,11 @@ class BPS_Providers {
             case 'grok':         return '/grok-[4-9]|vision/i';
             case 'openrouter':   return '/vision|-vl\b|pixtral|maverick|scout|llama-4|gpt-4o|gpt-4\.1|gpt-5|claude|gemini|gemma-3/i';
             case 'pollinations': return '/openai|gpt|gemini|claude|vision/i';
+        }
+        if ($id === 'ollama') {
+            // Ollama library tags ("gemma3:4b", "qwen2.5vl:7b", "llama3.2-vision"). gemma3
+            // 1b/270m and gemma3n are text-only in Ollama, hence the lookaheads.
+            return '/llava|vision|gemma3(?!n)(?!:(?:1b|270m)\b)|qwen[\d.]*-?vl|llama4|minicpm-v|moondream|mistral-small3\.[12]/i';
         }
         return '/$^/'; // unknown provider: match nothing
     }

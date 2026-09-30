@@ -8,20 +8,25 @@ if (!defined('ABSPATH')) exit;
  */
 class BPS_Post_List {
     public static function init() {
-        $types = self::supported_types();
-        foreach ($types as $type) {
-            add_filter("manage_{$type}_posts_columns", [__CLASS__, 'add_column']);
-            add_action("manage_{$type}_posts_custom_column", [__CLASS__, 'render_column'], 10, 2);
-        }
+        // Column hooks are per post type, and init() runs on plugins_loaded — before any
+        // CPT (WooCommerce's product included) is registered on `init`, so a type check
+        // here was always false for them. Defer to admin_init, when all types exist.
+        add_action('admin_init', [__CLASS__, 'register_columns']);
         // Register bulk-edit and save hooks ONCE — they're not post-type-scoped.
         add_action('bulk_edit_custom_box', [__CLASS__, 'bulk_edit_field'], 10, 2);
         add_action('save_post', [__CLASS__, 'save_bulk_edit'], 10, 2);
     }
 
+    public static function register_columns() {
+        foreach (self::supported_types() as $type) {
+            add_filter("manage_{$type}_posts_columns", [__CLASS__, 'add_column']);
+            add_action("manage_{$type}_posts_custom_column", [__CLASS__, 'render_column'], 10, 2);
+        }
+    }
+
+    /** Same population as the metabox: public post types except attachments (filterable). */
     public static function supported_types() {
-        $types = ['post', 'page'];
-        if (post_type_exists('product')) $types[] = 'product';
-        return $types;
+        return BPS_Metabox::post_types();
     }
 
     public static function add_column($columns) {

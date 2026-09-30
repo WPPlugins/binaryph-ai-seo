@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Installer {
-    const DB_VERSION = '2.9.0';
+    const DB_VERSION = '3.0.0';
     const DB_VERSION_OPTION = 'bps_db_version';
 
     public static function activate() {
@@ -44,6 +44,13 @@ class BPS_Installer {
     public static function maybe_upgrade() {
         $current = get_option(self::DB_VERSION_OPTION, '0.0.0');
         if (version_compare($current, self::DB_VERSION, '<')) {
+            // Right after an update every concurrent request lands here; only one may run
+            // the dbDelta/DELETE work. add_option() is atomic (fails when the row exists).
+            // A stale lock (crashed upgrade) is taken over after 5 minutes.
+            $lock = (int) get_option('bps_upgrade_lock', 0);
+            if ($lock && $lock > time() - 5 * MINUTE_IN_SECONDS) return;
+            if ($lock) delete_option('bps_upgrade_lock');
+            if (!add_option('bps_upgrade_lock', time(), '', false)) return;
             self::install_tables();
             self::migrate_legacy_options();
             // Order matters: the lb-config conversion must see bps_lb_ai still missing —
@@ -102,7 +109,11 @@ class BPS_Installer {
                 global $wpdb;
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $wpdb->query("DELETE FROM {$wpdb->postmeta} WHERE meta_key IN ('_bps_needs_manual', '_bps_fill_attempts')");
-                wp_cache_flush_group('post_meta');
+                if (function_exists('wp_cache_supports') && wp_cache_supports('flush_group')) {
+                    wp_cache_flush_group('post_meta');
+                } else {
+                    wp_cache_flush();
+                }
                 foreach (BPS_Providers::ids() as $pid) {
                     delete_transient('bps_models_' . $pid);
                     delete_transient('bps_models_unavailable_' . $pid);
@@ -118,7 +129,23 @@ class BPS_Installer {
                 self::schedule_maintenance();
             }
 
+            // v3.0.0: new routes (taxonomy sitemaps, /sitemap.xsl, trailing-slash tolerant
+            // sitemap rules, safe category-base rules) need a rewrite flush, and the cached
+            // sitemap index / llms.txt were built by the old generators.
+            if (version_compare($current, '3.0.0', '<')) {
+                set_transient('bps_flush_rewrites', 1, MINUTE_IN_SECONDS);
+                delete_transient('bps_sitemap_index');
+                delete_transient('bps_llms_txt');
+                // Older defaults froze the sitemap URL into the robots.txt template at
+                // install time; switch it to the live placeholder.
+                $robots = get_option('bps_robots_txt', '');
+                if (is_string($robots) && $robots !== '') {
+                    update_option('bps_robots_txt', str_replace('Sitemap: ' . home_url('/sitemap.xml'), 'Sitemap: {sitemap}', $robots));
+                }
+            }
+
             update_option(self::DB_VERSION_OPTION, self::DB_VERSION);
+            delete_option('bps_upgrade_lock');
         }
     }
 

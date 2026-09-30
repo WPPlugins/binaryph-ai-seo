@@ -23,7 +23,11 @@ class BPS_Redirect_Import {
     const ALLOWED_CODES = [301, 302, 307, 410, 451];
 
     public static function import($csv_text, $default_code = 301) {
-        $lines = preg_split('/\r\n|\r|\n/', trim((string) $csv_text));
+        $csv_text = (string) $csv_text;
+        // Excel's "CSV UTF-8" export prepends a byte-order mark; left in place it glues
+        // itself to the first header cell ("\xEF\xBB\xBFsource") and header detection fails.
+        if (strncmp($csv_text, "\xEF\xBB\xBF", 3) === 0) $csv_text = substr($csv_text, 3);
+        $lines = preg_split('/\r\n|\r|\n/', trim($csv_text));
         if (!$lines) return ['ok' => 0, 'fail' => 0, 'errors' => ['empty file']];
 
         $first = self::parse_csv_row($lines[0]);
@@ -92,6 +96,11 @@ class BPS_Redirect_Import {
             $da = $get('deactivate_at');
             if ($da !== null && $da !== '')   $opts['deactivate_at'] = $da;
 
+            // Same sanitizer as the admin form / REST edit (keeps %XX, preserves regex syntax).
+            $src = BPS_Redirects::sanitize_path_or_url($src, $opts['match_type'] ?? 'exact');
+            $tgt = BPS_Redirects::sanitize_path_or_url($tgt);
+            if ($src === '' || (!$is_maintenance && $tgt === '')) { $fail++; continue; }
+
             $r = BPS_Redirects::add($src, $tgt, $opts);
             if ($r) $ok++; else $fail++;
         }
@@ -108,7 +117,9 @@ class BPS_Redirect_Import {
     }
 
     private static function parse_csv_row($line) {
-        // str_getcsv handles quoted fields, embedded commas, etc.
-        return str_getcsv($line);
+        // str_getcsv handles quoted fields, embedded commas, etc. Separator/enclosure/escape
+        // are explicit (PHP 8.4 deprecates the implicit $escape); "\\" keeps the pre-8.4
+        // parsing and matches BPS_Redirects::to_csv().
+        return str_getcsv($line, ',', '"', '\\');
     }
 }

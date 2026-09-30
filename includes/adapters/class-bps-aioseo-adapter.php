@@ -81,8 +81,14 @@ class BPS_AIOSEO_Adapter implements BPS_SEO_Adapter {
         return $data['focus']['keyphrase'] ?? '';
     }
     public function set_focus_kw($post_id, $v) {
-        $payload = wp_json_encode(['focus' => ['keyphrase' => sanitize_text_field($v)]]);
-        $this->update($post_id, 'keyphrases', $payload);
+        // Merge into the existing keyphrases JSON: rewriting the whole column dropped the
+        // user's additional[] keyphrases (and focus score/analysis) on every save.
+        $r = $this->row($post_id);
+        $data = ($r && !empty($r['keyphrases'])) ? json_decode($r['keyphrases'], true) : null;
+        if (!is_array($data)) $data = [];
+        if (!isset($data['focus']) || !is_array($data['focus'])) $data['focus'] = [];
+        $data['focus']['keyphrase'] = sanitize_text_field($v);
+        $this->update($post_id, 'keyphrases', wp_json_encode($data));
     }
 
     public function get_meta_desc($post_id)   { $r = $this->row($post_id); return $r['description'] ?? ''; }
