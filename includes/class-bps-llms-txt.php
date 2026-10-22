@@ -4,15 +4,15 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 /**
- * /llms.txt generator — a markdown map of the site for LLMs and AI agents.
- * Spec: https://llmstxt.org/ — H1 site name, blockquote summary, H2 sections of
+ * /llms.txt generator - a markdown map of the site for LLMs and AI agents.
+ * Spec: https://llmstxt.org/ - H1 site name, blockquote summary, H2 sections of
  * "- [title](url): description" links, and an "## Optional" section for skippable extras.
  * When Markdown copies are on (BPS_Markdown) links point at the .md versions, as the
  * spec recommends, so agents fetch clean text instead of theme HTML.
  */
 class BPS_LLMS_Txt {
 
-    public static function init() {
+    public static function init(): void {
         if (get_option('bps_llms_txt_enabled', '1') !== '1') return;
         add_action('init', [__CLASS__, 'add_rewrite']);
         // Priority 0: before core's redirect_canonical, which would otherwise 301
@@ -21,16 +21,16 @@ class BPS_LLMS_Txt {
         add_action('wp_head', [__CLASS__, 'head_link'], 3);
     }
 
-    public static function add_rewrite() {
+    public static function add_rewrite(): void {
         add_rewrite_rule('^llms\.txt$', 'index.php?bps_llms=1', 'top');
         add_rewrite_tag('%bps_llms%', '([01])');
     }
 
-    public static function head_link() {
+    public static function head_link(): void {
         if (is_front_page()) echo '<link rel="describedby" type="text/markdown" href="' . esc_url(home_url('/llms.txt')) . '">' . "\n";
     }
 
-    public static function maybe_serve() {
+    public static function maybe_serve(): void {
         $request_uri = isset($_SERVER['REQUEST_URI']) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])) : '/';
         $path = trim((string) wp_parse_url($request_uri, PHP_URL_PATH), '/');
         $home = trim((string) wp_parse_url(home_url('/'), PHP_URL_PATH), '/');
@@ -47,17 +47,23 @@ class BPS_LLMS_Txt {
             $body = self::build_markdown();
             set_transient('bps_llms_txt', $body, 12 * HOUR_IN_SECONDS);
         }
-        // Plain Markdown, not HTML — HTML-escaping would corrupt it. Sent as text/markdown.
+        // Plain Markdown, not HTML - HTML-escaping would corrupt it. Sent as text/markdown.
         echo $body; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
         exit;
     }
 
-    private static function plain($text) {
+    /**
+     * @param mixed $text
+     */
+    private static function plain($text): string {
         $text = html_entity_decode(wp_strip_all_tags((string) $text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         return trim(preg_replace('/\s+/u', ' ', $text));
     }
 
-    private static function link_line($post) {
+    /**
+     * @param mixed $post
+     */
+    private static function link_line($post): string {
         $title = str_replace(['[', ']'], ['\\[', '\\]'], self::plain(get_the_title($post)));
         if ($title === '') return '';
         $url = class_exists('BPS_Markdown') && BPS_Markdown::enabled() ? BPS_Markdown::url_for($post) : '';
@@ -67,7 +73,13 @@ class BPS_LLMS_Txt {
         return "- [{$title}](" . $url . "){$desc}\n";
     }
 
-    /** Published, public, indexable posts of one type. */
+    /**
+     * Published, public, indexable posts of one type.
+     * @param array<mixed> $args
+     * @param int $limit
+     * @param string $type
+     * @return array<int, int|WP_Post>
+     */
     private static function posts($type, $limit, $args = []) {
         return get_posts(array_merge([
             'post_type'        => $type,
@@ -84,7 +96,7 @@ class BPS_LLMS_Txt {
         ], $args));
     }
 
-    public static function build_markdown() {
+    public static function build_markdown(): string {
         $site_name = self::plain(get_bloginfo('name'));
         $tagline   = self::plain(get_bloginfo('description'));
         $intro     = trim((string) get_option('bps_llms_txt_intro', ''));
@@ -125,7 +137,7 @@ class BPS_LLMS_Txt {
             foreach ($cats as $c) {
                 $link = get_term_link($c);
                 if (is_wp_error($link)) continue;
-                $desc = self::plain(term_description($c));
+                $desc = self::plain(term_description($c->term_id));
                 $out .= '- [' . str_replace(['[', ']'], ['\\[', '\\]'], self::plain($c->name)) . "]({$link})" . ($desc !== '' ? ': ' . wp_trim_words($desc, 20, '…') : '') . "\n";
             }
             $out .= "\n";
@@ -150,7 +162,7 @@ add_action('update_option_bps_llms_txt_enabled', function () {
 });
 
 // Content changes invalidate the cached document. transition_post_status catches every
-// direction — publish, unpublish (publish → draft/private/pending), trash — where a
+// direction - publish, unpublish (publish → draft/private/pending), trash - where a
 // save_post gate on the NEW status missed unpublishing entirely. Autosaves/revisions
 // never transition a real post's status, so no thrash guard is needed here.
 add_action('transition_post_status', function ($new_status, $old_status, $post) {

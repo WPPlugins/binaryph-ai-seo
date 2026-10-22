@@ -15,8 +15,8 @@ class BPS_Term_SEO {
     const META_CAN   = '_bps_canonical';
     const META_NOIDX = '_bps_noindex';
 
-    public static function init() {
-        // Wire taxonomy form/save hooks AFTER `init` priority 99 — custom taxonomies
+    public static function init(): void {
+        // Wire taxonomy form/save hooks AFTER `init` priority 99 - custom taxonomies
         // (incl. WooCommerce product_cat, custom-CPT taxonomies) typically register on
         // `init`, so resolving them on `plugins_loaded` would miss them entirely.
         // Front-end output filters can stay on the early hook because they only matter
@@ -28,7 +28,7 @@ class BPS_Term_SEO {
         add_action('wp_head',                [__CLASS__, 'emit_meta'], 1);
     }
 
-    public static function wire_taxonomy_hooks() {
+    public static function wire_taxonomy_hooks(): void {
         foreach (self::taxonomies() as $tax) {
             add_action("{$tax}_edit_form_fields", [__CLASS__, 'render_edit_fields'], 20, 2);
             add_action("{$tax}_add_form_fields",  [__CLASS__, 'render_add_fields'],  20, 1);
@@ -37,13 +37,20 @@ class BPS_Term_SEO {
         }
     }
 
+    /**
+     * @return mixed
+     */
     public static function taxonomies() {
         $list = get_taxonomies(['public' => true], 'names');
         unset($list['post_format']);
         return apply_filters('bps_term_seo_taxonomies', array_values($list));
     }
 
-    public static function render_edit_fields($term, $taxonomy) {
+    /**
+     * @param string $taxonomy
+     * @param \WP_Term $term
+     */
+    public static function render_edit_fields($term, $taxonomy): void {
         $kw    = get_term_meta($term->term_id, self::META_KW, true);
         $desc  = get_term_meta($term->term_id, self::META_DESC, true);
         $title = get_term_meta($term->term_id, self::META_TITLE, true);
@@ -75,7 +82,10 @@ class BPS_Term_SEO {
         <?php
     }
 
-    public static function render_add_fields($taxonomy) {
+    /**
+     * @param string $taxonomy
+     */
+    public static function render_add_fields($taxonomy): void {
         wp_nonce_field('bps_term_seo', 'bps_term_seo_nonce');
         ?>
         <h2 style="margin-top:18px"><?php esc_html_e('SEO (BinaryPH)', 'binaryph-ai-seo'); ?></h2>
@@ -89,7 +99,11 @@ class BPS_Term_SEO {
         <?php
     }
 
-    public static function save_fields($term_id, $tt_id = 0) {
+    /**
+     * @param int $term_id
+     * @param int $tt_id
+     */
+    public static function save_fields($term_id, $tt_id = 0): void {
         if (!isset($_POST['bps_term_seo_nonce']) || !wp_verify_nonce(sanitize_key($_POST['bps_term_seo_nonce']), 'bps_term_seo')) return;
         if (!current_user_can('manage_categories')) return;
 
@@ -111,10 +125,14 @@ class BPS_Term_SEO {
         update_term_meta($term_id, self::META_NOIDX, !empty($_POST['bps_term_noindex']) ? '1' : '0');
     }
 
+    /**
+     * @param string $title
+     * @return mixed
+     */
     public static function filter_title($title) {
         // Stay silent unless our Native adapter is the active SEO source. In defer/supplement
         // mode (or when a third-party SEO plugin is active alongside Standalone), the third
-        // party owns the term-archive title — emitting ours too would duplicate/override it,
+        // party owns the term-archive title - emitting ours too would duplicate/override it,
         // especially after the migrator copies their term SEO into our _bps_* term meta.
         if (!class_exists('BPS_Native_Output') || !BPS_Native_Output::active()) return $title;
         if (!is_category() && !is_tag() && !is_tax()) return $title;
@@ -124,7 +142,7 @@ class BPS_Term_SEO {
         return $custom ?: $title;
     }
 
-    public static function emit_meta() {
+    public static function emit_meta(): void {
         // Same coexistence gate as BPS_Native_Output / BPS_Schema: only emit our term-archive
         // description/canonical/robots when Native is the active source, otherwise the
         // third-party SEO plugin's tags would be duplicated on category/tag/tax archives.
@@ -134,7 +152,7 @@ class BPS_Term_SEO {
         if (!$term || empty($term->term_id)) return;
 
         $desc = (string) get_term_meta($term->term_id, self::META_DESC, true);
-        if ($desc === '') $desc = BPS_Native_Output::trim_text(term_description($term), 155);
+        if ($desc === '') $desc = BPS_Native_Output::trim_text(term_description($term->term_id), 155);
         $can  = (string) get_term_meta($term->term_id, self::META_CAN, true);
         if ($can === '') {
             // Self-referencing, page-aware canonical (page 2 canonicalises to page 2, not page 1).

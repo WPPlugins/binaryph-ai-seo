@@ -4,13 +4,19 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Plugin {
+    /**
+     * @var mixed
+     */
     private static $instance = null;
+    /**
+     * @return mixed
+     */
     public static function instance() {
         if (self::$instance === null) self::$instance = new self();
         return self::$instance;
     }
 
-    public function boot() {
+    public function boot(): void {
         // Translations are auto-loaded by WordPress 4.6+ when the plugin is hosted on WordPress.org.
 
         BPS_Capabilities::register();
@@ -59,13 +65,13 @@ class BPS_Plugin {
             // Settings POST handling must run before output so post/redirect/get works.
             add_action('admin_init', ['BPS_Page_Settings', 'handle_post']);
             // Same PRG contract for the Redirects page. Registered HERE (boot runs on
-            // plugins_loaded) — an add_action at the bottom of the lazily-autoloaded
+            // plugins_loaded) - an add_action at the bottom of the lazily-autoloaded
             // page class would only register after admin_init had already fired.
             add_action('admin_init', ['BPS_Page_Redirects', 'handle_post']);
         }
     }
 
-    public static function maybe_flush_rewrites() {
+    public static function maybe_flush_rewrites(): void {
         if (get_transient('bps_flush_rewrites')) {
             delete_transient('bps_flush_rewrites');
             flush_rewrite_rules(false);

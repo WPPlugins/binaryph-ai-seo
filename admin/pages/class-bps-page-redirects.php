@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Page_Redirects {
-    public static function render() {
+    public static function render(): void {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
         self::render_notice_from_query();
 
@@ -53,16 +53,16 @@ class BPS_Page_Redirects {
                                 <label for="bps_red_code"><?php esc_html_e('Code', 'binaryph-ai-seo'); ?></label>
                                 <select id="bps_red_code" name="code">
                                     <optgroup label="<?php esc_attr_e('Redirect', 'binaryph-ai-seo'); ?>">
-                                        <option value="301"><?php esc_html_e('301 — permanent', 'binaryph-ai-seo'); ?></option>
-                                        <option value="302"><?php esc_html_e('302 — temporary', 'binaryph-ai-seo'); ?></option>
-                                        <option value="307"><?php esc_html_e('307 — temporary (preserves method)', 'binaryph-ai-seo'); ?></option>
+                                        <option value="301"><?php esc_html_e('301: permanent', 'binaryph-ai-seo'); ?></option>
+                                        <option value="302"><?php esc_html_e('302: temporary', 'binaryph-ai-seo'); ?></option>
+                                        <option value="307"><?php esc_html_e('307: temporary (preserves method)', 'binaryph-ai-seo'); ?></option>
                                     </optgroup>
                                     <optgroup label="<?php esc_attr_e('Maintenance code (no redirect)', 'binaryph-ai-seo'); ?>">
-                                        <option value="410"><?php esc_html_e('410 — content deleted', 'binaryph-ai-seo'); ?></option>
-                                        <option value="451"><?php esc_html_e('451 — unavailable for legal reasons', 'binaryph-ai-seo'); ?></option>
+                                        <option value="410"><?php esc_html_e('410: content deleted', 'binaryph-ai-seo'); ?></option>
+                                        <option value="451"><?php esc_html_e('451: unavailable for legal reasons', 'binaryph-ai-seo'); ?></option>
                                     </optgroup>
                                 </select>
-                                <p class="bps-card-meta" id="bps_red_target_hint" style="display:none"><?php esc_html_e('410/451 only emit a status code — no destination URL is needed.', 'binaryph-ai-seo'); ?></p>
+                                <p class="bps-card-meta" id="bps_red_target_hint" style="display:none"><?php esc_html_e('410/451 only emit a status code: no destination URL is needed.', 'binaryph-ai-seo'); ?></p>
                             </div>
                             <details class="bps-form-row bps-form-advanced">
                                 <summary><?php esc_html_e('Advanced (status & schedule)', 'binaryph-ai-seo'); ?></summary>
@@ -71,7 +71,7 @@ class BPS_Page_Redirects {
                                         <input type="checkbox" name="active" value="1" checked>
                                         <span><?php esc_html_e('Active immediately', 'binaryph-ai-seo'); ?></span>
                                     </label>
-                                    <p class="bps-card-meta"><?php esc_html_e('Uncheck to create the redirect in a paused state — useful for product launches and seasonal campaigns.', 'binaryph-ai-seo'); ?></p>
+                                    <p class="bps-card-meta"><?php esc_html_e('Uncheck to create the redirect in a paused state: useful for product launches and seasonal campaigns.', 'binaryph-ai-seo'); ?></p>
                                 </div>
                                 <div class="bps-form-row bps-form-row-split">
                                     <div>
@@ -105,7 +105,7 @@ class BPS_Page_Redirects {
                             <div class="bps-404-bulk" data-noise="<?php echo (int) $bulk_404['noise']; ?>"
                                 style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 12px;padding:10px;background:var(--bps-surface-2,#f6f7fb);border-radius:var(--bps-radius-md,6px)">
                                 <button type="button" id="bps-404-review" class="bps-btn bps-btn-primary"
-                                    title="<?php esc_attr_e('Open a review modal listing every 404 with a suggested target. Tick the redirects you want to create — none are applied automatically.', 'binaryph-ai-seo'); ?>">
+                                    title="<?php esc_attr_e('Open a review modal listing every 404 with a suggested target. Tick the redirects you want to create: none are applied automatically.', 'binaryph-ai-seo'); ?>">
                                     <?php /* translators: %d: total number of 404 entries currently in the log (the modal scans up to 1000 of these per pass) */ ?>
                                     <?php echo esc_html(sprintf(__('Review redirects (%d 404s)', 'binaryph-ai-seo'), (int) $bulk_404['total'])); ?>
                                 </button>
@@ -123,7 +123,7 @@ class BPS_Page_Redirects {
                             <p><?php esc_html_e('No 404s logged yet.', 'binaryph-ai-seo'); ?></p>
                         <?php else:
                             // Show up to 25 most-recent 404s inline (was 10). Anything beyond
-                            // that is best handled via "Review redirects" — we surface the
+                            // that is best handled via "Review redirects" - we surface the
                             // overflow count below the list so users know it's there.
                             $visible = array_slice($err404s, 0, 25);
                             $hidden_count = max(0, ((int) $bulk_404['total']) - count($visible)); ?>
@@ -269,9 +269,9 @@ class BPS_Page_Redirects {
                                     <td><code style="word-break:break-all"><?php echo esc_html($r->target); ?></code></td>
                                     <td><?php echo (int) $r->code; ?></td>
                                     <td><?php echo (int) $r->hits; ?></td>
-                                    <td><span class="bps-card-meta"><?php echo $last_hit ? esc_html($last_hit) : esc_html__('—', 'binaryph-ai-seo'); ?></span></td>
+                                    <td><span class="bps-card-meta"><?php echo $last_hit ? esc_html($last_hit) : esc_html__('-', 'binaryph-ai-seo'); ?></span></td>
                                     <td>
-                                        <label class="bps-switch" title="<?php echo $active ? esc_attr__('Active — click to pause', 'binaryph-ai-seo') : esc_attr__('Paused — click to activate', 'binaryph-ai-seo'); ?>">
+                                        <label class="bps-switch" title="<?php echo $active ? esc_attr__('Active: click to pause', 'binaryph-ai-seo') : esc_attr__('Paused: click to activate', 'binaryph-ai-seo'); ?>">
                                             <input type="checkbox" class="bps-redirect-active-toggle" data-id="<?php echo (int) $r->id; ?>" <?php checked($active, 1); ?>>
                                             <span class="bps-switch-slider"></span>
                                         </label>
@@ -302,8 +302,10 @@ class BPS_Page_Redirects {
 
     /**
      * Translates a match_type machine key to its display label. Used when rendering rows
-     * in the active-redirects table — non-exact rows get a match-type pill instead of a
+     * in the active-redirects table - non-exact rows get a match-type pill instead of a
      * URL category pill (the URL pattern doesn't apply to a substring/regex needle).
+     * @param string $type
+     * @return string
      */
     private static function match_type_label($type) {
         switch ($type) {
@@ -319,8 +321,10 @@ class BPS_Page_Redirects {
      * Converts a `datetime-local`-style form value (e.g. "2026-12-31T18:30") into a
      * UTC MySQL DATETIME string, treating the input as site-timezone-local. Returns null
      * when the input is empty or unparseable. We store activate_at / deactivate_at in UTC
-     * because effective_active_sql() compares against UTC_TIMESTAMP() — keeps the gating
+     * because effective_active_sql() compares against UTC_TIMESTAMP() - keeps the gating
      * timezone-shift-proof.
+     * @param string $value
+     * @return string|null
      */
     private static function form_datetime_to_utc_mysql($value) {
         $value = trim((string) $value);
@@ -342,7 +346,7 @@ class BPS_Page_Redirects {
      * render() meant F5 after "Add redirect"/"Dismiss" re-submitted the form. The
      * outcome travels as a ?bps_notice= code that render() maps back to a notice.
      */
-    public static function handle_post() {
+    public static function handle_post(): void {
         if (empty($_POST['bps_redirect_nonce'])) return;
         if (!BPS_Capabilities::user_can()) return;
         $notice = '';
@@ -360,7 +364,7 @@ class BPS_Page_Redirects {
             $active      = !empty($_POST['active']) ? 1 : 0;
             // Schedule fields. Empty means "no schedule". sanitize_text_field happens at
             // the boundary even though form_datetime_to_utc_mysql() ultimately validates via
-            // DateTime — keeping the sniffer happy and the input layer defensive.
+            // DateTime - keeping the sniffer happy and the input layer defensive.
             $activate_at   = self::form_datetime_to_utc_mysql(sanitize_text_field(wp_unslash($_POST['activate_at']   ?? '')));
             $deactivate_at = self::form_datetime_to_utc_mysql(sanitize_text_field(wp_unslash($_POST['deactivate_at'] ?? '')));
             // Target is required for redirect codes (301/302/307); not for maintenance codes (410/451).
@@ -376,7 +380,7 @@ class BPS_Page_Redirects {
                 ]);
                 // The failure branch's most common causes: homepage/system-path source
                 // guard, or a duplicate source (the DB enforces unique sources across
-                // all match types — two rules with the same source would be ambiguous
+                // all match types - two rules with the same source would be ambiguous
                 // since only one could ever fire).
                 $notice = $ok ? 'added' : 'add_failed';
             }
@@ -409,7 +413,7 @@ class BPS_Page_Redirects {
     }
 
     /** Maps the post-redirect ?bps_notice= code back to a rendered notice. */
-    private static function render_notice_from_query() {
+    private static function render_notice_from_query(): void {
         $code = isset($_GET['bps_notice']) ? sanitize_key(wp_unslash($_GET['bps_notice'])) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display-only notice code from our own PRG redirect.
         if ($code === '') return;
         $map = [

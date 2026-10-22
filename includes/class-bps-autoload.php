@@ -4,11 +4,14 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Autoload {
-    public static function register() {
+    public static function register(): void {
         spl_autoload_register([__CLASS__, 'load']);
     }
 
-    public static function load($class) {
+    /**
+     * @param mixed $class
+     */
+    public static function load($class): void {
         if (strpos($class, 'BPS_') !== 0) return;
 
         $file = strtolower(str_replace('_', '-', $class));

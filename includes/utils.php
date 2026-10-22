@@ -7,9 +7,15 @@ if (!defined('ABSPATH')) exit;
  * Returns posts of $post_type that are missing key SEO data, optionally only those with focus keyword set.
  * Uses the primary SEO adapter to determine what fields to check.
  *
- * In dry-run mode, staged `_bps_proposed_*` values count as present — otherwise the daily
+ * In dry-run mode, staged `_bps_proposed_*` values count as present - otherwise the daily
  * cron re-generates (and re-bills) the exact same posts every run while dry-run is on.
  * Bounded to $limit rows so a 100k-post site can't blow memory hydrating full post objects.
+ * @param bool $include_existing
+ * @param int $limit
+ * @param string $order
+ * @param string $post_type
+ * @param list<string>|bool $strict_all_seo
+ * @return array<int, WP_Post>
  */
 function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $include_existing = false, $strict_all_seo = false, $limit = 2000, $order = 'DESC') {
     $limit = max(1, min(5000, (int) $limit));
@@ -43,7 +49,7 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
 
     // $strict_all_seo: false = keyword only (legacy); true = any of the four SEO fields;
     // ARRAY = just those fields. The catch-up backlog probe passes the ENABLED features
-    // — probing disabled fields would hold the chain open forever on posts the run can
+    // - probing disabled fields would hold the chain open forever on posts the run can
     // never act on.
     $all_fields = ['focus_kw', 'meta_desc', 'seo_title', 'image_alt'];
     if (is_array($strict_all_seo)) {
@@ -92,12 +98,12 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
     }
     $where_cond = implode(' OR ', $conds);
 
-    // Posts the cron flagged unfillable (empty/stopword-only titles — see the
+    // Posts the cron flagged unfillable (empty/stopword-only titles - see the
     // needs-manual logic in bps_run_automation) are excluded so they stop re-burning
     // AI calls on every run. Editing the post clears the flag and re-includes it; the
     // flag also self-expires after 30 days (the value is a timestamp) so a post can
     // never be permanently orphaned by a bad run. Legacy boolean '1' flags cast to
-    // epoch-1 and expire immediately — one retry burst, re-flagged if truly unfillable.
+    // epoch-1 and expire immediately - one retry burst, re-flagged if truly unfillable.
     $nm_cutoff = time() - 30 * DAY_IN_SECONDS;
     $needs_manual = " AND NOT EXISTS (
         SELECT 1 FROM {$wpdb->postmeta} pm_nm
@@ -128,7 +134,7 @@ function binaryph_ai_seo_get_posts_without_keywords($post_type = 'post', $includ
  * generated value into shadow meta; these are the reader side that earlier versions lacked
  * (staged values piled up with no way to review, apply, or discard them).
  */
-function bps_staged_changes_count() {
+function bps_staged_changes_count(): int {
     global $wpdb;
     $like = $wpdb->esc_like('_bps_proposed_') . '%';
     // Bulk maintenance count over shadow meta; no core API exists for this aggregate and the
@@ -142,7 +148,10 @@ function bps_staged_changes_count() {
     return $count;
 }
 
-function bps_apply_staged_changes($limit = 2000) {
+/**
+ * @param int $limit
+ */
+function bps_apply_staged_changes($limit = 2000): int {
     global $wpdb;
     $limit = max(1, min(5000, (int) $limit));
     $like = $wpdb->esc_like('_bps_proposed_') . '%';
@@ -161,7 +170,7 @@ function bps_apply_staged_changes($limit = 2000) {
     foreach ($rows as $r) {
         $field = substr($r->meta_key, strlen('_bps_proposed_'));
         if ($field === 'image_alt') {
-            $val = sanitize_text_field((string) $r->meta_value);
+            $val = bps_clamp_alt($r->meta_value);
             if ($val !== '') {
                 update_post_meta((int) $r->post_id, '_wp_attachment_image_alt', $val);
                 BPS_Audit_Logger::log((int) $r->post_id, 'image_alt', '', $val, 'staged-apply');
@@ -179,7 +188,7 @@ function bps_apply_staged_changes($limit = 2000) {
     return $applied;
 }
 
-function bps_discard_staged_changes() {
+function bps_discard_staged_changes(): int {
     global $wpdb;
     $like = $wpdb->esc_like('_bps_proposed_') . '%';
     // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -192,7 +201,12 @@ function bps_discard_staged_changes() {
     return $deleted;
 }
 
-function bps_meta_key_aliases($field, $adapter = null) {
+/**
+ * @return mixed[]
+ * @param mixed $adapter
+ * @param mixed $field
+ */
+function bps_meta_key_aliases($field, $adapter = null): array {
     $native = ['focus_kw' => '_bps_focus_kw', 'meta_desc' => '_bps_meta_desc', 'seo_title' => '_bps_seo_title', 'canonical' => '_bps_canonical'];
     $yoast  = ['focus_kw' => '_yoast_wpseo_focuskw', 'meta_desc' => '_yoast_wpseo_metadesc', 'seo_title' => '_yoast_wpseo_title', 'canonical' => '_yoast_wpseo_canonical'];
     $rm     = ['focus_kw' => 'rank_math_focus_keyword', 'meta_desc' => 'rank_math_description', 'seo_title' => 'rank_math_title', 'canonical' => 'rank_math_canonical_url'];
@@ -207,20 +221,34 @@ function bps_meta_key_aliases($field, $adapter = null) {
 
 /**
  * @internal Caller MUST verify capabilities. Cron context bypasses cap checks intentionally.
+ * @param mixed $post_id
+ * @return mixed
  */
 function binaryph_ai_seo_get_existing_keyword($post_id) {
     return BPS_Adapter_Factory::primary()->get_focus_kw($post_id);
 }
 
+/**
+ * @param mixed $post_id
+ * @return mixed
+ */
 function binaryph_ai_seo_get_existing_description($post_id) {
     return BPS_Adapter_Factory::primary()->get_meta_desc($post_id);
 }
 
-function binaryph_ai_seo_set_focus_keywords($post_id, $keyword) {
+/**
+ * @param string $keyword
+ * @param int $post_id
+ */
+function binaryph_ai_seo_set_focus_keywords($post_id, $keyword): void {
     bps_set_field($post_id, 'focus_kw', $keyword, 'manual');
 }
 
-function binaryph_ai_seo_set_meta_description($post_id, $description) {
+/**
+ * @param string $description
+ * @param int $post_id
+ */
+function binaryph_ai_seo_set_meta_description($post_id, $description): void {
     bps_set_field($post_id, 'meta_desc', $description, 'manual');
 }
 
@@ -233,7 +261,7 @@ function binaryph_ai_seo_set_meta_description($post_id, $description) {
  * @param mixed  $value
  * @param string $source  manual|metabox|cron|ai|optimizer|bulk|staged-apply
  */
-function bps_set_field($post_id, $field, $value, $source = 'manual') {
+function bps_set_field($post_id, $field, $value, $source = 'manual'): void {
     $value = is_string($value) ? trim($value) : $value;
     $mode = get_option('bps_coexistence_mode', 'native');
 
@@ -242,14 +270,14 @@ function bps_set_field($post_id, $field, $value, $source = 'manual') {
     if (class_exists('BPS_Post_List')) BPS_Post_List::bust_score_cache($post_id);
 
     // Dry-run mode short-circuits GENERATED values to a proposed-meta key. A human
-    // typing into the metabox / Content tab is not a generated value — staging it
+    // typing into the metabox / Content tab is not a generated value - staging it
     // made the edit vanish on reload while the old value stayed live.
     if (get_option('bps_dry_run_mode', '0') === '1' && !in_array($source, ['metabox', 'manual'], true)) {
         update_post_meta($post_id, '_bps_proposed_' . $field, is_array($value) ? maybe_serialize($value) : $value);
         BPS_Audit_Logger::log($post_id, $field, '', $value, $source . ':dryrun');
         return;
     }
-    // A manual edit supersedes any staged proposal for the same field — otherwise a
+    // A manual edit supersedes any staged proposal for the same field - otherwise a
     // later "Apply staged changes" would silently overwrite what the user typed.
     if (in_array($source, ['metabox', 'manual'], true)) {
         delete_post_meta($post_id, '_bps_proposed_' . $field);
@@ -258,7 +286,7 @@ function bps_set_field($post_id, $field, $value, $source = 'manual') {
     $primary = BPS_Adapter_Factory::primary();
     $old = bps_get_field($post_id, $field, $primary);
 
-    // Any real field write means the post is no longer "unfillable" — the save_post hook
+    // Any real field write means the post is no longer "unfillable" - the save_post hook
     // only covers the WP editor, so a fill via the Content tab / REST / bulk apply used
     // to leave the needs-manual exclusion in place while the field was already fixed.
     if ($value !== '' && $value !== null) {
@@ -295,13 +323,23 @@ add_action('init', function () {
     if (class_exists('BPS_Metabox')) BPS_Metabox::register_meta();
 }, 99);
 
+/**
+ * @param mixed $adapter
+ * @param string $field
+ * @param mixed $post_id
+ * @return mixed
+ */
 function bps_get_field($post_id, $field, $adapter = null) {
     $adapter = $adapter ?: BPS_Adapter_Factory::primary();
     $getter = 'get_' . $field;
     return method_exists($adapter, $getter) ? $adapter->$getter($post_id) : '';
 }
 
-function bps_strip_for_prompt($text, $max = 200) {
+/**
+ * @param int $max
+ * @param mixed $text
+ */
+function bps_strip_for_prompt($text, $max = 200): string {
     $text = wp_strip_all_tags((string) $text);
     $text = preg_replace('/\s+/u', ' ', $text);
     $text = trim($text);
@@ -310,14 +348,17 @@ function bps_strip_for_prompt($text, $max = 200) {
     return substr($text, 0, $max);
 }
 
-function bps_clean_ai_response($text) {
+/**
+ * @param mixed $text
+ */
+function bps_clean_ai_response($text): string {
     if (!is_string($text)) return '';
     // Reasoning models (DeepSeek-R1, Qwen3, gpt-oss via some gateways) inline their
     // chain of thought as <think>…</think> before the answer. Strip it BEFORE taking the
     // first line, or the "answer" becomes the opening line of the reasoning. An
     // unterminated leading <think> (output cut off mid-thought) holds no answer at all.
     // Some chat templates put the opening tag in the prompt, so only an orphan closing
-    // tag comes back — the answer is whatever follows it.
+    // tag comes back - the answer is whatever follows it.
     $text = preg_replace('#<think(?:ing)?\b[^>]*>.*?</think(?:ing)?>#is', '', $text);
     $text = preg_replace('#^.*</think(?:ing)?>#is', '', (string) $text);
     $text = preg_replace('#^\s*<think(?:ing)?\b[^>]*>.*$#is', '', (string) $text);

@@ -25,8 +25,8 @@ class BPS_Feature_Modules {
         'alexa'     => 'alexaVerifyID',
     ];
 
-    public static function init() {
-        // Verification meta — emit early so it sits at the top of <head>.
+    public static function init(): void {
+        // Verification meta - emit early so it sits at the top of <head>.
         add_action('wp_head', [__CLASS__, 'emit_verification'], 1);
 
         // GA4 snippet
@@ -63,12 +63,12 @@ class BPS_Feature_Modules {
         }
 
         // Archive noindex toggles are applied through core's wp_robots filter in
-        // BPS_Native_Output::robots() — one merged robots tag instead of a second echo.
+        // BPS_Native_Output::robots() - one merged robots tag instead of a second echo.
     }
 
     /* --------- Site verification --------- */
 
-    public static function emit_verification() {
+    public static function emit_verification(): void {
         foreach (self::VERIFY_KEYS as $key => $meta_name) {
             $code = trim((string) get_option('bps_verify_' . $key, ''));
             if ($code === '') continue;
@@ -80,7 +80,7 @@ class BPS_Feature_Modules {
 
     /* --------- GA4 --------- */
 
-    public static function emit_ga4() {
+    public static function emit_ga4(): void {
         $id = trim((string) get_option('bps_ga4_id', ''));
         if (!$id || !preg_match('/^G-[A-Z0-9]{4,}$/i', $id)) return;
         if (get_option('bps_ga4_exclude_admins', '1') === '1' && current_user_can('manage_options')) return;
@@ -101,11 +101,16 @@ class BPS_Feature_Modules {
 
     /* --------- Capitalize titles --------- */
 
+    /**
+     * @param int $post_id
+     * @param string $title
+     * @return mixed
+     */
     public static function capitalize_title($title, $post_id = 0) {
         if (is_admin() || empty($title)) return $title;
         $smalls = ['a','an','and','the','or','but','for','of','in','on','to','at','by','with','from','as','is','it','if','vs','via','per'];
         $words = preg_split('/(\s+)/u', $title, -1, PREG_SPLIT_DELIM_CAPTURE);
-        // Count words only — the split keeps whitespace tokens, which previously meant
+        // Count words only - the split keeps whitespace tokens, which previously meant
         // $is_last never matched and a short final word ("for", "it") stayed lowercase.
         $count = count(array_filter($words, function ($w) { return !preg_match('/^\s*$/u', $w); }));
         $result = [];
@@ -131,20 +136,22 @@ class BPS_Feature_Modules {
 
     /* --------- Strip category base --------- */
 
-    public static function queue_rewrite_flush() {
+    public static function queue_rewrite_flush(): void {
         set_transient('bps_flush_rewrites', 1, MINUTE_IN_SECONDS);
     }
 
-    private static function category_base() {
+    private static function category_base(): string {
         $base = trim((string) get_option('category_base'), '/');
         return $base !== '' ? $base : 'category';
     }
 
     /**
      * One rule set per category slug (with parent path for child categories), so only
-     * real category URLs match — never pages, posts or files.
+     * real category URLs match - never pages, posts or files.
+     * @return mixed[]
+     * @param mixed $rules
      */
-    public static function category_rewrite_rules($rules) {
+    public static function category_rewrite_rules($rules): array {
         global $wp_rewrite;
         $new = [];
         $paged = $wp_rewrite ? $wp_rewrite->pagination_base : 'page';
@@ -164,6 +171,10 @@ class BPS_Feature_Modules {
         return $new;
     }
 
+    /**
+     * @param mixed $vars
+     * @return mixed
+     */
     public static function redirect_old_category_base($vars) {
         if (!empty($vars['bps_category_redirect'])) {
             $path = trim(sanitize_text_field($vars['bps_category_redirect']), '/');
@@ -173,6 +184,12 @@ class BPS_Feature_Modules {
         return $vars;
     }
 
+    /**
+     * @param string $taxonomy
+     * @param \WP_Term $term
+     * @param string $url
+     * @return mixed
+     */
     public static function fix_category_link($url, $term, $taxonomy) {
         if ($taxonomy !== 'category') return $url;
         return preg_replace('#/' . preg_quote(self::category_base(), '#') . '/#', '/', $url, 1);
@@ -180,7 +197,7 @@ class BPS_Feature_Modules {
 
     /* --------- Redirect attachments --------- */
 
-    public static function redirect_attachments() {
+    public static function redirect_attachments(): void {
         if (!is_attachment() || is_admin()) return;
         $post = get_post();
         if (!$post) return;
@@ -190,6 +207,10 @@ class BPS_Feature_Modules {
 
     /* --------- External link attributes --------- */
 
+    /**
+     * @param string $content
+     * @return mixed
+     */
     public static function process_external_links($content) {
         if (!is_singular() || empty($content)) return $content;
         $home_host = wp_parse_url(home_url(), PHP_URL_HOST);

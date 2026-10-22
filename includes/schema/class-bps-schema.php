@@ -10,10 +10,13 @@ if (!defined('ABSPATH')) exit;
  * graph (who publishes the site, which page this is, who wrote it) instead of islands.
  */
 class BPS_Schema {
-    public static function init() {
+    public static function init(): void {
         add_action('wp_head', [__CLASS__, 'output'], 5);
     }
 
+    /**
+     * @return bool
+     */
     public static function should_emit() {
         // Same fail-safe as BPS_Native_Output: don't emit if a third-party SEO plugin
         // is still active in Standalone mode (they'd both add JSON-LD to wp_head).
@@ -22,12 +25,15 @@ class BPS_Schema {
         return $primary instanceof BPS_Native_Adapter;
     }
 
-    /** Post types that get an Article node. */
-    public static function article_types() {
+    /**
+     * Post types that get an Article node.
+     * @return array<mixed>
+     */
+    public static function article_types(): array {
         return (array) apply_filters('bps_schema_article_post_types', ['post']);
     }
 
-    public static function output() {
+    public static function output(): void {
         if (!self::should_emit()) return;
         $graph = [];
 
@@ -83,12 +89,15 @@ class BPS_Schema {
         if (empty($graph)) return;
 
         $payload = ['@context' => 'https://schema.org', '@graph' => $graph];
-        // Default `/` escaping kept intentionally — it prevents a stray "</script>" inside any
+        // Default `/` escaping kept intentionally - it prevents a stray "</script>" inside any
         // string value from breaking out of the script tag. Google/Bing parsers accept "https:\/\/..." fine.
         echo "\n<script type=\"application/ld+json\">" . wp_json_encode($payload, JSON_UNESCAPED_UNICODE) . "</script>\n";
     }
 
-    public static function organization() {
+    /**
+     * @return array<mixed>
+     */
+    public static function organization(): array {
         $name = get_option('bps_org_name', '') ?: get_bloginfo('name');
         $logo = get_option('bps_org_logo', '') ?: get_site_icon_url(512);
         $type = get_option('bps_org_type', 'Organization');
@@ -99,7 +108,7 @@ class BPS_Schema {
             'url'   => home_url('/'),
         ];
         if ($logo) {
-            // `logo` is not a Person property — a personal site uses `image` instead.
+            // `logo` is not a Person property - a personal site uses `image` instead.
             $node[$type === 'Person' ? 'image' : 'logo'] = ['@type' => 'ImageObject', '@id' => home_url('/#logo'), 'url' => $logo, 'contentUrl' => $logo];
         }
         $address = get_option('bps_org_address', '');
@@ -111,7 +120,11 @@ class BPS_Schema {
         return $node;
     }
 
-    public static function website($with_publisher = true) {
+    /**
+     * @param bool $with_publisher
+     * @return array<mixed>
+     */
+    public static function website($with_publisher = true): array {
         $node = [
             '@type'      => 'WebSite',
             '@id'        => home_url('/#website'),
@@ -128,6 +141,12 @@ class BPS_Schema {
         return $node;
     }
 
+    /**
+     * @param bool $has_breadcrumb
+     * @param mixed $image
+     * @param WP_Post $post
+     * @return array<string, mixed>
+     */
     private static function webpage($post, $has_breadcrumb, $image) {
         $url  = get_permalink($post);
         $node = [
@@ -147,6 +166,9 @@ class BPS_Schema {
         return $node;
     }
 
+    /**
+     * @return array<string, array<string, string>|bool|string>
+     */
     private static function collection_page() {
         $url = is_home() && !is_front_page() ? get_permalink((int) get_option('page_for_posts')) : home_url('/');
         $node = [
@@ -162,6 +184,10 @@ class BPS_Schema {
         return $node;
     }
 
+    /**
+     * @param WP_Post $post
+     * @return array<string, mixed>|null
+     */
     private static function primary_image($post) {
         $id = get_post_thumbnail_id($post);
         if (!$id) return null;
@@ -182,6 +208,11 @@ class BPS_Schema {
         return $node;
     }
 
+    /**
+     * @param mixed $image
+     * @param WP_Post|null $post
+     * @return array<string, mixed>|null
+     */
     public static function article($post = null, $image = null) {
         $post = $post ?: get_queried_object();
         if (!$post instanceof WP_Post) return null;
@@ -212,17 +243,27 @@ class BPS_Schema {
         return array_filter($node, function ($v) { return $v !== '' && $v !== null && $v !== []; });
     }
 
-    /** Google truncates headlines past 110 characters. */
-    private static function headline($post) {
+    /**
+     * Google truncates headlines past 110 characters.
+     * @param WP_Post $post
+     */
+    private static function headline($post): string {
         $h = html_entity_decode(get_the_title($post), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         return mb_strlen($h) > 110 ? mb_substr($h, 0, 109) . '…' : $h;
     }
 
-    private static function person_id($user_id) {
+    /**
+     * @param mixed $user_id
+     */
+    private static function person_id($user_id): string {
         return get_author_posts_url($user_id) . '#person';
     }
 
-    /** Author entity: name, profile URL, bio, avatar, job title, and verifiable profiles. */
+    /**
+     * Author entity: name, profile URL, bio, avatar, job title, and verifiable profiles.
+     * @param int $user_id
+     * @return array<string, mixed>|null
+     */
     public static function person($user_id) {
         $user = get_userdata($user_id);
         if (!$user) return null;
@@ -245,12 +286,18 @@ class BPS_Schema {
         return $node;
     }
 
-    private static function w3c($gmt) {
+    /**
+     * @param mixed $gmt
+     */
+    private static function w3c($gmt): string {
         // gmdate over mysql2date: the *_gmt columns are naive UTC strings;
         // mysql2date('c', ...) would stamp them with the site's UTC offset.
         return gmdate('c', strtotime($gmt . ' +0000'));
     }
 
+    /**
+     * @return array<string, list<array<string, bool|int|string|WP_Error>>|string>|null
+     */
     public static function breadcrumb() {
         $post = get_queried_object();
         if (!$post instanceof WP_Post) return null;

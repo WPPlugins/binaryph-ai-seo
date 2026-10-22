@@ -12,7 +12,7 @@ if (!defined('ABSPATH')) exit;
  */
 class BPS_Schema_Extra {
 
-    public static function init() {
+    public static function init(): void {
         add_action('wp_head', [__CLASS__, 'emit_per_post'], 11);
         add_action('wp_head', [__CLASS__, 'emit_localbusiness_locations'], 12);
         add_shortcode('bps_faq', [__CLASS__, 'faq_shortcode']);
@@ -21,7 +21,7 @@ class BPS_Schema_Extra {
         }
     }
 
-    public static function emit_per_post() {
+    public static function emit_per_post(): void {
         if (!is_singular() || is_admin()) return;
         $post_id = get_queried_object_id();
         if (!$post_id) return;
@@ -37,19 +37,26 @@ class BPS_Schema_Extra {
         if (self::on('jobposting')) self::push($blocks, self::jobposting($post_id));
         self::push($blocks, self::custom($post_id));
 
-        // Default `/` escaping kept intentionally — prevents a stray "</script>" inside any
+        // Default `/` escaping kept intentionally - prevents a stray "</script>" inside any
         // user-supplied JSON-LD value (especially the custom block) from breaking out of the tag.
         foreach ($blocks as $b) {
             echo '<script type="application/ld+json">' . wp_json_encode($b, JSON_UNESCAPED_UNICODE) . "</script>\n";
         }
     }
 
-    private static function on($type) {
+    /**
+     * @param string $type
+     */
+    private static function on($type): bool {
         $key = 'bps_schema_' . $type . '_enabled';
         return get_option($key, BPS_Presets::checkbox_default($key)) === '1';
     }
 
-    private static function push(&$blocks, $b) {
+    /**
+     * @param mixed $b
+     * @param mixed $blocks
+     */
+    private static function push(&$blocks, $b): void {
         if (!$b) return;
         if (isset($b[0]) && is_array($b[0])) { foreach ($b as $one) $blocks[] = $one; return; }
         $blocks[] = $b;
@@ -57,8 +64,12 @@ class BPS_Schema_Extra {
 
     /* ---------------- FAQ ---------------- */
 
-    /** Valid [q, a] pairs from the metabox. */
-    public static function faq_items($post_id) {
+    /**
+     * Valid [q, a] pairs from the metabox.
+     * @param mixed $post_id
+     * @return array<mixed>
+     */
+    public static function faq_items($post_id): array {
         $items = get_post_meta($post_id, '_bps_faq_items', true);
         if (!is_array($items)) return [];
         $out = [];
@@ -71,12 +82,14 @@ class BPS_Schema_Extra {
     }
 
     /**
-     * Structured data must describe content visitors can see — FAQ markup for questions
+     * Structured data must describe content visitors can see - FAQ markup for questions
      * that only exist in a meta box is a spam-policy violation. Visible means: the FAQ is
      * auto-displayed, the post contains [bps_faq], or every question already appears in
      * the post body (the author wrote the FAQ into the content themselves).
+     * @param array<mixed>|null $items
+     * @param mixed $post_id
      */
-    public static function faq_visible($post_id, $items = null) {
+    public static function faq_visible($post_id, $items = null): bool {
         $items = $items ?? self::faq_items($post_id);
         if (!$items) return false;
         if (get_option('bps_faq_display', '0') === '1') return true;
@@ -89,11 +102,18 @@ class BPS_Schema_Extra {
         return true;
     }
 
-    private static function normalize_text($text) {
+    /**
+     * @param mixed $text
+     */
+    private static function normalize_text($text): string {
         $text = html_entity_decode(wp_strip_all_tags((string) $text), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         return trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', mb_strtolower($text)));
     }
 
+    /**
+     * @param int $post_id
+     * @return array<string, list<array<string, mixed>>|string>|null
+     */
     public static function faq($post_id) {
         $items = self::faq_items($post_id);
         if (!$items || !self::faq_visible($post_id, $items)) return null;
@@ -108,8 +128,11 @@ class BPS_Schema_Extra {
         return ['@context' => 'https://schema.org', '@type' => 'FAQPage', 'mainEntity' => $entities];
     }
 
-    /** Visible FAQ section — question headings with the answer directly beneath (answer-first). */
-    public static function faq_html($post_id) {
+    /**
+     * Visible FAQ section - question headings with the answer directly beneath (answer-first).
+     * @param mixed $post_id
+     */
+    public static function faq_html($post_id): string {
         $items = self::faq_items($post_id);
         if (!$items) return '';
         $heading = (string) apply_filters('bps_faq_heading', __('Frequently asked questions', 'binaryph-ai-seo'), $post_id);
@@ -121,11 +144,18 @@ class BPS_Schema_Extra {
         return $out . '</section>';
     }
 
+    /**
+     * @return string
+     */
     public static function faq_shortcode() {
         $id = get_the_ID();
         return $id ? self::faq_html($id) : '';
     }
 
+    /**
+     * @param string $content
+     * @return mixed
+     */
     public static function append_faq($content) {
         if (!is_singular() || !in_the_loop() || !is_main_query()) return $content;
         $id = get_the_ID();
@@ -135,6 +165,10 @@ class BPS_Schema_Extra {
 
     /* ---------------- HowTo ---------------- */
 
+    /**
+     * @param int $post_id
+     * @return array<string, mixed>|null
+     */
     public static function howto($post_id) {
         $steps = get_post_meta($post_id, '_bps_howto_steps', true);
         $name  = get_post_meta($post_id, '_bps_howto_name', true) ?: get_the_title($post_id);
@@ -161,10 +195,14 @@ class BPS_Schema_Extra {
 
     /* ---------------- Product (WooCommerce + manual) ---------------- */
 
+    /**
+     * @param int $post_id
+     * @return mixed
+     */
     public static function product($post_id) {
         if (function_exists('wc_get_product') && get_post_type($post_id) === 'product') {
             // WooCommerce core already emits Product JSON-LD on single product
-            // pages via WC_Structured_Data — a second competing Product node
+            // pages via WC_Structured_Data - a second competing Product node
             // gets flagged by Google's rich-result validator. Filter returns
             // false to force our node anyway (e.g. if WC's output was unhooked).
             if (class_exists('WC_Structured_Data') && apply_filters('bps_schema_product_skip_when_wc', true)) {
@@ -191,6 +229,10 @@ class BPS_Schema_Extra {
         return $base;
     }
 
+    /**
+     * @param mixed $post_id
+     * @return array<string, mixed>|null
+     */
     private static function product_from_wc($post_id) {
         $p = wc_get_product($post_id);
         if (!$p) return null;
@@ -202,7 +244,7 @@ class BPS_Schema_Extra {
             'url' => get_permalink($post_id),
         ];
         $img_id = $p->get_image_id();
-        if ($img_id) $base['image'] = wp_get_attachment_image_url($img_id, 'large');
+        if ($img_id) $base['image'] = wp_get_attachment_image_url((int) $img_id, 'large');
         $price = $p->get_price();
         if ($price !== '') {
             $base['offers'] = [
@@ -227,6 +269,10 @@ class BPS_Schema_Extra {
 
     /* ---------------- Recipe ---------------- */
 
+    /**
+     * @param int $post_id
+     * @return array<string, mixed>|null
+     */
     public static function recipe($post_id) {
         $r = get_post_meta($post_id, '_bps_recipe', true);
         if (!is_array($r) || empty($r['name'])) return null;
@@ -235,7 +281,7 @@ class BPS_Schema_Extra {
             'name' => $r['name'],
             'description' => $r['description'] ?? wp_strip_all_tags(get_the_excerpt($post_id)),
             'image' => $r['image'] ?? get_the_post_thumbnail_url($post_id, 'large'),
-            'author' => ['@type' => 'Person', 'name' => get_the_author_meta('display_name', get_post_field('post_author', $post_id))],
+            'author' => ['@type' => 'Person', 'name' => get_the_author_meta('display_name', (int) get_post_field('post_author', $post_id))],
             'datePublished' => get_the_date('c', $post_id),
         ];
         foreach (['prepTime','cookTime','totalTime','recipeYield','recipeCategory','recipeCuisine'] as $k) {
@@ -248,13 +294,17 @@ class BPS_Schema_Extra {
             $out['recipeInstructions'] = array_map(function ($t) { return ['@type' => 'HowToStep', 'text' => trim($t)]; }, array_filter(array_map('trim', $r['steps'])));
         }
         // Drop empty/false values so a recipe post without a featured image doesn't emit
-        // "image": false (Google rejects it) and an empty description/excerpt is omitted —
+        // "image": false (Google rejects it) and an empty description/excerpt is omitted  - 
         // matches the array_filter the event/course/jobposting/product emitters already use.
         return array_filter($out, function ($v) { return $v !== null && $v !== '' && $v !== false; });
     }
 
     /* ---------------- Event ---------------- */
 
+    /**
+     * @param int $post_id
+     * @return array<string, mixed>|null
+     */
     public static function event($post_id) {
         $e = get_post_meta($post_id, '_bps_event', true);
         if (!is_array($e) || empty($e['name']) || empty($e['startDate'])) return null;
@@ -291,6 +341,10 @@ class BPS_Schema_Extra {
 
     /* ---------------- Course ---------------- */
 
+    /**
+     * @param int $post_id
+     * @return array<string, mixed>|null
+     */
     public static function course($post_id) {
         $c = get_post_meta($post_id, '_bps_course', true);
         if (!is_array($c) || empty($c['name'])) return null;
@@ -305,6 +359,10 @@ class BPS_Schema_Extra {
 
     /* ---------------- Job Posting ---------------- */
 
+    /**
+     * @param int $post_id
+     * @return array<string, mixed>|null
+     */
     public static function jobposting($post_id) {
         $j = get_post_meta($post_id, '_bps_jobposting', true);
         if (!is_array($j) || empty($j['title'])) return null;
@@ -348,6 +406,10 @@ class BPS_Schema_Extra {
 
     /* ---------------- Custom JSON-LD ---------------- */
 
+    /**
+     * @param int $post_id
+     * @return array<mixed, mixed>|null
+     */
     public static function custom($post_id) {
         $raw = get_post_meta($post_id, '_bps_custom_jsonld', true);
         if (!$raw) return null;
@@ -358,7 +420,7 @@ class BPS_Schema_Extra {
 
     /* ---------------- LocalBusiness multi-location ---------------- */
 
-    public static function emit_localbusiness_locations() {
+    public static function emit_localbusiness_locations(): void {
         if (is_admin()) return;
         // Honor the same conflict gate as the rest of our schema output. Without this,
         // sites in Standalone mode with a third-party SEO plugin still active would emit
@@ -369,26 +431,32 @@ class BPS_Schema_Extra {
         if (!$locations) return;
         $rows = json_decode($locations, true);
         if (!is_array($rows)) return;
-        foreach ($rows as $loc) {
-            if (empty($loc['name'])) continue;
+        // Each location is its own entity (a stable @id from its position in the list) and a
+        // branch of the site's Organization, linked only when that node is in the graph.
+        $org_in_graph = get_option('bps_schema_org_enabled', '1') === '1';
+        foreach (array_values($rows) as $i => $loc) {
+            if (!is_array($loc) || empty($loc['name'])) continue;
             $node = [
                 '@context' => 'https://schema.org',
                 '@type' => $loc['type'] ?? 'LocalBusiness',
+                '@id' => home_url('/#location-' . ($i + 1)),
                 'name' => $loc['name'],
                 'url' => $loc['url'] ?? home_url(),
             ];
+            if ($org_in_graph) $node['parentOrganization'] = ['@id' => home_url('/#organization')];
             if (!empty($loc['phone'])) $node['telephone'] = $loc['phone'];
             if (!empty($loc['image'])) $node['image'] = $loc['image'];
             if (!empty($loc['priceRange'])) $node['priceRange'] = $loc['priceRange'];
-            if (!empty($loc['address'])) {
-                $node['address'] = [
+            if (!empty($loc['address']) && is_array($loc['address'])) {
+                // Empty parts are left out: an empty string is flagged as an invalid value.
+                $node['address'] = array_filter([
                     '@type' => 'PostalAddress',
-                    'streetAddress' => $loc['address']['streetAddress'] ?? '',
-                    'addressLocality' => $loc['address']['city'] ?? '',
-                    'addressRegion' => $loc['address']['region'] ?? '',
-                    'postalCode' => $loc['address']['postalCode'] ?? '',
-                    'addressCountry' => $loc['address']['country'] ?? '',
-                ];
+                    'streetAddress' => (string) ($loc['address']['streetAddress'] ?? ''),
+                    'addressLocality' => (string) ($loc['address']['city'] ?? ''),
+                    'addressRegion' => (string) ($loc['address']['region'] ?? ''),
+                    'postalCode' => (string) ($loc['address']['postalCode'] ?? ''),
+                    'addressCountry' => (string) ($loc['address']['country'] ?? ''),
+                ], static fn(string $v): bool => $v !== '');
             }
             if (!empty($loc['geo']['lat']) && !empty($loc['geo']['lng'])) {
                 $node['geo'] = ['@type' => 'GeoCoordinates', 'latitude' => $loc['geo']['lat'], 'longitude' => $loc['geo']['lng']];

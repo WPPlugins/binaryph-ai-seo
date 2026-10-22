@@ -17,10 +17,13 @@ class BPS_Sitemap {
     const PER_PAGE   = 1000;
     const TAX_PREFIX = 'tax-';
 
-    /** True once init() decided this plugin serves /sitemap.xml on this request. */
+    /**
+     * True once init() decided this plugin serves /sitemap.xml on this request.
+     * @var bool
+     */
     private static $serving = false;
 
-    public static function init() {
+    public static function init(): void {
         if (get_option('bps_sitemap_enabled', '1') !== '1') return;
 
         // If primary adapter is third-party SEO plugin that handles sitemaps, skip.
@@ -31,7 +34,7 @@ class BPS_Sitemap {
 
         // Native/Override + a third-party SEO plugin still active = duplicate-tag conflict. That
         // plugin owns its sitemap (AIOSEO even serves it at the same /sitemap.xml, which our
-        // top-priority rewrite would otherwise shadow), so defer ours too — mirroring the
+        // top-priority rewrite would otherwise shadow), so defer ours too - mirroring the
         // head-tag fail-safe instead of serving a competing/colliding sitemap.
         if (BPS_Adapter_Factory::has_third_party_conflict()) {
             return;
@@ -40,7 +43,7 @@ class BPS_Sitemap {
         self::$serving = true;
         add_filter('wp_sitemaps_enabled', '__return_false');
         add_action('init', [__CLASS__, 'rewrite']);
-        // Priority 0 — BEFORE core's redirect_canonical (template_redirect @ 10). On sites whose
+        // Priority 0 - BEFORE core's redirect_canonical (template_redirect @ 10). On sites whose
         // permalink structure ends in "/", redirect_canonical 301'd /sitemap.xml to
         // /sitemap.xml/ (and every child sitemap likewise). Google Search Console then showed
         // the index as "Success" with 0 discovered pages because the child sitemaps it lists
@@ -50,7 +53,10 @@ class BPS_Sitemap {
         add_filter('query_vars', function ($v) { $v[] = 'bps_sitemap'; $v[] = 'bps_sitemap_type'; $v[] = 'bps_sitemap_page'; return $v; });
     }
 
-    /** Whether this plugin is the sitemap provider on this site. */
+    /**
+     * Whether this plugin is the sitemap provider on this site.
+     * @return mixed
+     */
     public static function serving() {
         return self::$serving;
     }
@@ -59,6 +65,7 @@ class BPS_Sitemap {
      * Public sitemap index URL for robots.txt / llms.txt / the admin UI: ours when we serve
      * it, core's wp-sitemap.xml when core's is active, '' when a third-party plugin owns it
      * (that plugin advertises its own sitemap in robots.txt).
+     * @return string
      */
     public static function url() {
         if (self::$serving) return home_url('/sitemap.xml');
@@ -71,11 +78,15 @@ class BPS_Sitemap {
         return '';
     }
 
+    /**
+     * @param mixed $redirect_url
+     * @return mixed
+     */
     public static function no_canonical_redirect($redirect_url) {
         return get_query_var('bps_sitemap') ? false : $redirect_url;
     }
 
-    public static function rewrite() {
+    public static function rewrite(): void {
         // Trailing slash tolerated: anyone who already submitted the redirected
         // /sitemap.xml/ form to Search Console keeps getting a 200.
         add_rewrite_rule('^sitemap\.xml/?$', 'index.php?bps_sitemap=index', 'top');
@@ -86,7 +97,7 @@ class BPS_Sitemap {
         add_rewrite_rule('^sitemap-([a-z0-9_-]+)-(\d+)\.xml/?$', 'index.php?bps_sitemap=feed&bps_sitemap_type=$matches[1]&bps_sitemap_page=$matches[2]', 'top');
     }
 
-    public static function maybe_serve() {
+    public static function maybe_serve(): void {
         $kind = get_query_var('bps_sitemap');
         if (!$kind) return;
 
@@ -119,7 +130,10 @@ class BPS_Sitemap {
         exit;
     }
 
-    private static function send_headers($content_type) {
+    /**
+     * @param string $content_type
+     */
+    private static function send_headers($content_type): void {
         status_header(200);
         nocache_headers();
         header('Content-Type: ' . $content_type . '; charset=' . get_option('blog_charset'));
@@ -127,6 +141,11 @@ class BPS_Sitemap {
         header('X-Robots-Tag: noindex, follow', true);
     }
 
+    /**
+     * @param int $page
+     * @param string $type
+     * @return bool
+     */
     private static function valid_feed($type, $page) {
         if (strpos($type, self::TAX_PREFIX) === 0) {
             $tax = substr($type, strlen(self::TAX_PREFIX));
@@ -137,19 +156,25 @@ class BPS_Sitemap {
         return $page <= max(1, (int) ceil(self::count($type) / self::per_page()));
     }
 
-    public static function per_page() {
+    public static function per_page(): int {
         $n = (int) apply_filters('bps_sitemap_per_page', self::PER_PAGE);
         return min(50000, max(1, $n));
     }
 
-    public static function types() {
+    /**
+     * @return array<mixed>
+     */
+    public static function types(): array {
         // Every public post type except attachments (attachment pages are thin and are
-        // usually redirected to their parent — see bps_redirect_attachments).
+        // usually redirected to their parent - see bps_redirect_attachments).
         $types = array_values(array_diff(get_post_types(['public' => true], 'names'), ['attachment']));
         return array_values(array_unique(array_filter((array) apply_filters('bps_sitemap_post_types', $types), 'post_type_exists')));
     }
 
-    public static function taxonomies() {
+    /**
+     * @return array<mixed>
+     */
+    public static function taxonomies(): array {
         $taxes = array_values(array_diff(get_taxonomies(['public' => true, 'rewrite' => true], 'names'), ['post_format']));
         $taxes = array_filter((array) apply_filters('bps_sitemap_taxonomies', $taxes), function ($t) {
             // The URL scheme routes on [a-z0-9_-]; anything else could never be fetched.
@@ -158,7 +183,7 @@ class BPS_Sitemap {
         return array_values(array_unique($taxes));
     }
 
-    private static function render_index() {
+    private static function render_index(): void {
         // Cached 1h (busted on publish/delete/term edits below): crawlers hit the index
         // constantly and the uncached build runs a count + MAX() per post type per hit.
         $cached = get_transient('bps_sitemap_index');
@@ -194,20 +219,28 @@ class BPS_Sitemap {
         echo $out; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- XML built above from escaped parts.
     }
 
-    private static function sitemap_entry($url, $lastmod) {
+    /**
+     * @param mixed $lastmod
+     * @param string $url
+     */
+    private static function sitemap_entry($url, $lastmod): string {
         return '<sitemap><loc>' . esc_url($url) . '</loc>' . ($lastmod ? '<lastmod>' . esc_html($lastmod) . '</lastmod>' : '') . "</sitemap>\n";
     }
 
-    private static function xml_head() {
+    private static function xml_head(): string {
         return '<?xml version="1.0" encoding="UTF-8"?>' . "\n"
             . '<?xml-stylesheet type="text/xsl" href="' . esc_url(home_url('/sitemap.xsl')) . '"?>' . "\n";
     }
 
-    private static function home_is_post_list() {
+    private static function home_is_post_list(): bool {
         return get_option('show_on_front') !== 'page' || !(int) get_option('page_on_front');
     }
 
-    private static function render_feed($type, $page) {
+    /**
+     * @param int $page
+     * @param string $type
+     */
+    private static function render_feed($type, $page): void {
         $per_page = self::per_page();
         // base_query_args() sets fields=ids for the count path; we need full post objects
         // here to read post_modified_gmt without an extra SELECT per row.
@@ -242,7 +275,11 @@ class BPS_Sitemap {
         echo '</urlset>';
     }
 
-    private static function render_terms($tax, $page) {
+    /**
+     * @param int $page
+     * @param string $tax
+     */
+    private static function render_terms($tax, $page): void {
         $per_page = self::per_page();
         $terms = get_terms(array_merge(self::term_query_args($tax), [
             'number'  => $per_page,
@@ -262,7 +299,12 @@ class BPS_Sitemap {
         echo '</urlset>';
     }
 
-    private static function url_entry($loc, $lastmod, $images) {
+    /**
+     * @param array<mixed> $images
+     * @param mixed $lastmod
+     * @param string|bool $loc
+     */
+    private static function url_entry($loc, $lastmod, $images): string {
         $out = '<url><loc>' . esc_url($loc) . '</loc>';
         if ($lastmod) $out .= '<lastmod>' . esc_html($lastmod) . '</lastmod>';
         foreach (array_unique(array_filter($images)) as $img) {
@@ -274,9 +316,10 @@ class BPS_Sitemap {
     /**
      * Format a MySQL GMT datetime as W3C/ISO-8601. mysql2date('c', $gmt) would
      * interpret the naive GMT string as site-local time and stamp it with the
-     * site's UTC offset — every timestamp wrong by the offset on non-UTC sites.
+     * site's UTC offset - every timestamp wrong by the offset on non-UTC sites.
+     * @param mixed $gmt
      */
-    private static function gmt_to_w3c($gmt) {
+    private static function gmt_to_w3c($gmt): string {
         if (!$gmt || $gmt === '0000-00-00 00:00:00') return '';
         $ts = strtotime($gmt . ' +0000');
         return $ts ? gmdate('c', $ts) : '';
@@ -286,11 +329,13 @@ class BPS_Sitemap {
      * Shared query for both `count()` and `render_feed()`. Filters out password-protected
      * posts and any post flagged noindex via the BinaryPH or Yoast meta. Count and feed
      * must agree or the index advertises pages the feed doesn't have.
+     * @param mixed $type
+     * @return array<mixed>
      */
-    private static function base_query_args($type) {
+    private static function base_query_args($type): array {
         // For each noindex meta key, include posts that EITHER don't have it OR have it set
         // to anything but '1'. Using compare='!=' alone would silently exclude every post
-        // without that meta — i.e. all fresh content.
+        // without that meta - i.e. all fresh content.
         return [
             'post_type'           => $type,
             'post_status'         => 'publish',
@@ -314,8 +359,12 @@ class BPS_Sitemap {
         ];
     }
 
-    /** Non-empty terms not flagged noindex via the term SEO box. */
-    private static function term_query_args($tax) {
+    /**
+     * Non-empty terms not flagged noindex via the term SEO box.
+     * @param mixed $tax
+     * @return array<mixed>
+     */
+    private static function term_query_args($tax): array {
         return [
             'taxonomy'   => $tax,
             'hide_empty' => true,
@@ -328,7 +377,10 @@ class BPS_Sitemap {
         ];
     }
 
-    private static function count($type) {
+    /**
+     * @param mixed $type
+     */
+    private static function count($type): int {
         $q = new WP_Query(array_merge(self::base_query_args($type), [
             'posts_per_page' => 1,
             'fields'         => 'ids',
@@ -336,20 +388,36 @@ class BPS_Sitemap {
         return (int) $q->found_posts;
     }
 
-    private static function count_terms($tax) {
+    /**
+     * @param mixed $tax
+     */
+    private static function count_terms($tax): int {
         $n = get_terms(array_merge(self::term_query_args($tax), ['fields' => 'count']));
         return is_wp_error($n) ? 0 : (int) $n;
     }
 
-    private static function last_modified($type) {
-        global $wpdb;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- per-request aggregate; the index that calls it is cached.
-        $r = $wpdb->get_var($wpdb->prepare("SELECT MAX(post_modified_gmt) FROM {$wpdb->posts} WHERE post_type = %s AND post_status = 'publish'", $type));
-        return $r ? self::gmt_to_w3c($r) : '';
+    /**
+     * Newest modification among the URLs the feed actually lists: the same filters as the
+     * feed (no password, not noindex), so an edit to an excluded post never moves the
+     * index's lastmod. An honest lastmod is the only kind crawlers keep trusting.
+     *
+     * @param mixed $type
+     */
+    private static function last_modified($type): string {
+        $ids = get_posts(array_merge(self::base_query_args($type), [
+            'posts_per_page'         => 1,
+            'orderby'                => 'modified',
+            'order'                  => 'DESC',
+            'no_found_rows'          => true,
+            'update_post_term_cache' => false,
+        ]));
+        if (empty($ids)) return '';
+        $post = get_post((int) $ids[0]);
+        return $post ? self::gmt_to_w3c($post->post_modified_gmt) : '';
     }
 
     /** Minimal XSL so a sitemap opened in a browser is a readable table instead of raw XML. */
-    private static function stylesheet() {
+    private static function stylesheet(): string {
         $title = esc_html__('XML Sitemap', 'binaryph-ai-seo');
         $intro = esc_html__('This sitemap is generated by BinaryPH AI SEO for search engines and AI crawlers.', 'binaryph-ai-seo');
         $col_url = esc_html__('URL', 'binaryph-ai-seo');
@@ -381,12 +449,12 @@ class BPS_Sitemap {
 XSL;
     }
 
-    public static function flush_rules() {
+    public static function flush_rules(): void {
         self::rewrite();
         flush_rewrite_rules(false);
     }
 
-    public static function bust_cache() {
+    public static function bust_cache(): void {
         delete_transient('bps_sitemap_index');
     }
 }

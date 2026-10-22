@@ -5,7 +5,12 @@ if (!defined('ABSPATH')) exit;
 
 class BPS_Admin_UI {
 
-    public static function help_card($page_id, $heading, $body) {
+    /**
+     * @param string $body
+     * @param string $heading
+     * @param string $page_id
+     */
+    public static function help_card($page_id, $heading, $body): void {
         $dismissed = get_user_meta(get_current_user_id(), 'bps_dismissed_help_' . $page_id, true);
         if ($dismissed) return;
         echo '<div class="bps-help-card" data-page="' . esc_attr($page_id) . '" role="region" aria-label="' . esc_attr__('Why this matters', 'binaryph-ai-seo') . '">';
@@ -19,8 +24,10 @@ class BPS_Admin_UI {
      * Render the page header. $actions_html is intentionally raw HTML composed by
      * callers (links/buttons that include their own escaping). Filtered through
      * wp_kses_post() before output as a defense-in-depth guard.
+     * @param string $actions_html
+     * @param string $title
      */
-    public static function page_header($title, $actions_html = '') {
+    public static function page_header($title, $actions_html = ''): void {
         // Custom admin.php?page= screens never auto-print $wp_settings_errors
         // (core only does that on options pages), so flush our queued
         // save/error notices here where every plugin page renders its header.
@@ -33,16 +40,36 @@ class BPS_Admin_UI {
         echo '</div>';
     }
 
-    public static function tip($text) {
+    /**
+     * @param string $text
+     */
+    public static function tip($text): void {
         echo '<span class="bps-help-tip" tabindex="0" role="img" aria-label="' . esc_attr($text) . '" title="' . esc_attr($text) . '">?</span>';
+    }
+
+    /**
+     * Show/hide toggle for a secret field (an API key). The field always renders hidden;
+     * core.js flips its type while the toggle is pressed and never stores that state.
+     */
+    public static function secret_toggle(string $input_id): void {
+        printf(
+            '<button type="button" class="bps-btn bps-secret-toggle" aria-controls="%1$s" aria-pressed="false" aria-label="%2$s" data-label-show="%2$s" data-label-hide="%3$s"><span class="dashicons dashicons-visibility" aria-hidden="true"></span></button>',
+            esc_attr($input_id),
+            esc_attr__('Show key', 'binaryph-ai-seo'),
+            esc_attr__('Hide key', 'binaryph-ai-seo')
+        );
     }
 
     /**
      * Render an empty-state block. $icon_svg and $cta_html are intentionally raw HTML
      * (inline SVG and link/button markup composed by callers). Both run through
      * wp_kses() with a small allowed-tag set as defense-in-depth.
+     * @param string $body
+     * @param string $cta_html
+     * @param string $heading
+     * @param string $icon_svg
      */
-    public static function empty_state($icon_svg, $heading, $body, $cta_html = '') {
+    public static function empty_state($icon_svg, $heading, $body, $cta_html = ''): void {
         $svg_allowed = [
             'svg'    => ['width' => true, 'height' => true, 'viewbox' => true, 'fill' => true, 'stroke' => true, 'xmlns' => true, 'aria-hidden' => true],
             'circle' => ['cx' => true, 'cy' => true, 'r' => true, 'fill' => true, 'stroke' => true, 'stroke-width' => true],
@@ -58,12 +85,19 @@ class BPS_Admin_UI {
         echo '</div>';
     }
 
-    public static function show_advanced() {
+    public static function show_advanced(): bool {
         return get_option('bps_show_advanced_settings', '0') === '1';
     }
 
-    /** Render a styled toggle switch tied to a checkbox <input>. */
-    public static function switch_input($name, $checked, $label = '', $desc = '', $aria_label = '') {
+    /**
+     * Render a styled toggle switch tied to a checkbox <input>.
+     * @param string $aria_label
+     * @param bool $checked
+     * @param string $desc
+     * @param string $label
+     * @param string $name
+     */
+    public static function switch_input($name, $checked, $label = '', $desc = '', $aria_label = ''): void {
         ?>
         <label class="bps-switch">
             <input type="checkbox" name="<?php echo esc_attr($name); ?>" value="1" <?php checked($checked); ?><?php if ($aria_label !== ''): ?> aria-label="<?php echo esc_attr($aria_label); ?>"<?php endif; ?>>
@@ -81,8 +115,13 @@ class BPS_Admin_UI {
     /**
      * Render a feature card with an icon, label/description and a switch toggle.
      * $icon is a short literal string (emoji or single character), no HTML.
+     * @param bool $checked
+     * @param string $desc
+     * @param string $icon
+     * @param string $name
+     * @param string $title
      */
-    public static function feature_card($icon, $title, $desc, $name, $checked) {
+    public static function feature_card($icon, $title, $desc, $name, $checked): void {
         ?>
         <div class="bps-feature-card">
             <div class="bps-feature-head">

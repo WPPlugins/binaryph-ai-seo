@@ -1,5 +1,5 @@
 /* Audit page: filter toolbar + colour-coded field/source pills.
- * Colours mirror the URL-category pill scheme in core.css — blue = content fields,
+ * Colours mirror the URL-category pill scheme in core.css - blue = content fields,
  * amber = image alt, purple = structural (canonical/noindex/slug); sources tint by
  * origin so a scan distinguishes automation writes from human ones at a glance. */
 

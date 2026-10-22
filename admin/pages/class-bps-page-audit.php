@@ -4,11 +4,11 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Page_Audit {
-    /** Whitelists for the filter dropdowns — must match every BPS_Audit_Logger::log() caller. */
+    /** Whitelists for the filter dropdowns - must match every BPS_Audit_Logger::log() caller. */
     const FIELDS  = ['focus_kw', 'meta_desc', 'seo_title', 'canonical', 'noindex', 'slug', 'image_alt'];
     const SOURCES = ['manual', 'metabox', 'optimizer', 'cron', 'catchup', 'first_run', 'bulk', 'bulk-edit', 'media-bulk', 'staged-apply'];
 
-    public static function render() {
+    public static function render(): void {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
         $total = BPS_Audit_Logger::count();
         $usage = self::ai_usage_summary();
@@ -84,7 +84,7 @@ class BPS_Page_Audit {
                         __('No changes recorded yet', 'binaryph-ai-seo'),
                         get_option('bps_audit_log_enabled', '1') === '1'
                             ? __('Run the optimizer or apply a suggestion to see entries here.', 'binaryph-ai-seo')
-                            : __('The audit log is turned off — enable it in Settings → Advanced to start recording changes.', 'binaryph-ai-seo'),
+                            : __('The audit log is turned off: enable it in Settings → Advanced to start recording changes.', 'binaryph-ai-seo'),
                         '<a class="bps-btn bps-btn-primary" href="' . esc_url(admin_url('admin.php?page=binaryph-seo')) . '">' . esc_html__('Go to dashboard', 'binaryph-ai-seo') . '</a>'
                     ); ?>
                 </div>
@@ -146,25 +146,32 @@ class BPS_Page_Audit {
         <?php
     }
 
-    /** Per-provider AI usage over the last 30 days (calls / cost / failures / last used). */
-    private static function provider_breakdown() {
+    /**
+     * Per-provider AI usage over the last 30 days (calls / cost / failures / last used).
+     * @return array<mixed>
+     */
+    private static function provider_breakdown(): array {
         global $wpdb;
         $table = $wpdb->prefix . 'bps_ai_calls';
         $thirty_days = wp_date('Y-m-d 00:00:00', strtotime('-30 days'));
-        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         return (array) $wpdb->get_results($wpdb->prepare(
             "SELECT provider,
                     COUNT(*) AS calls,
                     COALESCE(SUM(est_cost_cents),0) AS cost,
                     COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS failures,
                     MAX(created_at) AS last_used
-             FROM $table WHERE created_at >= %s
+             FROM %i WHERE created_at >= %s
              GROUP BY provider ORDER BY calls DESC",
+            $table,
             $thirty_days
         ));
     }
 
-    private static function ai_usage_summary() {
+    /**
+     * @return array<mixed>
+     */
+    private static function ai_usage_summary(): array {
         global $wpdb;
         // $table is $wpdb->prefix + 'bps_ai_calls' (custom table, hard-coded suffix); safe-by-construction.
         $table = $wpdb->prefix . 'bps_ai_calls';
@@ -184,14 +191,14 @@ class BPS_Page_Audit {
             "SELECT COALESCE(SUM(est_cost_cents),0) FROM $table WHERE created_at >= %s",
             $month_start
         ));
-        // phpcs:enable
+        // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
 
         $calls = (int) ($row->calls ?? 0);
         return [
             'calls_30d'  => $calls,
             'cost_30d'   => (float) ($row->cost ?? 0),
             'cost_month' => $month_cost,
-            'fail_rate'  => $calls > 0 ? ((int)($row->failures ?? 0) / $calls) : 0.0,
+            'fail_rate'  => $calls > 0 ? ((int) ($row->failures ?? 0) / $calls) : 0.0,
         ];
     }
 }

@@ -4,13 +4,16 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 /**
- * Thin AI feature helpers — build prompts and dispatch through bps_call_ai().
+ * Thin AI feature helpers - build prompts and dispatch through bps_call_ai().
  * All features here run on the user's own AI account via the provider configured
  * under Settings → AI & Search.
  */
 class BPS_AI_Helpers {
 
-    /** Returns true if at least one provider is configured. */
+    /**
+     * Returns true if at least one provider is configured.
+     * @return mixed
+     */
     public static function has_provider() {
         return function_exists('bps_has_any_provider_configured') ? bps_has_any_provider_configured() : true;
     }
@@ -21,9 +24,12 @@ class BPS_AI_Helpers {
      * existed, so every helper-based AI feature (FAQ, slug, readability, orphan
      * AI suggestions) silently failed both inline and in cron. The $max_tokens
      * arg is kept in the signature for source-compat with older callers but is
-     * unused — bps_call_ai handles provider-specific limits internally.
+     * unused - bps_call_ai handles provider-specific limits internally.
+     * @param int $max_tokens
+     * @param array<mixed> $opts
+     * @param string $prompt
      */
-    private static function call($prompt, $max_tokens = 600, array $opts = []) {
+    private static function call($prompt, $max_tokens = 600, array $opts = []): string {
         unset($max_tokens);
         if (function_exists('bps_call_ai')) {
             // Null platform = the load balancer picks per call. Pinning to
@@ -34,6 +40,10 @@ class BPS_AI_Helpers {
         return '';
     }
 
+    /**
+     * @param mixed $post_id
+     * @return string
+     */
     private static function content_for($post_id) {
         $post = get_post($post_id);
         if (!$post) return '';
@@ -46,7 +56,11 @@ class BPS_AI_Helpers {
 
     /* -------- FAQ extraction (returns array of {q, a}) -------- */
 
-    public static function extract_faq($post_id) {
+    /**
+     * @param int $post_id
+     * @return array<mixed>
+     */
+    public static function extract_faq($post_id): array {
         $body = self::content_for($post_id);
         if ($body === '') return [];
 
@@ -72,6 +86,10 @@ class BPS_AI_Helpers {
 
     /* -------- Slug optimizer -------- */
 
+    /**
+     * @param int $post_id
+     * @return string|null
+     */
     public static function optimize_slug($post_id) {
         $post = get_post($post_id);
         if (!$post) return '';
@@ -80,7 +98,7 @@ class BPS_AI_Helpers {
 
         $prompt = "Suggest the BEST URL slug for this post. Rules: lowercase, hyphen-separated, 3-7 words, " .
             "no stop words (the, and, is, of), include the focus keyword if relevant, no special characters. " .
-            "Return ONLY the slug — no quotes, no explanation.\n\n" .
+            "Return ONLY the slug: no quotes, no explanation.\n\n" .
             "Title: $title\nFocus keyword: $kw";
 
         $raw = self::call($prompt, 60);
@@ -94,11 +112,16 @@ class BPS_AI_Helpers {
 
     /* -------- Readability scoring -------- */
 
+    /**
+     * @param mixed $mode
+     * @param int $post_id
+     * @return array<string, mixed>|null
+     */
     public static function readability($post_id, $mode = 'ai') {
         $body = self::content_for($post_id);
         if ($body === '') return null;
 
-        // Flesch is pure math — no provider needed.
+        // Flesch is pure math - no provider needed.
         $score = self::flesch_score($body);
 
         if ($mode !== 'ai') {
@@ -122,7 +145,10 @@ class BPS_AI_Helpers {
         return ['score' => $score, 'tips' => self::heuristic_tips($body), 'flesch' => $score];
     }
 
-    public static function flesch_score($text) {
+    /**
+     * @param mixed $text
+     */
+    public static function flesch_score($text): int {
         $text = preg_replace('/\s+/', ' ', wp_strip_all_tags($text));
         $sentences = max(1, preg_match_all('/[.!?]+(\s|$)/u', $text));
         $words_arr = preg_split('/\s+/', trim($text));
@@ -135,6 +161,10 @@ class BPS_AI_Helpers {
         return (int) round(max(0, min(100, $score)));
     }
 
+    /**
+     * @param mixed $text
+     * @return list<string>
+     */
     private static function heuristic_tips($text) {
         $tips = [];
         if (substr_count($text, '. ') < 5) $tips[] = 'Use shorter sentences.';
@@ -147,7 +177,13 @@ class BPS_AI_Helpers {
 
     /* -------- Internal-link suggestions -------- */
 
-    public static function internal_link_suggestions($post_id, $candidates_limit = 30, array $opts = []) {
+    /**
+     * @param int $candidates_limit
+     * @param array<string, int> $opts
+     * @param int $post_id
+     * @return array<mixed>
+     */
+    public static function internal_link_suggestions($post_id, $candidates_limit = 30, array $opts = []): array {
         $post = get_post($post_id);
         if (!$post) return [];
 
@@ -190,7 +226,7 @@ class BPS_AI_Helpers {
         $raw = self::call($prompt, 700, array_merge($opts, ['raw' => true]));
         $json = $raw ? self::extract_json($raw) : null;
         if (!is_array($json) || empty($json['links'])) return [];
-        // Only accept IDs that were actually in the candidate list — models sometimes
+        // Only accept IDs that were actually in the candidate list - models sometimes
         // hallucinate IDs, and an invented ID would flow into ensure_targets and write
         // autolink meta onto a nonexistent (or arbitrary) post. Candidate titles are
         // authoritative; the AI copy of the title is ignored.
@@ -217,10 +253,12 @@ class BPS_AI_Helpers {
 
     /**
      * Best-effort FAQ extraction without AI: finds heading-tag elements that look like questions
-     * (end in '?') and uses the following paragraph(s) as the answer. Quality varies — tells the
+     * (end in '?') and uses the following paragraph(s) as the answer. Quality varies - tells the
      * user clearly when nothing useful was found.
+     * @param int $post_id
+     * @return array<mixed>
      */
-    public static function extract_faq_heuristic($post_id) {
+    public static function extract_faq_heuristic($post_id): array {
         $post = get_post($post_id);
         if (!$post || $post->post_content === '') return [];
         $html = $post->post_content;
@@ -247,6 +285,8 @@ class BPS_AI_Helpers {
 
     /**
      * Heuristic slug: title → sanitize_title → trim short stop-prefix words. No AI, no API key.
+     * @param int $post_id
+     * @return string
      */
     public static function optimize_slug_heuristic($post_id) {
         $post = get_post($post_id);
@@ -255,7 +295,7 @@ class BPS_AI_Helpers {
         $source = $kw !== '' ? $kw : $post->post_title;
         $slug = sanitize_title($source);
         if ($slug === '') return '';
-        // Drop stop words for a tighter slug — but if EVERY word was a stopword we keep the
+        // Drop stop words for a tighter slug - but if EVERY word was a stopword we keep the
         // sanitized original so the slug is at least valid (better than returning the post ID).
         $stop = ['the','a','an','and','or','of','to','in','on','for','with','by','at','from','as'];
         $parts = array_values(array_filter(explode('-', $slug), function ($w) use ($stop) {
@@ -264,12 +304,16 @@ class BPS_AI_Helpers {
         if (!empty($parts)) {
             $slug = implode('-', array_slice($parts, 0, 7));
         }
-        // else: keep $slug = sanitize_title($source) — the all-stopwords fallback.
+        // else: keep $slug = sanitize_title($source) - the all-stopwords fallback.
         return $slug;
     }
 
     /* -------- Helpers -------- */
 
+    /**
+     * @param string $raw
+     * @return array<mixed>|null
+     */
     private static function extract_json($raw) {
         $raw = trim($raw);
         if ($raw === '') return null;

@@ -6,10 +6,16 @@
 
     var state = { field: '', source: '', search: '', page: 1, per_page: 20, total: 0, pages: 0 };
 
+    /**
+     * @param {string | null} s
+     */
     function escapeHtml(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; });
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (/** @type {string} */ c) { return /** @type {Record<string, string>} */ ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; });
     }
 
+    /**
+     * @param {{ edit_link: any; title: any; source: any; dryrun: any; when: any; when_rel: string; field: any; old_excerpt: any; new_excerpt: any; }} item
+     */
     function rowTpl(item) {
         var itemCell = item.edit_link
             ? '<a href="' + escapeHtml(item.edit_link) + '">' + escapeHtml(item.title) + '</a>'
@@ -27,11 +33,11 @@
     }
 
     // Monotonic token: overlapping requests (fast filter clicks + a slow search) can
-    // resolve out of order — only the latest request may paint the table.
+    // resolve out of order - only the latest request may paint the table.
     var loadSeq = 0;
 
     function load() {
-        var tbody = document.getElementById('bps-audit-rows');
+        var tbody = /** @type {HTMLElement} */ (document.getElementById('bps-audit-rows'));
         var table = document.getElementById('bps-audit-table');
         if (!tbody) return;
         var mySeq = ++loadSeq;
@@ -56,8 +62,8 @@
                     var maxPages = Math.max(1, state.pages);
                     var pgLabel = (i18n.audit_pagination_label || i18n.pagination_label || '%total% entries · page %page% of %pages%')
                         .replace('%total%', res.total)
-                        .replace('%page%', state.page)
-                        .replace('%pages%', maxPages);
+                        .replace('%page%', String(state.page))
+                        .replace('%pages%', String(maxPages));
                     pg.innerHTML = '<button type="button" class="bps-btn" id="bps-audit-prev" aria-label="' + escapeHtml(i18n.prev_page || 'Previous page') + '"' + (state.page <= 1 ? ' disabled' : '') + '>&lsaquo;</button> '
                         + '<span>' + escapeHtml(pgLabel) + '</span> '
                         + '<button type="button" class="bps-btn" id="bps-audit-next" aria-label="' + escapeHtml(i18n.next_page || 'Next page') + '"' + (state.page >= maxPages ? ' disabled' : '') + '>&rsaquo;</button>';
@@ -74,7 +80,7 @@
 
     function clearLog() {
         var body = document.createElement('div');
-        body.innerHTML = '<p>' + escapeHtml(i18n.clear_log_body || 'Delete audit entries permanently? AI usage statistics are kept — only the change log is cleared.') + '</p>'
+        body.innerHTML = '<p>' + escapeHtml(i18n.clear_log_body || 'Delete audit entries permanently? AI usage statistics are kept: only the change log is cleared.') + '</p>'
             + '<p><label>' + escapeHtml(i18n.clear_log_scope || 'What to delete') + ' '
             + '<select id="bps-audit-clear-days">'
             + '<option value="90">' + escapeHtml(i18n.clear_90 || 'Entries older than 90 days') + '</option>'
@@ -87,18 +93,18 @@
             okLabel: i18n.clear_log || 'Clear log',
             cancelLabel: i18n.cancel || 'Cancel',
             onOk: function (close) {
-                var sel = document.getElementById('bps-audit-clear-days');
+                var sel = /** @type {HTMLInputElement} */ (document.getElementById('bps-audit-clear-days'));
                 var days = sel ? parseInt(sel.value, 10) : 90;
                 BPS.rest('/audit/clear', { method: 'POST', data: { days: days } })
                     .then(function (r) {
-                        // The server deletes in bounded batches (20s budget) — a huge
+                        // The server deletes in bounded batches (20s budget) - a huge
                         // table can leave matching rows behind; say so instead of
                         // claiming success and confusing the user when rows remain.
                         var moreLeft = days === 0 && r.remaining > 0;
                         if (moreLeft) {
-                            BPS.toast((i18n.cleared_partial || '%d entries deleted — %r remain. Run Clear log again to continue.').replace('%d', r.deleted).replace('%r', r.remaining), 'info', 7000);
+                            BPS.toast((i18n.cleared_partial || '%d entries deleted: %r remain. Run Clear log again to continue.').replace('%d', String(r.deleted)).replace('%r', String(r.remaining)), 'info', 7000);
                         } else {
-                            BPS.toast((i18n.cleared_n || '%d entries deleted.').replace('%d', r.deleted), 'success');
+                            BPS.toast((i18n.cleared_n || '%d entries deleted.').replace('%d', String(r.deleted)), 'success');
                         }
                         state.page = 1;
                         load();
@@ -110,23 +116,27 @@
     }
 
     document.addEventListener('change', function (e) {
-        if (e.target.id === 'bps-audit-field') { state.field = e.target.value; state.page = 1; load(); }
-        if (e.target.id === 'bps-audit-source') { state.source = e.target.value; state.page = 1; load(); }
-        if (e.target.id === 'bps-audit-per-page') { state.per_page = parseInt(e.target.value, 10) || 20; state.page = 1; load(); }
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-audit-field') { state.field = /** @type {HTMLInputElement} */ (e.target).value; state.page = 1; load(); }
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-audit-source') { state.source = /** @type {HTMLInputElement} */ (e.target).value; state.page = 1; load(); }
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-audit-per-page') { state.per_page = parseInt(/** @type {HTMLInputElement} */ (e.target).value, 10) || 20; state.page = 1; load(); }
     });
 
-    var searchTimer = null;
+    /**
+     * @type {number | null | undefined}
+     */
+    /** @type {number | undefined} */
+    var searchTimer;
     document.addEventListener('input', function (e) {
-        if (e.target.id === 'bps-audit-search') {
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-audit-search') {
             clearTimeout(searchTimer);
-            searchTimer = setTimeout(function () { state.search = e.target.value; state.page = 1; load(); }, 300);
+            searchTimer = setTimeout(function () { state.search = /** @type {HTMLInputElement} */ (e.target).value; state.page = 1; load(); }, 300);
         }
     });
 
     document.addEventListener('click', function (e) {
-        if (e.target.id === 'bps-audit-prev' && state.page > 1) { state.page--; load(); }
-        if (e.target.id === 'bps-audit-next' && state.page < state.pages) { state.page++; load(); }
-        if (e.target.id === 'bps-audit-clear') clearLog();
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-audit-prev' && state.page > 1) { state.page--; load(); }
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-audit-next' && state.page < state.pages) { state.page++; load(); }
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-audit-clear') clearLog();
     });
 
     if (document.getElementById('bps-audit-rows')) load();

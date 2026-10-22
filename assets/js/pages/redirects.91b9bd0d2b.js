@@ -5,16 +5,16 @@
     var i18n = (window.bpsCore && window.bpsCore.i18n) || {};
 
     document.addEventListener('click', function (e) {
-        var btn = e.target.closest('.bps-redirect-quick');
+        var btn = /** @type {HTMLElement} */ (/** @type {HTMLElement} */ (e.target).closest('.bps-redirect-quick'));
         if (!btn) return;
-        var src = document.getElementById('bps_red_source');
-        var tgt = document.getElementById('bps_red_target');
-        var mt  = document.getElementById('bps_red_match_type');
-        var ic  = document.getElementById('bps_red_ignore_case');
+        var src = /** @type {HTMLInputElement} */ (document.getElementById('bps_red_source'));
+        var tgt = /** @type {HTMLInputElement} */ (document.getElementById('bps_red_target'));
+        var mt  = /** @type {HTMLInputElement} */ (document.getElementById('bps_red_match_type'));
+        var ic  = /** @type {HTMLInputElement} */ (document.getElementById('bps_red_ignore_case'));
         src.value = btn.dataset.source || '';
         // 404 fixes are always exact-match. If the user previously set match_type to
         // 'contains' or similar and didn't reset it, clicking "Redirect to suggestion"
-        // would store a contains rule with the 404 URL as a substring — almost certainly
+        // would store a contains rule with the 404 URL as a substring - almost certainly
         // not what they intended. Force exact + no ignore_case for the safe default.
         if (mt) {
             mt.value = 'exact';
@@ -40,14 +40,23 @@
     // the checked rows. Every redirect is an explicit user decision.
     //
     // 404 noise cleanup: deletes existing log rows whose URL matches a bot-scan
-    // pattern. Never creates redirects — pure cleanup.
+    // pattern. Never creates redirects - pure cleanup.
     var statusEl = document.getElementById('bps-404-bulk-status');
+    /**
+     * @param {string | null} msg
+     */
     function setStatus(msg) { if (statusEl) statusEl.textContent = msg; }
+    /**
+     * @param {string} s
+     */
     function escHtml(s) {
-        return String(s).replace(/[&<>"']/g, function (c) {
-            return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+        return String(s).replace(/[&<>"']/g, function (/** @type {string} */ c) {
+            return /** @type {Record<string, string>} */ ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
         });
     }
+    /**
+     * @param {number} score
+     */
     function confidenceClass(score) {
         if (score >= 85) return 'bps-conf-high';
         if (score >= 75) return 'bps-conf-mid';
@@ -55,7 +64,7 @@
     }
 
     // ---------- Review redirects modal ----------
-    var reviewBtn = document.getElementById('bps-404-review');
+    var reviewBtn = /** @type {HTMLInputElement} */ (document.getElementById('bps-404-review'));
     if (reviewBtn) reviewBtn.addEventListener('click', function () {
         reviewBtn.disabled = true;
         setStatus(i18n.computing_suggestions || 'Computing suggestions…');
@@ -73,7 +82,7 @@
                 if (meta.total === 0) {
                     BPS.toast(i18n.no_unresolved_404s || 'No unresolved 404s.', 'info', 4000);
                 } else if (meta.scanned < meta.total) {
-                    BPS.toast('Scanned the top ' + meta.scanned + ' of ' + meta.total + ' 404s — none had a confident slug match. Use the per-row buttons for manual review.', 'info', 7000);
+                    BPS.toast('Scanned the top ' + meta.scanned + ' of ' + meta.total + ' 404s: none had a confident slug match. Use the per-row buttons for manual review.', 'info', 7000);
                 } else {
                     BPS.toast('No high-confidence suggestions found across all ' + meta.total + ' unresolved 404s. Use the per-row buttons for manual review.', 'info', 7000);
                 }
@@ -87,6 +96,10 @@
         });
     });
 
+    /**
+     * @param {any[]} suggestions
+     * @param {{ scanned: any; total: any; cap?: number; }} meta
+     */
     function openReviewModal(suggestions, meta) {
         // Build modal body. Compact layout: sticky controls header + scrollable
         // checkbox list + footer with running count and apply button.
@@ -96,6 +109,11 @@
         // Single source-of-truth row renderer so the initial render and the
         // sort-toggle re-render produce identical markup. Avoids drift between
         // the two when columns get added/changed.
+        /**
+         * @param {{ url: string, target: string, similarity: number, hits: number, type: string, type_label: string }} s
+         * @param {number} i
+         * @param {boolean} isChecked
+         */
         function renderRow(s, i, isChecked) {
             var conf = confidenceClass(s.similarity);
             var icon = s.similarity >= 85 ? '✓' : (s.similarity >= 75 ? '·' : '⚠');
@@ -113,11 +131,11 @@
                 + '</label>';
         }
 
-        var rows = suggestions.map(function (s, i) {
+        var rows = suggestions.map(function (/** @type {{ url: string, target: string, similarity: number, hits: number, type: string, type_label: string }} */ s, /** @type {number} */ i) {
             return renderRow(s, i, s.similarity >= 75);
         }).join('');
 
-        var preCheckedCount = suggestions.filter(function (s) { return s.similarity >= 75; }).length;
+        var preCheckedCount = suggestions.filter(function (/** @type {{ url: string, target: string, similarity: number, hits: number, type: string, type_label: string }} */ s) { return s.similarity >= 75; }).length;
 
         // Coverage banner: when the cap was hit AND there are more unresolved
         // 404s than we scanned, tell the user explicitly. Otherwise stay quiet.
@@ -133,7 +151,7 @@
         } else if (meta && suggestions.length < meta.total) {
             coverageBanner = '<div class="bps-review-coverage">'
                 + '<strong>' + suggestions.length + ' suggestions</strong> across all ' + meta.total + ' unresolved 404s. '
-                + 'The remaining ' + (meta.total - suggestions.length) + ' had no confident slug match — use the per-row buttons for manual review.'
+                + 'The remaining ' + (meta.total - suggestions.length) + ' had no confident slug match: use the per-row buttons for manual review.'
                 + '</div>';
         }
 
@@ -153,7 +171,7 @@
             +   '</div>'
             + '</div>'
             + '<div class="bps-review-legend">'
-            +   '<span class="bps-card-meta">' + escHtml(i18n.review_legend || '≥85% pre-checked  ·  60–74% needs review (unchecked)  ·  ⚠ low confidence') + '</span>'
+            +   '<span class="bps-card-meta">' + escHtml(i18n.review_legend || '≥85% pre-checked  ·  60-74% needs review (unchecked)  ·  ⚠ low confidence') + '</span>'
             + '</div>'
             + '<div class="bps-review-list" id="bps-review-list">' + rows + '</div>'
             + '<div class="bps-review-footer">'
@@ -166,15 +184,18 @@
             okLabel: 'Apply ' + preCheckedCount + ' redirects',
             cancelLabel: i18n.cancel || 'Cancel',
             onOk: function (close) {
-                var code = parseInt(bodyEl.querySelector('input[name="bps-review-code"]:checked').value, 10);
+                var code = parseInt(/** @type {HTMLInputElement} */ (bodyEl.querySelector('input[name="bps-review-code"]:checked')).value, 10);
                 if (![301, 302].includes(code)) code = 301;
+                /**
+                 * @type {{ source: any; target: any; }[]}
+                 */
                 var picked = [];
                 bodyEl.querySelectorAll('.bps-review-cb:checked').forEach(function (cb) {
-                    var s = suggestions[parseInt(cb.dataset.i, 10)];
+                    var s = suggestions[parseInt(/** @type {string} */ (/** @type {HTMLElement} */ (cb).dataset.i), 10)];
                     if (s) picked.push({ source: s.url, target: s.target });
                 });
                 if (picked.length === 0) {
-                    BPS.toast(i18n.nothing_selected || 'Nothing selected — pick at least one row or click Cancel.', 'info');
+                    BPS.toast(i18n.nothing_selected || 'Nothing selected: pick at least one row or click Cancel.', 'info');
                     return;
                 }
                 close(true);
@@ -183,9 +204,9 @@
         });
 
         // Wire interactions.
-        var listEl = bodyEl.querySelector('#bps-review-list');
-        var countEl = bodyEl.querySelector('#bps-review-count');
-        var selectAllCb = bodyEl.querySelector('#bps-review-selectall');
+        var listEl = /** @type {HTMLElement} */ (bodyEl.querySelector('#bps-review-list'));
+        var countEl = /** @type {HTMLElement} */ (bodyEl.querySelector('#bps-review-count'));
+        var selectAllCb = /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-review-selectall'));
         var okBtn = modalRef.el.querySelector('.bps-modal-ok');
 
         function refreshCount() {
@@ -200,26 +221,27 @@
         }
 
         listEl.addEventListener('change', function (e) {
-            if (e.target.classList.contains('bps-review-cb')) refreshCount();
+            if (/** @type {HTMLElement} */ (e.target).classList.contains('bps-review-cb')) refreshCount();
         });
 
         if (selectAllCb) selectAllCb.addEventListener('change', function () {
             var on = selectAllCb.checked;
-            bodyEl.querySelectorAll('.bps-review-cb').forEach(function (cb) { cb.checked = on; });
+            bodyEl.querySelectorAll('.bps-review-cb').forEach(function (cb) { /** @type {HTMLInputElement} */ (cb).checked = on; });
             refreshCount();
         });
 
         bodyEl.querySelectorAll('input[name="bps-review-sort"]').forEach(function (radio) {
             radio.addEventListener('change', function () {
-                var by = radio.value;
+                var by = /** @type {HTMLInputElement} */ (radio).value;
                 // Capture currently-checked indices BEFORE re-rendering so we
                 // can restore checks after the rows shuffle.
+                /** @type {Record<number, boolean>} */
                 var checkedIdx = {};
                 bodyEl.querySelectorAll('.bps-review-cb:checked').forEach(function (cb) {
-                    checkedIdx[parseInt(cb.dataset.i, 10)] = true;
+                    checkedIdx[parseInt(/** @type {string} */ (/** @type {HTMLElement} */ (cb).dataset.i), 10)] = true;
                 });
-                var ordered = suggestions.map(function (s, i) { return { s: s, i: i }; });
-                ordered.sort(function (a, b) {
+                var ordered = suggestions.map(function (/** @type {any} */ s, /** @type {any} */ i) { return { s: s, i: i }; });
+                ordered.sort(function (/** @type {{ s: { url: string, target: string, similarity: number, hits: number, type: string, type_label: string }, i: number }} */ a, /** @type {{ s: { url: string, target: string, similarity: number, hits: number, type: string, type_label: string }, i: number }} */ b) {
                     if (by === 'hits') {
                         if (a.s.hits !== b.s.hits) return b.s.hits - a.s.hits;
                         return b.s.similarity - a.s.similarity;
@@ -227,7 +249,7 @@
                     if (a.s.similarity !== b.s.similarity) return b.s.similarity - a.s.similarity;
                     return b.s.hits - a.s.hits;
                 });
-                listEl.innerHTML = ordered.map(function (item) {
+                listEl.innerHTML = ordered.map(function (/** @type {{ s: { url: string, target: string, similarity: number, hits: number, type: string, type_label: string }, i: number }} */ item) {
                     return renderRow(item.s, item.i, !!checkedIdx[item.i]);
                 }).join('');
             });
@@ -236,6 +258,10 @@
         refreshCount();
     }
 
+    /**
+     * @param {any[]} items
+     * @param {string | number} code
+     */
     function applySelection(items, code) {
         setStatus('Applying ' + items.length + ' redirects…');
         BPS.rest('/redirects/apply-selected', { method: 'POST', data: { items: items, code: code } })
@@ -254,7 +280,7 @@
     }
 
     // ---------- Noise cleanup ----------
-    var noiseBtn = document.getElementById('bps-404-clean-noise');
+    var noiseBtn = /** @type {HTMLInputElement} */ (document.getElementById('bps-404-clean-noise'));
     if (noiseBtn) noiseBtn.addEventListener('click', function () {
         BPS.modal({
             title: i18n.clean_noise_title || 'Clear bot-scan noise from the 404 log?',
@@ -281,8 +307,8 @@
     // ---------- Add-form: 410/451 hide target requirement ----------
     // Maintenance codes don't need a destination URL. Toggle the `required`
     // attribute and the visual hint so the form's HTML5 validation matches.
-    var codeSel = document.getElementById('bps_red_code');
-    var tgtInput = document.getElementById('bps_red_target');
+    var codeSel = /** @type {HTMLInputElement} */ (document.getElementById('bps_red_code'));
+    var tgtInput = /** @type {HTMLInputElement} */ (document.getElementById('bps_red_target'));
     var tgtHint = document.getElementById('bps_red_target_hint');
     function syncTargetRequired() {
         if (!codeSel || !tgtInput) return;
@@ -301,8 +327,9 @@
     // The same input means different things per match type. A static placeholder
     // pegged to "exact" misleads users on Contains / Starts / Ends / Regex. Update
     // the placeholder live so users see the right hint inline.
-    var matchSel = document.getElementById('bps_red_match_type');
-    var srcInput = document.getElementById('bps_red_source');
+    var matchSel = /** @type {HTMLInputElement} */ (document.getElementById('bps_red_match_type'));
+    var srcInput = /** @type {HTMLInputElement} */ (document.getElementById('bps_red_source'));
+    /** @type {Record<string, string>} */
     var placeholders = {
         exact:    '/old-page/',
         contains: 'oranges',
@@ -321,11 +348,11 @@
 
     // ---------- Active redirects: search, bulk actions, edit modal, toggle, export ----------
     var tableBody = document.querySelector('.bps-redirects-table tbody');
-    var searchInput = document.getElementById('bps-redirects-search');
+    var searchInput = /** @type {HTMLInputElement} */ (document.getElementById('bps-redirects-search'));
     var countLabel = document.getElementById('bps-redirects-count');
-    var bulkSel = document.getElementById('bps-redirects-bulk-action');
-    var bulkApply = document.getElementById('bps-redirects-bulk-apply');
-    var selectAll = document.getElementById('bps-redirects-selectall');
+    var bulkSel = /** @type {HTMLInputElement} */ (document.getElementById('bps-redirects-bulk-action'));
+    var bulkApply = /** @type {HTMLInputElement} */ (document.getElementById('bps-redirects-bulk-apply'));
+    var selectAll = /** @type {HTMLInputElement} */ (document.getElementById('bps-redirects-selectall'));
     var selectedLabel = document.getElementById('bps-redirects-selected');
     var exportBtn = document.getElementById('bps-redirects-export');
 
@@ -346,7 +373,7 @@
         }
     }
 
-    // Client-side search filter — instant, no REST round-trip. Hides rows whose
+    // Client-side search filter - instant, no REST round-trip. Hides rows whose
     // pre-rendered `data-haystack` (lowercased "source target match_type") doesn't
     // include the search term. Selected-but-hidden rows stay checked so the count
     // doesn't lie, but they're excluded from bulk actions.
@@ -362,8 +389,8 @@
                 if (match) visible++;
             });
             if (countLabel) countLabel.textContent = q
-                ? (visible === 1 ? (i18n.match_one || '1 match') : (i18n.matches_count || '%d matches').replace('%d', visible))
-                : ((i18n.redirects_count || '%d redirects').replace('%d', rows.length));
+                ? (visible === 1 ? (i18n.match_one || '1 match') : (i18n.matches_count || '%d matches').replace('%d', String(visible)))
+                : ((i18n.redirects_count || '%d redirects').replace('%d', String(rows.length)));
             refreshSelected();
         });
     }
@@ -382,7 +409,7 @@
 
     if (tableBody) {
         tableBody.addEventListener('change', function (e) {
-            if (e.target.classList.contains('bps-redirect-cb')) refreshSelected();
+            if (/** @type {HTMLElement} */ (e.target).classList.contains('bps-redirect-cb')) refreshSelected();
         });
     }
     if (bulkSel) bulkSel.addEventListener('change', refreshSelected);
@@ -390,7 +417,7 @@
     // Bulk apply: collect checked-and-visible row ids, confirm destructive actions,
     // hit /redirects/bulk-action, reload on success. We avoid optimistic DOM removal
     // because the row markup carries a lot of derived state (status switch, schedule
-    // text, etc.) — easier to just reload than reconstruct.
+    // text, etc.) - easier to just reload than reconstruct.
     if (bulkApply) {
         bulkApply.addEventListener('click', function () {
             var action = bulkSel && bulkSel.value;
@@ -399,7 +426,7 @@
                 if (r.style.display === 'none') return false;
                 var cb = r.querySelector('.bps-redirect-cb');
                 return cb && cb.checked;
-            }).map(function (r) { return parseInt(r.dataset.id, 10); }).filter(Boolean);
+            }).map(function (r) { return parseInt(/** @type {string} */ (r.dataset.id), 10); }).filter(Boolean);
             if (!ids.length) return;
             var doIt = function () {
                 bulkApply.disabled = true;
@@ -427,28 +454,28 @@
         });
     }
 
-    // Per-row Active switch — single-click toggle, persists immediately.
+    // Per-row Active switch - single-click toggle, persists immediately.
     if (tableBody) {
         tableBody.addEventListener('change', function (e) {
-            if (!e.target.classList.contains('bps-redirect-active-toggle')) return;
-            var input = e.target;
-            var id = parseInt(input.dataset.id, 10);
+            if (!/** @type {HTMLElement} */ (e.target).classList.contains('bps-redirect-active-toggle')) return;
+            var input = /** @type {HTMLInputElement} */ (e.target);
+            var id = parseInt(/** @type {string} */ (input.dataset.id), 10);
             if (!id) return;
             var newActive = input.checked ? 1 : 0;
             input.disabled = true;
             BPS.rest('/redirects/update', { method: 'POST', data: { id: id, data: { active: newActive } } })
                 .then(function () {
                     input.disabled = false;
-                    var row = input.closest('tr.bps-redirect-row');
+                    var row = /** @type {HTMLElement} */ (input.closest('tr.bps-redirect-row'));
                     // Update row's data-active so next bulk filter sees fresh state,
-                    // and refresh the switch tooltip — it was server-rendered with
+                    // and refresh the switch tooltip - it was server-rendered with
                     // the old state and would stay stale forever otherwise.
                     if (row) row.dataset.active = String(newActive);
-                    var lab = input.closest('.bps-switch');
+                    var lab = /** @type {HTMLElement} */ (input.closest('.bps-switch'));
                     if (lab) {
                         lab.title = newActive
-                            ? (i18n.active_click_pause || 'Active — click to pause')
-                            : (i18n.paused_click_activate || 'Paused — click to activate');
+                            ? (i18n.active_click_pause || 'Active: click to pause')
+                            : (i18n.paused_click_activate || 'Paused: click to activate');
                     }
                     BPS.toast(newActive ? (i18n.activated || 'Activated') : (i18n.deactivated || 'Deactivated'), 'success', 2500);
                 })
@@ -460,9 +487,12 @@
         });
     }
 
-    // Edit modal — pre-fills from row dataset so we don't need an extra REST call.
+    // Edit modal - pre-fills from row dataset so we don't need an extra REST call.
     // The match-type select drives whether ignore_case is meaningful; for now we
     // expose all fields and let the user see what they're editing.
+    /**
+     * @param {HTMLElement} row
+     */
     function openEditModal(row) {
         var bodyEl = document.createElement('div');
         bodyEl.className = 'bps-edit-modal';
@@ -494,11 +524,11 @@
             +   '<div>'
             +     '<label>' + escHtml(i18n.code_label || 'Code') + '</label>'
             +     '<select id="bps-edit-code" class="bps-input">'
-            +       '<option value="301">301 — permanent</option>'
-            +       '<option value="302">302 — temporary</option>'
-            +       '<option value="307">307 — temporary (preserves method)</option>'
-            +       '<option value="410">410 — content deleted</option>'
-            +       '<option value="451">451 — unavailable for legal reasons</option>'
+            +       '<option value="301">301: permanent</option>'
+            +       '<option value="302">302: temporary</option>'
+            +       '<option value="307">307: temporary (preserves method)</option>'
+            +       '<option value="410">410: content deleted</option>'
+            +       '<option value="451">451: unavailable for legal reasons</option>'
             +     '</select>'
             +   '</div>'
             +   '<div>'
@@ -512,6 +542,9 @@
 
         // Convert UTC mysql datetime back to a datetime-local-friendly string in
         // site time so the input shows what the user expects.
+        /**
+         * @param {string | undefined} utcStr
+         */
         function utcToLocalInput(utcStr) {
             if (!utcStr) return '';
             // The server already passed it through mysql2date in a wider format for
@@ -520,27 +553,30 @@
             var safe = utcStr.replace(' ', 'T') + 'Z';
             var d = new Date(safe);
             if (isNaN(d.getTime())) return '';
-            var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+            var pad = function (/** @type {number} */ n) { return n < 10 ? '0' + n : '' + n; };
             return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
                 + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
         }
+        /**
+         * @param {string | number | Date} local
+         */
         function localInputToUtcMysql(local) {
             if (!local) return null;
             var d = new Date(local);
             if (isNaN(d.getTime())) return null;
-            var pad = function (n) { return n < 10 ? '0' + n : '' + n; };
+            var pad = function (/** @type {number} */ n) { return n < 10 ? '0' + n : '' + n; };
             return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate())
                 + ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds());
         }
 
-        bodyEl.querySelector('#bps-edit-source').value = row.dataset.source || '';
-        bodyEl.querySelector('#bps-edit-target').value = row.dataset.target || '';
-        bodyEl.querySelector('#bps-edit-match-type').value = row.dataset.matchType || 'exact';
-        bodyEl.querySelector('#bps-edit-ignore-case').checked = row.dataset.ignoreCase === '1';
-        bodyEl.querySelector('#bps-edit-active').checked = row.dataset.active === '1';
-        bodyEl.querySelector('#bps-edit-code').value = row.dataset.code || '301';
-        bodyEl.querySelector('#bps-edit-activate-at').value = utcToLocalInput(row.dataset.activateAt);
-        bodyEl.querySelector('#bps-edit-deactivate-at').value = utcToLocalInput(row.dataset.deactivateAt);
+        /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-source')).value = row.dataset.source || '';
+        /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-target')).value = row.dataset.target || '';
+        /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-match-type')).value = row.dataset.matchType || 'exact';
+        /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-ignore-case')).checked = row.dataset.ignoreCase === '1';
+        /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-active')).checked = row.dataset.active === '1';
+        /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-code')).value = row.dataset.code || '301';
+        /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-activate-at')).value = utcToLocalInput(row.dataset.activateAt);
+        /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-deactivate-at')).value = utcToLocalInput(row.dataset.deactivateAt);
 
         BPS.modal({
             title: i18n.edit_redirect || 'Edit redirect',
@@ -549,16 +585,16 @@
             cancelLabel: i18n.cancel || 'Cancel',
             onOk: function (close) {
                 var data = {
-                    source: bodyEl.querySelector('#bps-edit-source').value,
-                    target: bodyEl.querySelector('#bps-edit-target').value,
-                    match_type: bodyEl.querySelector('#bps-edit-match-type').value,
-                    ignore_case: bodyEl.querySelector('#bps-edit-ignore-case').checked ? 1 : 0,
-                    active: bodyEl.querySelector('#bps-edit-active').checked ? 1 : 0,
-                    code: parseInt(bodyEl.querySelector('#bps-edit-code').value, 10),
-                    activate_at: localInputToUtcMysql(bodyEl.querySelector('#bps-edit-activate-at').value),
-                    deactivate_at: localInputToUtcMysql(bodyEl.querySelector('#bps-edit-deactivate-at').value),
+                    source: /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-source')).value,
+                    target: /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-target')).value,
+                    match_type: /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-match-type')).value,
+                    ignore_case: /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-ignore-case')).checked ? 1 : 0,
+                    active: /** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-active')).checked ? 1 : 0,
+                    code: parseInt(/** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-code')).value, 10),
+                    activate_at: localInputToUtcMysql(/** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-activate-at')).value),
+                    deactivate_at: localInputToUtcMysql(/** @type {HTMLInputElement} */ (bodyEl.querySelector('#bps-edit-deactivate-at')).value),
                 };
-                var id = parseInt(row.dataset.id, 10);
+                var id = parseInt(/** @type {string} */ (row.dataset.id), 10);
                 BPS.rest('/redirects/update', { method: 'POST', data: { id: id, data: data } })
                     .then(function () {
                         close(true);
@@ -574,20 +610,20 @@
 
     if (tableBody) {
         tableBody.addEventListener('click', function (e) {
-            var btn = e.target.closest('.bps-redirect-edit');
+            var btn = /** @type {HTMLElement} */ (e.target).closest('.bps-redirect-edit');
             if (!btn) return;
             var row = btn.closest('tr.bps-redirect-row');
-            if (row) openEditModal(row);
+            if (row) openEditModal(/** @type {HTMLElement} */ (row));
         });
     }
 
-    // CSV export — direct navigation to the GET endpoint with the WP-Nonce param.
+    // CSV export - direct navigation to the GET endpoint with the WP-Nonce param.
     // wp_rest expects either an X-WP-Nonce header or the `_wpnonce` query arg; the
     // latter is what works for a direct download click.
     if (exportBtn) {
         exportBtn.addEventListener('click', function () {
             var url = (window.bpsCore && window.bpsCore.rest_url ? window.bpsCore.rest_url : '/wp-json/bps/v1/')
-                + 'redirects/export-csv?_wpnonce=' + encodeURIComponent(window.bpsCore.nonce);
+                + 'redirects/export-csv?_wpnonce=' + encodeURIComponent(/** @type {string} */ (/** @type {BpsCoreData} */ (window.bpsCore).nonce));
             window.location.href = url;
         });
     }

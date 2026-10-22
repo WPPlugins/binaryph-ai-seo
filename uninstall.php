@@ -3,18 +3,17 @@ if (!defined('WP_UNINSTALL_PLUGIN')) exit;
 
 /**
  * Plugin uninstall: drops our custom tables and removes options/usermeta/postmeta.
- * Direct $wpdb->query is intentional — there is no core caching API for arbitrary
+ * Direct $wpdb->query is intentional - there is no core caching API for arbitrary
  * cleanup queries, and DROP TABLE / wide-LIKE deletes are inherently uncached.
  */
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
-// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
 // phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 global $wpdb;
 
 if (!function_exists('bps_uninstall_site')) {
-    function bps_uninstall_site() {
+    function bps_uninstall_site(): void {
         global $wpdb;
 
         $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE 'bps\\_%' OR option_name LIKE 'binaryph\\_ai\\_seo\\_%' OR option_name LIKE '_transient_bps\\_%' OR option_name LIKE '_transient_timeout_bps\\_%'");
@@ -48,7 +47,7 @@ if (!function_exists('bps_uninstall_site')) {
         // stored in termmeta by BPS_Term_SEO and the migrator.
         $wpdb->query("DELETE FROM {$wpdb->termmeta} WHERE meta_key LIKE '\\_bps\\_%'");
 
-        // The raw DELETEs above bypass the object cache — on Redis/Memcached sites the
+        // The raw DELETEs above bypass the object cache - on Redis/Memcached sites the
         // deleted options/meta would keep being served from cache until natural expiry.
         wp_cache_flush();
     }
@@ -56,8 +55,8 @@ if (!function_exists('bps_uninstall_site')) {
 
 if (is_multisite()) {
     $sites = get_sites(['number' => 0, 'fields' => 'ids']);
-    foreach ($sites as $blog_id) {
-        switch_to_blog($blog_id);
+    foreach ($sites as $bps_site_id) {
+        switch_to_blog($bps_site_id);
         bps_uninstall_site();
         restore_current_blog();
     }

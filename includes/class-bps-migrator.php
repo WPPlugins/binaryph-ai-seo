@@ -3,7 +3,7 @@ if (!defined('ABSPATH')) exit;
 
 /**
  * Imports SEO data from Rank Math / Yoast / AIOSEO into BinaryPH AI SEO's native storage.
- * Idempotent — re-running will overwrite our keys, never the source plugin's data.
+ * Idempotent - re-running will overwrite our keys, never the source plugin's data.
  *
  * Every $wpdb call here targets either WP core tables (postmeta) or third-party custom
  * tables (rank_math_*, aioseo_*) and our own (bps_redirects, bps_404s). Table identifiers
@@ -11,7 +11,6 @@ if (!defined('ABSPATH')) exit;
  * even though they appear interpolated. Custom tables have no core caching API.
  */
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
-// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 // phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter
 
@@ -21,7 +20,7 @@ class BPS_Migrator {
     const CANCEL_TRANSIENT = 'bps_migrate_cancel';
     const STALE_NOTICE_DISMISSED = 'bps_stale_data_notice_dismissed';
 
-    public static function init() {
+    public static function init(): void {
         add_action('admin_notices', [__CLASS__, 'maybe_show_stale_data_notice']);
         add_action('admin_init', [__CLASS__, 'maybe_dismiss_stale_data_notice']);
     }
@@ -36,7 +35,7 @@ class BPS_Migrator {
      * loses their per-post SEO data on the front-end without realising they need to migrate
      * first. The notice is dismissible per-user.
      */
-    public static function maybe_show_stale_data_notice() {
+    public static function maybe_show_stale_data_notice(): void {
         if (!current_user_can('activate_plugins')) return;
         if (get_user_meta(get_current_user_id(), self::STALE_NOTICE_DISMISSED, true)) return;
         if (get_option('bps_coexistence_mode', 'native') !== 'native') return;
@@ -58,7 +57,7 @@ class BPS_Migrator {
         $tools_url = admin_url('admin.php?page=binaryph-seo-tools');
         $dismiss_url = wp_nonce_url(add_query_arg(['bps_dismiss_stale_notice' => 1]), 'bps_dismiss_stale_notice');
 
-        // Not is-dismissible — WP's built-in × button removes the DOM but doesn't fire our
+        // Not is-dismissible - WP's built-in × button removes the DOM but doesn't fire our
         // user_meta save, so users who clicked × kept seeing the notice on every page load.
         // The "Dismiss" link below writes user_meta and then redirects.
         echo '<div class="notice notice-info"><p>';
@@ -74,7 +73,7 @@ class BPS_Migrator {
         echo '</p></div>';
     }
 
-    public static function maybe_dismiss_stale_data_notice() {
+    public static function maybe_dismiss_stale_data_notice(): void {
         if (!isset($_GET['bps_dismiss_stale_notice'])) return;
         if (!isset($_GET['_wpnonce']) || !wp_verify_nonce(sanitize_key(wp_unslash($_GET['_wpnonce'])), 'bps_dismiss_stale_notice')) return;
         if (!current_user_can('activate_plugins')) return;
@@ -86,6 +85,7 @@ class BPS_Migrator {
     /**
      * Returns a list of source slugs ('rankmath','yoast','aioseo') whose data exists in the DB
      * but for which our importer has not been run. Cached for 30 minutes via transient.
+     * @return list<string>
      */
     private static function detect_stale_sources() {
         global $wpdb;
@@ -113,7 +113,7 @@ class BPS_Migrator {
             if ($yo_count > 0) $stale[] = 'yoast';
         }
 
-        // AIOSEO (custom table). Reuse the existing table_exists() helper — the prior
+        // AIOSEO (custom table). Reuse the existing table_exists() helper - the prior
         // inline implementation cast `SHOW TABLES LIKE ...` to (int), which collapses any
         // non-digit-prefixed table name to 0 and would have skipped this branch entirely.
         if ($imported_source !== 'aioseo') {
@@ -129,24 +129,29 @@ class BPS_Migrator {
     }
 
     /** Bust the cached status whenever an import completes. */
-    public static function bust_stale_cache() {
+    public static function bust_stale_cache(): void {
         delete_transient('bps_stale_data_status');
     }
 
-    public static function request_cancel() {
+    public static function request_cancel(): void {
         set_transient(self::CANCEL_TRANSIENT, 1, 5 * MINUTE_IN_SECONDS);
     }
 
-    public static function is_cancelled() {
+    /**
+     * @phpstan-impure Reads a transient that a cancel request sets from another request.
+     */
+    public static function is_cancelled(): bool {
         return (bool) get_transient(self::CANCEL_TRANSIENT);
     }
 
-    public static function clear_cancel() {
+    public static function clear_cancel(): void {
         delete_transient(self::CANCEL_TRANSIENT);
     }
 
     /**
      * Per-source meta-key map. The "robots" key needs special handling per source.
+     * @param mixed $source
+     * @return array<string, string>
      */
     private static function meta_map($source) {
         $maps = [
@@ -164,7 +169,7 @@ class BPS_Migrator {
                 '_yoast_wpseo_canonical'         => '_bps_canonical',
                 '_yoast_wpseo_primary_category'  => '_bps_primary_category',
             ],
-            // AIOSEO stores in custom table, not postmeta — handled separately.
+            // AIOSEO stores in custom table, not postmeta - handled separately.
             'aioseo' => [],
         ];
         return $maps[$source] ?? [];
@@ -172,6 +177,8 @@ class BPS_Migrator {
 
     /**
      * Returns counts of migratable data for a source. Used for the preview UI.
+     * @param string $source
+     * @return array<string, mixed>|null
      */
     public static function scan($source) {
         if (!in_array($source, self::SOURCES, true)) return null;
@@ -267,7 +274,10 @@ class BPS_Migrator {
         return $result;
     }
 
-    private static function scan_noindex_count($source) {
+    /**
+     * @param string $source
+     */
+    private static function scan_noindex_count($source): int {
         global $wpdb;
         if ($source === 'yoast') {
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -277,7 +287,7 @@ class BPS_Migrator {
             ));
         }
         if ($source === 'rankmath') {
-            // rank_math_robots is serialized; can't COUNT(*) easily — sample-based estimate is fine for preview.
+            // rank_math_robots is serialized; can't COUNT(*) easily - sample-based estimate is fine for preview.
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $rows = $wpdb->get_col($wpdb->prepare(
                 "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value <> '' LIMIT 5000",
@@ -296,14 +306,14 @@ class BPS_Migrator {
     /**
      * Counts term-meta rows for the source's basic SEO fields. Used by scan() so the import
      * preview can show term-level SEO will be migrated.
+     * @param string $source
      */
-    private static function scan_term_meta_count($source) {
+    private static function scan_term_meta_count($source): int {
         global $wpdb;
         if ($source === 'rankmath') {
             $list = ['rank_math_focus_keyword', 'rank_math_description', 'rank_math_title', 'rank_math_canonical_url'];
-            $placeholders = implode(',', array_fill(0, count($list), '%s'));
             return (int) $wpdb->get_var($wpdb->prepare(
-                "SELECT COUNT(*) FROM {$wpdb->termmeta} WHERE meta_key IN ($placeholders) AND meta_value <> ''",
+                "SELECT COUNT(*) FROM {$wpdb->termmeta} WHERE meta_key IN (" . implode(',', array_fill(0, count($list), '%s')) . ") AND meta_value <> ''",
                 ...$list
             ));
         }
@@ -330,11 +340,13 @@ class BPS_Migrator {
     /**
      * Detects per-post schema customizations in the source plugin that are NOT covered by our
      * automatic Article schema fallback. The user is told in the import preview which schema
-     * types they will need to re-enter manually after switching to Standalone — we deliberately
+     * types they will need to re-enter manually after switching to Standalone - we deliberately
      * do not attempt to copy this data because the source's serialized field shapes vary across
      * versions and a bad mapping would corrupt rich snippets.
      *
-     * Returns ['FAQ' => 12, 'HowTo' => 3, ...] — empty array if nothing detected.
+     * Returns ['FAQ' => 12, 'HowTo' => 3, ...] - empty array if nothing detected.
+     * @param string $source
+     * @return array<string, int>
      */
     private static function scan_schema_customizations($source) {
         global $wpdb;
@@ -377,6 +389,10 @@ class BPS_Migrator {
         return $out;
     }
 
+    /**
+     * @param string $source
+     * @return bool
+     */
     public static function source_has_data($source) {
         global $wpdb;
         if ($source === 'aioseo') {
@@ -390,13 +406,20 @@ class BPS_Migrator {
         )) > 0;
     }
 
-    private static function table_exists($table) {
+    /**
+     * @param string $table
+     */
+    private static function table_exists($table): bool {
         global $wpdb;
         // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $found = $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table));
         return $found === $table;
     }
 
+    /**
+     * @param mixed $raw
+     * @return mixed
+     */
     private static function unserialize_safe($raw) {
         if (!is_string($raw) || $raw === '') return null;
         // maybe_unserialize handles both serialized and plain strings safely.
@@ -407,6 +430,9 @@ class BPS_Migrator {
     /**
      * Runs the migration. Optional `$dry_run` does not write anything.
      * Returns a summary array.
+     * @param bool $dry_run
+     * @param string $source
+     * @return mixed
      */
     public static function run($source, $dry_run = false) {
         if (!in_array($source, self::SOURCES, true)) return null;
@@ -452,14 +478,14 @@ class BPS_Migrator {
 
         // Redirect imports write straight to the table (bypassing BPS_Redirects::add()),
         // so the front-end rule-count cache must be busted whenever rows landed. Done
-        // HERE — after the try/catch — so a cancel-early-return or a mid-loop exception
+        // HERE - after the try/catch - so a cancel-early-return or a mid-loop exception
         // that already committed rows still invalidates the cache.
         if (!$dry_run && !empty($summary['redirects_copied']) && class_exists('BPS_Redirects')) {
             BPS_Redirects::bust_rule_counts();
         }
 
         // Only persist `bps_last_import` for completed (or genuinely-attempted) runs. A
-        // cancelled run that wrote zero data shouldn't silence the stale-data nudge —
+        // cancelled run that wrote zero data shouldn't silence the stale-data nudge  - 
         // earlier versions did, and the user lost the prompt to ever finish migrating.
         if (!$dry_run && empty($summary['cancelled'])) {
             update_option('bps_last_import', [
@@ -467,14 +493,19 @@ class BPS_Migrator {
                 'time'    => current_time('mysql'),
                 'summary' => $summary,
             ]);
-            // The stale-data admin notice keys off `bps_last_import.source` — refresh now so
+            // The stale-data admin notice keys off `bps_last_import.source` - refresh now so
             // the notice disappears immediately on the next admin page load.
             self::bust_stale_cache();
         }
         return $summary;
     }
 
-    private static function run_meta_keys($source, &$summary, $dry_run) {
+    /**
+     * @param mixed $dry_run
+     * @param string $source
+     * @param array<string, mixed> $summary
+     */
+    private static function run_meta_keys($source, &$summary, $dry_run): void {
         global $wpdb;
         $map = self::meta_map($source);
         foreach ($map as $src_key => $dst_key) {
@@ -495,7 +526,12 @@ class BPS_Migrator {
         }
     }
 
-    private static function run_noindex($source, &$summary, $dry_run) {
+    /**
+     * @param mixed $dry_run
+     * @param string $source
+     * @param mixed $summary
+     */
+    private static function run_noindex($source, &$summary, $dry_run): void {
         global $wpdb;
         if ($source === 'yoast') {
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -529,16 +565,19 @@ class BPS_Migrator {
 
     /**
      * Migrate term-level SEO. Both Rank Math (>= v1.0.40) and Yoast use term meta with the same
-     * shape as their post meta — single-value strings keyed on the same names — so we can iterate
+     * shape as their post meta - single-value strings keyed on the same names - so we can iterate
      * `wp_termmeta` and copy verbatim into our `_bps_*` term meta keys.
+     * @param mixed $dry_run
+     * @param string $source
+     * @param mixed $summary
      */
-    private static function run_term_meta($source, &$summary, $dry_run) {
+    private static function run_term_meta($source, &$summary, $dry_run): void {
         global $wpdb;
 
         // Rank Math stores per-term SEO in `wp_termmeta` with the rank_math_* keys.
         // Yoast historically stored it in the option `wpseo_taxonomy_meta` (a serialised
         // array keyed by taxonomy → term_id → field), NOT in termmeta. Iterating termmeta
-        // for `wpseo_*` always returned 0 rows — every Yoast term-SEO field was silently
+        // for `wpseo_*` always returned 0 rows - every Yoast term-SEO field was silently
         // lost on import.
         if ($source === 'rankmath') {
             $term_map = [
@@ -616,7 +655,11 @@ class BPS_Migrator {
         }
     }
 
-    private static function run_rankmath_redirects(&$summary, $dry_run) {
+    /**
+     * @param mixed $dry_run
+     * @param mixed $summary
+     */
+    private static function run_rankmath_redirects(&$summary, $dry_run): void {
         global $wpdb;
         $rt = $wpdb->prefix . 'rank_math_redirections';
         if (!self::table_exists($rt)) return;
@@ -631,7 +674,7 @@ class BPS_Migrator {
             $target = (string) $r->url_to;
             $code = (int) $r->header_code ?: 301;
             // 410 Gone / 451 Unavailable emit a status and never redirect, so Rank Math
-            // stores them with an empty url_to — that's a valid rule, not a broken one.
+            // stores them with an empty url_to - that's a valid rule, not a broken one.
             $is_maintenance = in_array($code, [410, 451], true);
 
             // A Rank Math redirection can carry several sources sharing one target. Import
@@ -645,17 +688,17 @@ class BPS_Migrator {
                 $source = rtrim($source, '/') . '/';
                 // '/' = homepage rule (or an empty source normalized to '/'). This path
                 // writes directly to the table, bypassing BPS_Redirects::add()'s
-                // homepage-lockout guard — skip it here, and redirect rows with no target.
+                // homepage-lockout guard - skip it here, and redirect rows with no target.
                 if ($source === '/' || ($target === '' && !$is_maintenance)) { $summary['redirects_skipped']++; continue; }
 
                 if (!$dry_run) {
                     // INSERT IGNORE-style: use INSERT ... ON DUPLICATE KEY UPDATE on the unique source key.
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->query($wpdb->prepare(
-                        "INSERT INTO $dest (source, target, code, hits, created_at)
+                        "INSERT INTO %i (source, target, code, hits, created_at)
                          VALUES (%s, %s, %d, %d, %s)
                          ON DUPLICATE KEY UPDATE target = VALUES(target), code = VALUES(code)",
-                        $source, $target, $code, (int) $r->hits, current_time('mysql')
+                        $dest, $source, $target, $code, (int) $r->hits, current_time('mysql')
                     ));
                 }
                 $summary['redirects_copied']++;
@@ -663,7 +706,11 @@ class BPS_Migrator {
         }
     }
 
-    private static function run_rankmath_404s(&$summary, $dry_run) {
+    /**
+     * @param mixed $dry_run
+     * @param mixed $summary
+     */
+    private static function run_rankmath_404s(&$summary, $dry_run): void {
         global $wpdb;
         $lt = $wpdb->prefix . 'rank_math_404_logs';
         if (!self::table_exists($lt)) return;
@@ -675,13 +722,14 @@ class BPS_Migrator {
             if (($i++ % 50) === 0 && self::is_cancelled()) return;
             $url = '/' . ltrim((string) $r->uri, '/');
             if (!$dry_run) {
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 // Idempotent: re-running the import takes the LARGER of source-hits vs already-stored.
                 // Earlier `hits = hits + VALUES(hits)` doubled counts on every re-run.
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $wpdb->query($wpdb->prepare(
-                    "INSERT INTO $dest (url, referrer, hits, last_hit)
+                    "INSERT INTO %i (url, referrer, hits, last_hit)
                      VALUES (%s, %s, %d, %s)
                      ON DUPLICATE KEY UPDATE hits = GREATEST(hits, VALUES(hits)), last_hit = GREATEST(last_hit, VALUES(last_hit))",
+                    $dest,
                     substr($url, 0, 255),
                     $r->referer ? substr((string) $r->referer, 0, 255) : null,
                     max(1, (int) $r->times_accessed),
@@ -692,7 +740,11 @@ class BPS_Migrator {
         }
     }
 
-    private static function run_aioseo(&$summary, $dry_run) {
+    /**
+     * @param mixed $dry_run
+     * @param array<string, mixed> $summary
+     */
+    private static function run_aioseo(&$summary, $dry_run): void {
         global $wpdb;
         $src = $wpdb->prefix . 'aioseo_posts';
         if (!self::table_exists($src)) return;
@@ -735,7 +787,7 @@ class BPS_Migrator {
 
         $rt = $wpdb->prefix . 'aioseo_redirects';
         if (self::table_exists($rt)) {
-            // NULL `enabled` counts as enabled — keeps this in sync with the scan
+            // NULL `enabled` counts as enabled - keeps this in sync with the scan
             // preview query, which would otherwise over-report what gets imported.
             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $redir = $wpdb->get_results("SELECT source_url, target_url, type, hits FROM $rt WHERE enabled IS NULL OR enabled = 1");
@@ -747,17 +799,17 @@ class BPS_Migrator {
                 $source = rtrim($source, '/') . '/';
                 $target = (string) $r->target_url;
                 $code = (int) $r->type ?: 301;
-                // '/' = empty source_url normalized, or an explicit homepage rule —
+                // '/' = empty source_url normalized, or an explicit homepage rule  - 
                 // this direct INSERT bypasses add()'s homepage-lockout guard. An empty
                 // target is only valid for 410/451, which emit a status instead of redirecting.
                 if ($source === '/' || ($target === '' && !in_array($code, [410, 451], true))) { $summary['redirects_skipped']++; continue; }
                 if (!$dry_run) {
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->query($wpdb->prepare(
-                        "INSERT INTO $dest (source, target, code, hits, created_at)
+                        "INSERT INTO %i (source, target, code, hits, created_at)
                          VALUES (%s, %s, %d, %d, %s)
                          ON DUPLICATE KEY UPDATE target = VALUES(target), code = VALUES(code)",
-                        $source, $target, $code, (int) ($r->hits ?: 0), current_time('mysql')
+                        $dest, $source, $target, $code, (int) ($r->hits ?: 0), current_time('mysql')
                     ));
                 }
                 $summary['redirects_copied']++;

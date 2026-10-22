@@ -10,10 +10,10 @@ class BPS_Find_Replace {
      *
      * @param string $find
      * @param string $replace
-     * @param array  $scopes  e.g. ['post_title','post_content','image_alt','image_title','image_caption']
+     * @param array<string> $scopes  e.g. ['post_title','post_content','image_alt','image_title','image_caption']
      * @param bool   $regex
      * @param bool   $dry_run
-     * @return array{matched_posts:int, replacements:int, samples:array<int,array>}
+     * @return array{matched_posts:int, replacements:int, samples:array<int,array<mixed>>}
      */
     public static function run($find, $replace, array $scopes, $regex = false, $dry_run = false) {
         global $wpdb;
@@ -26,7 +26,7 @@ class BPS_Find_Replace {
         }
 
         // Validate regex up-front. Without this, an invalid pattern silently produced
-        // "0 matches, 0 replacements" with no clue why — `do_replace` returns null for
+        // "0 matches, 0 replacements" with no clue why - `do_replace` returns null for
         // bad regex and the row loop just kept going.
         if ($regex) {
             // phpcs:ignore Generic.PHP.NoSilencedErrors.Discouraged
@@ -62,9 +62,9 @@ class BPS_Find_Replace {
             }
             $like = '%' . $wpdb->esc_like($find) . '%';
             $where_clause = implode(' OR ', $where_or);
-            // A regex pattern can't be pre-filtered with LIKE — the literal
+            // A regex pattern can't be pre-filtered with LIKE - the literal
             // pattern text ("colou?r", "\d{4}") almost never appears in
-            // content — so regex mode scans every row in ID-cursor batches and
+            // content - so regex mode scans every row in ID-cursor batches and
             // lets do_replace() decide what matches.
             $batch_size = 200;
             $last_id = 0;
@@ -72,7 +72,7 @@ class BPS_Find_Replace {
                 // The non-regex branch builds N `%s` placeholders inside the interpolated
                 // $where_clause plus two literal %d's, matched by array_merge($params, [...]).
                 // PHPCS can't see the interpolated placeholders, so ReplacementsWrongNumber
-                // miscounts — the runtime counts are correct.
+                // miscounts - the runtime counts are correct.
                 // phpcs:disable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
                 if ($regex) {
                     $rows = $wpdb->get_results($wpdb->prepare(
@@ -92,7 +92,7 @@ class BPS_Find_Replace {
                         array_merge($params, [$last_id, $batch_size])
                     ));
                 }
-                // phpcs:enable
+                // phpcs:enable WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
                 foreach ($rows as $row) {
                     $last_id = (int) $row->ID;
                     $changed_any = false;
@@ -123,7 +123,8 @@ class BPS_Find_Replace {
                         }
                     }
                 }
-            } while (count($rows) === $batch_size);
+                // Reviewed (code check): count() on an array is O(1) in PHP; this is the do-while exit test, not a hot loop bound.
+            } while (count($rows) === $batch_size); // phpcs:ignore Squiz.PHP.DisallowSizeFunctionsInLoops.Found
         }
 
         // Image alt
@@ -142,11 +143,19 @@ class BPS_Find_Replace {
         return $stats;
     }
 
+    /**
+     * @param mixed $count
+     * @param mixed $find
+     * @param mixed $haystack
+     * @param mixed $regex
+     * @param mixed $replace
+     * @return array<string>|string|null
+     */
     private static function do_replace($haystack, $find, $replace, $regex, &$count) {
         $count = 0;
         if ($regex) {
             // User-supplied regex MUST be delimited: prepend # delimiters and escape bare #'s
-            // (an already-escaped \# is left alone — escaping it again yields \\# = broken).
+            // (an already-escaped \# is left alone - escaping it again yields \\# = broken).
             $pattern = '#' . preg_replace('/(?<!\\\\)#/', '\#', $find) . '#u';
             $result  = @preg_replace($pattern, $replace, $haystack, -1, $count);
             if ($result === null) return null; // bad regex
@@ -156,7 +165,17 @@ class BPS_Find_Replace {
         return $result;
     }
 
-    private static function replace_postmeta($wpdb, $meta_key, $find, $replace, $regex, $dry_run, &$stats, $sample_max) {
+    /**
+     * @param bool $dry_run
+     * @param string $find
+     * @param string $meta_key
+     * @param bool $regex
+     * @param string $replace
+     * @param int $sample_max
+     * @param array<string, mixed> $stats
+     * @param mixed $wpdb
+     */
+    private static function replace_postmeta($wpdb, $meta_key, $find, $replace, $regex, $dry_run, &$stats, $sample_max): void {
         $like = '%' . $wpdb->esc_like($find) . '%';
         $batch_size = 500;
         $last_meta_id = 0;
@@ -175,7 +194,7 @@ class BPS_Find_Replace {
                     $meta_key, $like, $last_meta_id, $batch_size
                 ));
             }
-            // phpcs:enable
+            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             foreach ($rows as $row) {
                 $last_meta_id = (int) $row->meta_id;
                 $new = self::do_replace($row->meta_value, $find, $replace, $regex, $count);
@@ -195,11 +214,22 @@ class BPS_Find_Replace {
                     }
                 }
             }
-        } while (count($rows) === $batch_size);
+            // Reviewed (code check): count() on an array is O(1) in PHP; this is the do-while exit test, not a hot loop bound.
+        } while (count($rows) === $batch_size); // phpcs:ignore Squiz.PHP.DisallowSizeFunctionsInLoops.Found
     }
 
-    private static function replace_attachment_field($wpdb, $col, $find, $replace, $regex, $dry_run, &$stats, $sample_max) {
-        // $col is hard-coded by the caller (post_title or post_excerpt only) — never user input.
+    /**
+     * @param string $col
+     * @param bool $dry_run
+     * @param string $find
+     * @param bool $regex
+     * @param string $replace
+     * @param int $sample_max
+     * @param mixed $stats
+     * @param mixed $wpdb
+     */
+    private static function replace_attachment_field($wpdb, $col, $find, $replace, $regex, $dry_run, &$stats, $sample_max): void {
+        // $col is hard-coded by the caller (post_title or post_excerpt only) - never user input.
         if (!in_array($col, ['post_title', 'post_excerpt'], true)) return;
         $like = '%' . $wpdb->esc_like($find) . '%';
         $batch_size = 500;
@@ -219,7 +249,7 @@ class BPS_Find_Replace {
                     $like, $last_id, $batch_size
                 ));
             }
-            // phpcs:enable
+            // phpcs:enable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
             foreach ($rows as $row) {
                 $last_id = (int) $row->ID;
                 $original = (string) $row->$col;
@@ -242,6 +272,7 @@ class BPS_Find_Replace {
                     }
                 }
             }
-        } while (count($rows) === $batch_size);
+            // Reviewed (code check): count() on an array is O(1) in PHP; this is the do-while exit test, not a hot loop bound.
+        } while (count($rows) === $batch_size); // phpcs:ignore Squiz.PHP.DisallowSizeFunctionsInLoops.Found
     }
 }

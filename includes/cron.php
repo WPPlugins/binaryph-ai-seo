@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 add_action('binaryph_ai_seo_cron_hook', 'bps_cron_handler');
-function bps_cron_handler() {
+function bps_cron_handler(): void {
     if (get_option('bps_schedule_enabled', '0') !== '1') return;
     bps_run_automation('cron');
 }
@@ -13,9 +13,9 @@ function bps_cron_handler() {
 // after activation (install-and-forget warmup), and ~1s after Settings → "Run now".
 // Same handler as the recurring event; the transient lock serialises overlapping runs.
 // Earlier versions bailed without AI features, which left heuristic-only installs idle
-// until the first 03:00 cron — a whole day of "install and forget" doing nothing.
+// until the first 03:00 cron - a whole day of "install and forget" doing nothing.
 add_action('bps_optimize_first_run', 'bps_cron_first_run_handler');
-function bps_cron_first_run_handler() {
+function bps_cron_first_run_handler(): void {
     if (!class_exists('BPS_Optimizer')) return;
     bps_run_automation('first_run');
 }
@@ -24,16 +24,16 @@ function bps_cron_first_run_handler() {
  * Manual run wrapper (called from Settings → Schedule "Run Now" form).
  * Caller is responsible for nonce + capability checks.
  */
-function bps_run_automation_manual() {
+function bps_run_automation_manual(): void {
     bps_run_automation('manual');
 }
 
 // Catch-up chain: when a run finishes with work left over (and made progress), it
 // self-schedules this one-shot ~20 minutes out, bounded by the daily AI-call cap.
 // The recurring daily run alone is a fixed drip that steady new-content inflow can
-// outpace forever — this is what lets the backlog actually converge to zero.
+// outpace forever - this is what lets the backlog actually converge to zero.
 add_action('bps_optimize_catchup', 'bps_catchup_handler');
-function bps_catchup_handler() {
+function bps_catchup_handler(): void {
     if (get_option('bps_schedule_enabled', '0') !== '1') return;
     if (get_option('bps_catchup_enabled', '1') !== '1') return;
     bps_run_automation('catchup');
@@ -41,9 +41,9 @@ function bps_catchup_handler() {
 
 // Log-table maintenance, independent of the automation toggle: 404 logging and audit
 // writes continue while automation is off, and pre-2.9.0 the pruners only ran from the
-// automation run's tail — turning the schedule off let three tables grow unbounded.
+// automation run's tail - turning the schedule off let three tables grow unbounded.
 add_action('bps_maintenance_hook', 'bps_maintenance_handler');
-function bps_maintenance_handler() {
+function bps_maintenance_handler(): void {
     if (class_exists('BPS_Audit_Logger')) {
         BPS_Audit_Logger::prune();
         BPS_Audit_Logger::ai_call_prune();
@@ -64,12 +64,13 @@ add_action('save_post', function ($post_id) {
 /**
  * LIMIT-1 probe: is there still automation-eligible work? Uses the same candidate
  * query as the run itself (so needs-manual exclusions and dry-run staged values are
- * respected — a backlog of only flagged/staged posts must NOT re-arm the chain), plus
+ * respected - a backlog of only flagged/staged posts must NOT re-arm the chain), plus
  * a missing-alt probe when the media sweep is enabled. Orphans are deliberately not
  * probed: the orphan pass rides along on every run anyway, and chaining runs just to
  * warm suggestion caches would burn AI budget without moving any dashboard count.
+ * @param array<string, string> $features
  */
-function bps_automation_backlog_remaining($features) {
+function bps_automation_backlog_remaining($features): bool {
     // Probe ONLY the enabled fields: a post missing a DISABLED field is not work this
     // automation can do, and counting it would hold the catch-up chain open forever.
     $enabled_fields = [];
@@ -95,12 +96,12 @@ function bps_automation_backlog_remaining($features) {
  * @param string $context cron|manual|optimizer
  * @return array{processed:int, calls:int, score_before:int, score_after:int}
  */
-function bps_run_automation($context = 'cron') {
+function bps_run_automation($context = 'cron'): array {
     global $wpdb;
-    // Atomic claim — add_option() relies on the UNIQUE option_name index for the no-lock case;
+    // Atomic claim - add_option() relies on the UNIQUE option_name index for the no-lock case;
     // the stale-lock path uses a compare-and-swap UPDATE so a second worker that read the same
     // stale timestamp can't blindly overwrite a successor's fresh lock. Locks from a hard crash
-    // (which skipped the shutdown handler) are forcibly reclaimed after 15 min — comfortably
+    // (which skipped the shutdown handler) are forcibly reclaimed after 15 min - comfortably
     // longer than a real AI run (up to ~200 calls × 5s pacing), so an in-progress run can't
     // have its lock stolen mid-flight, which used to cause overlapping runs and duplicate spend.
     $lock_max_age = 15 * MINUTE_IN_SECONDS;
@@ -108,11 +109,11 @@ function bps_run_automation($context = 'cron') {
     if ($existing_lock > 0) {
         if ((time() - $existing_lock) < $lock_max_age) {
             if (defined('WP_DEBUG') && WP_DEBUG) {
-                error_log('[binaryph-ai-seo] cron run skipped — lock held'); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+                error_log('[binaryph-ai-seo] cron run skipped: lock held'); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
             }
             return ['processed' => 0, 'calls' => 0, 'score_before' => 0, 'score_after' => 0];
         }
-        // Stale — compare-and-swap so only one worker reclaiming the same stale timestamp wins.
+        // Stale - compare-and-swap so only one worker reclaiming the same stale timestamp wins.
         $lock_time = time();
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $updated = $wpdb->query($wpdb->prepare(
@@ -126,14 +127,14 @@ function bps_run_automation($context = 'cron') {
         wp_cache_delete('bps_cron_lock', 'options');
     } else {
         $lock_time = time();
-        if (!add_option('bps_cron_lock', $lock_time, '', 'no')) {
+        if (!add_option('bps_cron_lock', $lock_time, '', false)) {
             // Another worker won the race in the brief window between our check and our add.
             return ['processed' => 0, 'calls' => 0, 'score_before' => 0, 'score_after' => 0];
         }
     }
 
     // Release on shutdown so a fatal mid-run still clears the lock. Compare the timestamp
-    // so we only delete our own lock — if ours went stale (>5min) and another worker took
+    // so we only delete our own lock - if ours went stale (>5min) and another worker took
     // over with a fresh lock, we mustn't clobber theirs.
     register_shutdown_function(function () use ($lock_time) {
         if ((int) get_option('bps_cron_lock', 0) === $lock_time) {
@@ -174,7 +175,7 @@ function bps_run_automation($context = 'cron') {
         update_option('bps_last_run', [
             'context'      => $context,
             'status'       => $status, // running|partial|complete
-            'started'      => $lock_time, // ownership token — see the shutdown finalizer
+            'started'      => $lock_time, // ownership token - see the shutdown finalizer
             'time'         => current_time('mysql'),
             'processed'    => $processed,
             'calls'        => $calls,
@@ -185,7 +186,7 @@ function bps_run_automation($context = 'cron') {
     };
     $write_last_run('running');
     // Only finalize OUR record: after this run completes, the same PHP process may keep
-    // executing other cron events while a second worker starts a fresh run — without the
+    // executing other cron events while a second worker starts a fresh run - without the
     // ownership check this finalizer would stamp that live run 'partial'. Same guard the
     // lock-release finalizer uses.
     register_shutdown_function(function () use ($lock_time) {
@@ -204,7 +205,7 @@ function bps_run_automation($context = 'cron') {
         'image_alt' => 'heuristic', 'orphans' => 'off',
     ];
 
-    // The cap is now strictly the AI-call budget — heuristic touches are cheap (no
+    // The cap is now strictly the AI-call budget - heuristic touches are cheap (no
     // external request) and shouldn't eat into the AI quota the user paid for. Items
     // touched only by heuristic counters bump `$items_done` for telemetry but are
     // capped separately at a generous heuristic ceiling.
@@ -212,13 +213,13 @@ function bps_run_automation($context = 'cron') {
     $heuristic_cap = max($max_per_run, 200); // generous; heuristic is cheap
 
     // AI modes need a provider the ROUTER can actually route to. pool() is the accurate
-    // test — bps_has_any_provider_configured() also counts keyed-but-LB-disabled
+    // test - bps_has_any_provider_configured() also counts keyed-but-LB-disabled
     // providers, exactly the state that produces an empty chain on every call. Downgrade
     // to heuristic for this run (one clear notice) instead of burning the whole run on
     // guaranteed-empty calls.
     $features_downgraded = false;
     if (in_array('ai', $features, true)) {
-        // A missing router class (partial deploy) genuinely means no routable pool —
+        // A missing router class (partial deploy) genuinely means no routable pool  - 
         // there is no meaningful fallback test, so treat it as empty and downgrade.
         $pool_ok = class_exists('BPS_AI_Router') && !empty(BPS_AI_Router::pool());
         if (!$pool_ok) {
@@ -226,7 +227,7 @@ function bps_run_automation($context = 'cron') {
                 if ($f_mode === 'ai') $features[$f_key] = 'heuristic';
             }
             // Remembered by the catch-up re-arm at the end of the run: a downgraded run
-            // must NOT chain — chaining would heuristic-convert the user's whole AI
+            // must NOT chain - chaining would heuristic-convert the user's whole AI
             // backlog at 20-minute cadence instead of the bounded one-run-per-schedule
             // the downgrade is meant to be (and the daily AI-call cap can't brake it,
             // since a downgraded run dispatches zero AI calls).
@@ -255,7 +256,7 @@ function bps_run_automation($context = 'cron') {
     // Budget allocator: guarantee each enabled AI feature group a minimum slice of the
     // per-run AI budget instead of leftovers-only. Before this, the post loop routinely
     // consumed the whole cap, the media-library alt sweep got budget=0 and was skipped
-    // entirely, and the orphan pass starved the same way — which is exactly why
+    // entirely, and the orphan pass starved the same way - which is exactly why
     // "missing image alt" and "orphan pages" counts never converged on AI-mode sites.
     // Reservations: orphans ~25% (min 2, max half), media alts ~20% (min 2, max quarter);
     // whatever the post loop doesn't use flows to the later passes on top of their slice.
@@ -272,7 +273,7 @@ function bps_run_automation($context = 'cron') {
     $post_ai_cap = max(1, $max_per_run - $reserved_orphan - $reserved_media);
 
     // One AI budget slot per attempt that either dispatched HTTP or failed as a whole
-    // chain. Zero-dispatch failures must still brake at the cap — without this, an
+    // chain. Zero-dispatch failures must still brake at the cap - without this, an
     // outage run (every provider skipped pre-dispatch) would iterate the entire
     // candidate list heuristic-converting hundreds of AI-mode fields in one pass
     // instead of the intended ~cap posts. Cache hits and deadline skips stay free.
@@ -335,7 +336,7 @@ function bps_run_automation($context = 'cron') {
                 $touched = false;
                 $did_ai_call = false;
                 // True when a generation branch actually ran (AI and/or heuristic) and
-                // still produced nothing — the signature of an unfillable post (empty or
+                // still produced nothing - the signature of an unfillable post (empty or
                 // stopword-only title). Distinct from "deferred because the AI budget ran
                 // out", which must NOT count as a failure. An AI branch only qualifies
                 // when the chain was CONCLUSIVE (a provider answered): a provider outage
@@ -347,18 +348,18 @@ function bps_run_automation($context = 'cron') {
                 // Every AI branch below falls back to the heuristic when the provider chain
                 // yields nothing (network down, bad key, empty response, monthly budget hit).
                 // Without the fallback an unattended site with a broken provider makes zero
-                // progress forever — install-and-forget requires the run to always fill
+                // progress forever - install-and-forget requires the run to always fill
                 // SOMETHING. Budget-capped-this-run ($calls >= cap) is different: the field
                 // is deferred so tomorrow's run can still try AI first.
                 // Distinguishes "keyword missing because generation can't produce one"
                 // (heuristic-fill the dependents now) from "keyword missing because this
                 // run's AI budget is spent" (defer the dependents so tomorrow's run can
-                // still try AI first — the design contract in the comment above).
+                // still try AI first - the design contract in the comment above).
                 $kw_budget_deferred = false;
 
                 // Set when the kw AI attempt was INCONCLUSIVE (provider outage) and no
                 // keyword resulted: dependent desc/title must then defer like a budget
-                // skip — tomorrow's healthy run may derive the AI keyword and generate
+                // skip - tomorrow's healthy run may derive the AI keyword and generate
                 // AI dependents, which a heuristic fill today would permanently forfeit.
                 $kw_inconclusive = false;
 
@@ -371,7 +372,7 @@ function bps_run_automation($context = 'cron') {
                         if (bps_ai_last_call_dispatched()) $did_ai_call = true;
                         if ($ai_call_counts()) $calls++;
                         if ($kw_status === 'budget' || $kw_status === 'deadline') {
-                            // Monthly cap tripped mid-run, or the wall-clock budget lapsed —
+                            // Monthly cap tripped mid-run, or the wall-clock budget lapsed  - 
                             // neither says anything about the post. Defer like a per-run cap
                             // skip so tomorrow's run tries AI first instead of permanently
                             // locking in a heuristic value.
@@ -410,7 +411,7 @@ function bps_run_automation($context = 'cron') {
                         if (bps_ai_last_call_dispatched()) $did_ai_call = true;
                         if ($ai_call_counts()) $calls++;
                         if ($desc_status === 'budget' || $desc_status === 'deadline') {
-                            // Defer — leaves the field empty so a later run can still
+                            // Defer - leaves the field empty so a later run can still
                             // generate it with AI, matching the per-run cap contract.
                             if ($desc_status === 'budget') $monthly_budget_ok = false;
                         } else {
@@ -425,7 +426,7 @@ function bps_run_automation($context = 'cron') {
                         // AI-mode snippets need a keyword for the prompt; when no keyword could
                         // be derived at all the AI path can never run, so heuristic-fill now
                         // instead of starving this post on every future run. Budget-deferred
-                        // keywords are NOT that case — those posts wait for tomorrow's AI.
+                        // keywords are NOT that case - those posts wait for tomorrow's AI.
                         $desc = BPS_Optimizer::heuristic_meta_desc($post->ID);
                         $desc_attempted = true;
                     }
@@ -498,27 +499,26 @@ function bps_run_automation($context = 'cron') {
                         if ($ai_call_counts()) $calls++;
                         if ($alt_status === 'budget') {
                             $monthly_budget_ok = false;
-                        } elseif ($alt_value === '' && !$alt_dispatched && !bps_ai_last_call_image_failed()) {
-                            // Whole chain skipped without a single request for a RUN-LEVEL
-                            // reason (no vision-capable model configured, or the deadline
-                            // lapsed) — defer to a later run instead of permanently writing
-                            // the keyword/title fallback for an alt the user asked to be
+                        } elseif ($alt_value !== '' || $alt_dispatched || bps_ai_last_call_image_failed()) {
+                            // Not attempted when the whole chain was skipped without a single
+                            // request for a RUN-LEVEL reason (no vision-capable model configured,
+                            // or the deadline lapsed): defer to a later run instead of permanently
+                            // writing the keyword/title fallback for an alt the user asked to be
                             // AI-generated. A failed IMAGE download is different: the image
                             // itself is the blocker, so the heuristic fallback below is the
                             // right permanent answer (else the count never converges).
-                        } else {
                             $alt_attempted = true;
                             $alt_conclusive = in_array($alt_status, ['ok', 'empty', 'cache'], true);
                         }
                     } elseif ($alt_mode === 'heuristic') {
                         $alt_attempted = true;
                     }
-                    // A budget-skipped AI alt is deferred to the next run — writing the
+                    // A budget-skipped AI alt is deferred to the next run - writing the
                     // keyword/title now would permanently lock in a heuristic value the
                     // user asked to be AI-generated.
                     if ($alt_value === '' && $alt_attempted) $alt_value = $keyword ?: $title;
                     if ($alt_value !== '') {
-                        $alt_clean = sanitize_text_field($alt_value);
+                        $alt_clean = bps_clamp_alt($alt_value);
                         if (get_option('bps_dry_run_mode', '0') === '1') {
                             update_post_meta($thumb_id, '_bps_proposed_image_alt', $alt_clean);
                         } else {
@@ -538,7 +538,7 @@ function bps_run_automation($context = 'cron') {
                 } elseif ($gen_failed) {
                     // Nothing could be generated for this post (empty/stopword title, or
                     // the model conclusively produced nothing). After 3 strikes, flag it
-                    // for manual attention and stop selecting it — otherwise it re-burns
+                    // for manual attention and stop selecting it - otherwise it re-burns
                     // AI calls every run forever while the dashboard count silently never
                     // drops. Editing the post clears the flag; the stored timestamp also
                     // expires it after 30 days (see the candidate query) so a flag can
@@ -555,7 +555,7 @@ function bps_run_automation($context = 'cron') {
                 if ($did_ai_call && $calls < $max_per_run) sleep($delay);
             }
         }
-        // Post loop done (or budget/deadline hit) — snapshot progress so a later fatal
+        // Post loop done (or budget/deadline hit) - snapshot progress so a later fatal
         // still leaves truthful numbers.
         $write_last_run('running');
     }
@@ -569,7 +569,7 @@ function bps_run_automation($context = 'cron') {
     if ($alt_mode !== 'off' && class_exists('BPS_Media_Alt') && $items_done < $heuristic_cap && time() <= $run_deadline) {
         $media_ai_budget = 0;
         // $monthly_budget_ok gate: an exhausted month must DEFER AI-mode sweep items
-        // (media_limit becomes 0 below, skipping the sweep) — running it would burn the
+        // (media_limit becomes 0 below, skipping the sweep) - running it would burn the
         // batch converting AI-requested alts to heuristics and re-fire the budget notice
         // per image, exactly what the hoisted check exists to prevent.
         if ($alt_mode === 'ai' && $monthly_budget_ok) {
@@ -596,7 +596,7 @@ function bps_run_automation($context = 'cron') {
 
     // Field-work progress snapshot for the catch-up re-arm: the orphan pass below
     // increments $processed for pure suggestion-cache warming, which must not count as
-    // chain progress — the backlog probe doesn't measure orphans, and counting them
+    // chain progress - the backlog probe doesn't measure orphans, and counting them
     // would let stale-orphan churn re-arm the chain forever (72 runs/day) while the
     // probed field backlog never moves.
     $field_processed = $processed;
@@ -612,7 +612,7 @@ function bps_run_automation($context = 'cron') {
             ? max(0, $max_per_run - $calls)
             : 25;
         $orphan_done = 0;
-        // Suspend per-add cache invalidation during the orphan pass — without this, each of
+        // Suspend per-add cache invalidation during the orphan pass - without this, each of
         // the ~25 orphans wired per run would force a 5000-post orphan-list rebuild via
         // BPS_Orphan_Detector::invalidate(), making cron runs minutes long. Bust ONCE at
         // the end of the loop so the next dashboard load reflects the new count.
@@ -637,16 +637,16 @@ function bps_run_automation($context = 'cron') {
                 ? BPS_AI_Helpers::internal_link_suggestions((int) $o['id'], 30, ['deadline' => $run_deadline])
                 : BPS_Orphan_Detector::similar_pages((int) $o['id'], $autolink_on_for_cron ? 50 : 5);
             $did_orphan_ai = ($orphan_mode === 'ai') && function_exists('bps_ai_last_call_dispatched') && bps_ai_last_call_dispatched();
-            $sugs = array_values(is_array($sugs) ? $sugs : []);
+            $sugs = array_values($sugs);
             if (empty($sugs) && $orphan_mode === 'ai') {
                 // AI yielded nothing (provider failure or unusable JSON). Without a fallback
-                // the empty list would be cached and — with autolink on — the orphan
+                // the empty list would be cached and - with autolink on - the orphan
                 // would stay unwired. Heuristic similar-pages keeps the run productive; the
                 // cache keeps mode 'ai' so the next refresh retries the provider.
                 $sugs = array_values((array) BPS_Orphan_Detector::similar_pages((int) $o['id'], $autolink_on_for_cron ? 50 : 5));
                 $fallbacks++;
             }
-            // Cron previously cached suggestions and stopped — when bps_orphan_autolink_enabled
+            // Cron previously cached suggestions and stopped - when bps_orphan_autolink_enabled
             // is on, the inline path (BPS_Optimizer::process_orphan_item) is the only path that
             // wrote `_bps_autolink_targets`. AI-mode orphans never go through the inline path,
             // so the auto-fix silently failed for the entire AI flow. Run the same wiring here,
@@ -658,7 +658,7 @@ function bps_run_automation($context = 'cron') {
             }
             BPS_Orphan_Detector::cache_suggestions((int) $o['id'], $orphan_mode, $sugs, $autolink_on_for_cron, $wired);
             $orphan_done++;
-            // Only count AI budget for calls that actually left the server — cache hits
+            // Only count AI budget for calls that actually left the server - cache hits
             // and candidate-less early returns used to eat the orphan budget as no-ops.
             if ($did_orphan_ai) $calls++;
             $processed++;
@@ -704,15 +704,15 @@ function bps_run_automation($context = 'cron') {
         $daily = ['date' => $today, 'calls' => 0];
     }
     $daily['calls'] += $calls;
-    if (false === add_option('bps_auto_calls_today', $daily, '', 'no')) {
+    if (false === add_option('bps_auto_calls_today', $daily, '', false)) {
         update_option('bps_auto_calls_today', $daily, false);
     }
 
     // Re-arm a follow-up run iff: both toggles on, this run was NOT provider-downgraded,
-    // work remains, and THIS run made FIELD progress (a zero-progress run — provider
-    // outage, everything deferred — breaks the chain so it can't spin all night; the
+    // work remains, and THIS run made FIELD progress (a zero-progress run - provider
+    // outage, everything deferred - breaks the chain so it can't spin all night; the
     // next regular scheduled run re-arms it. Orphan cache warming deliberately doesn't
-    // count — see $field_processed above). The 20-minute spacing clears the 15-minute
+    // count - see $field_processed above). The 20-minute spacing clears the 15-minute
     // stale-lock window, so a catch-up event can never race a live run into double spend.
     if (get_option('bps_schedule_enabled', '0') === '1'
             && get_option('bps_catchup_enabled', '1') === '1'

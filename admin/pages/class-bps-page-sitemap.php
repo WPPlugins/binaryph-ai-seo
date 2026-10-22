@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Page_Sitemap {
-    public static function render() {
+    public static function render(): void {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
         $enabled = get_option('bps_sitemap_enabled', '1') === '1';
         $ours    = BPS_Sitemap::serving();
@@ -38,7 +38,7 @@ class BPS_Page_Sitemap {
                             $obj = get_post_type_object($type);
                             $n = (int) (wp_count_posts($type)->publish ?? 0);
                             if (!$obj || !$n) continue; ?>
-                            <li><?php echo esc_html($obj->labels->name); ?> — <?php
+                            <li><?php echo esc_html($obj->labels->name); ?>: <?php
                                 /* translators: %d: number of published items */
                                 echo esc_html(sprintf(_n('%d published', '%d published', $n, 'binaryph-ai-seo'), $n)); ?></li>
                         <?php endforeach; ?>

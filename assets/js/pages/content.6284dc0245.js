@@ -8,27 +8,38 @@
 
     function urlParams() {
         var p = new URLSearchParams(window.location.search);
-        if (p.get('type')) state.type = p.get('type');
-        if (p.get('missing')) state.missing = p.get('missing');
+        if (p.get('type')) state.type = /** @type {string} */ (p.get('type'));
+        if (p.get('missing')) state.missing = /** @type {string} */ (p.get('missing'));
     }
 
+    /**
+     * @param {string | null} s
+     */
     function escapeHtml(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; });
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (/** @type {string} */ c) { return /** @type {Record<string, string>} */ ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; });
     }
 
+    /**
+     * @param {{ id: string; edit_link: any; title: any; focus_kw: any; meta_desc: any; }} item
+     */
     function rowTpl(item) {
         return '<tr data-id="' + item.id + '">' +
             '<td><input type="checkbox" class="bps-row-check" aria-label="' + escapeHtml(i18n.select_row || 'Select') + '"></td>' +
             '<td><a href="' + escapeHtml(item.edit_link || '#') + '" target="_blank">' + escapeHtml(item.title || (i18n.no_title || '(no title)')) + '</a></td>' +
-            '<td><input type="text" class="bps-input-kw" value="' + escapeHtml(item.focus_kw) + '" placeholder="—"></td>' +
-            '<td><input type="text" class="bps-input-desc" value="' + escapeHtml(item.meta_desc) + '" placeholder="—" maxlength="160"></td>' +
+            '<td><input type="text" class="bps-input-kw" value="' + escapeHtml(item.focus_kw) + '" placeholder="-"></td>' +
+            '<td><input type="text" class="bps-input-desc" value="' + escapeHtml(item.meta_desc) + '" placeholder="-" maxlength="160"></td>' +
             '<td><span class="bps-pill" data-state="idle"><span class="bps-dot"></span><span class="bps-pill-label">' + escapeHtml(i18n.idle || 'Idle') + '</span></span></td>' +
             '<td><button type="button" class="bps-btn bps-row-generate">' + escapeHtml(i18n.generate || 'Generate') + '</button> <button type="button" class="bps-btn bps-btn-primary bps-row-apply">' + escapeHtml(i18n.apply || 'Apply') + '</button></td>' +
             '</tr>';
     }
 
+    /**
+     * @param {HTMLElement} row
+     * @param {string} st
+     * @param {string} label
+     */
     function setPill(row, st, label) {
-        var pill = row.querySelector('.bps-pill');
+        var pill = /** @type {HTMLElement} */ (row.querySelector('.bps-pill'));
         if (!pill) return;
         pill.dataset.state = st;
         var lbl = pill.querySelector('.bps-pill-label');
@@ -36,7 +47,7 @@
     }
 
     function load() {
-        var tbody = document.getElementById('bps-content-rows');
+        var tbody = /** @type {HTMLElement} */ (document.getElementById('bps-content-rows'));
         var table = document.getElementById('bps-content-table');
         if (!tbody) return;
         if (table) table.setAttribute('aria-busy', 'true');
@@ -60,8 +71,8 @@
                     var maxPages = Math.max(1, state.pages);
                     var pgLabel = (i18n.pagination_label || '%total% items · page %page% of %pages%')
                         .replace('%total%', res.total)
-                        .replace('%page%', state.page)
-                        .replace('%pages%', maxPages);
+                        .replace('%page%', String(state.page))
+                        .replace('%pages%', String(maxPages));
                     pg.innerHTML = '<button type="button" class="bps-btn" id="bps-page-prev" aria-label="' + escapeHtml(i18n.prev_page || 'Previous page') + '"' + (state.page <= 1 ? ' disabled' : '') + '>&lsaquo;</button> '
                         + '<span>' + escapeHtml(pgLabel) + '</span> '
                         + '<button type="button" class="bps-btn" id="bps-page-next" aria-label="' + escapeHtml(i18n.next_page || 'Next page') + '"' + (state.page >= maxPages ? ' disabled' : '') + '>&rsaquo;</button>';
@@ -75,14 +86,20 @@
             });
     }
 
+    /**
+     * @param {HTMLElement} row
+     */
     function generateRow(row) {
         var id = row.dataset.id;
         setPill(row, 'generating', i18n.generating || 'Generating');
         var mode = (window.bpsCore && window.bpsCore.opt_mode) || 'heuristic';
-        var kwInput = row.querySelector('.bps-input-kw');
-        var descInput = row.querySelector('.bps-input-desc');
+        var kwInput = /** @type {HTMLInputElement} */ (row.querySelector('.bps-input-kw'));
+        var descInput = /** @type {HTMLInputElement} */ (row.querySelector('.bps-input-desc'));
         var downgraded = false;
 
+        /**
+         * @param {{ downgraded: any; settings_url: string; }} r
+         */
         function warnDowngrade(r) {
             // The REST endpoint silently downgrades AI → heuristic when no provider is
             // configured, and now reports it via `r.downgraded` + settings_url so the
@@ -126,10 +143,13 @@
             .catch(function () { setPill(row, 'failed', i18n.failed || 'Failed'); return false; });
     }
 
+    /**
+     * @param {HTMLElement} row
+     */
     function applyRow(row) {
         var id = row.dataset.id;
-        var kw = row.querySelector('.bps-input-kw').value.trim();
-        var desc = row.querySelector('.bps-input-desc').value.trim();
+        var kw = /** @type {HTMLInputElement} */ (row.querySelector('.bps-input-kw')).value.trim();
+        var desc = /** @type {HTMLInputElement} */ (row.querySelector('.bps-input-desc')).value.trim();
         setPill(row, 'saving', i18n.saving || 'Saving');
         var p = Promise.resolve();
         if (kw)   p = p.then(function () { return BPS.rest('/posts/' + id + '/save', { method: 'POST', data: { field: 'focus_kw', value: kw } }); });
@@ -139,46 +159,58 @@
     }
 
     document.addEventListener('change', function (e) {
-        if (e.target.id === 'bps-type') { state.type = e.target.value; state.page = 1; load(); }
-        if (e.target.id === 'bps-missing') { state.missing = e.target.value; state.page = 1; load(); }
-        if (e.target.id === 'bps-per-page') { state.per_page = parseInt(e.target.value, 10) || 20; state.page = 1; load(); }
-        if (e.target.id === 'bps-select-all') {
-            document.querySelectorAll('.bps-row-check').forEach(function (cb) { cb.checked = e.target.checked; });
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-type') { state.type = /** @type {HTMLInputElement} */ (e.target).value; state.page = 1; load(); }
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-missing') { state.missing = /** @type {HTMLInputElement} */ (e.target).value; state.page = 1; load(); }
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-per-page') { state.per_page = parseInt(/** @type {HTMLInputElement} */ (e.target).value, 10) || 20; state.page = 1; load(); }
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-select-all') {
+            document.querySelectorAll('.bps-row-check').forEach(function (cb) { /** @type {HTMLInputElement} */ (cb).checked = /** @type {HTMLInputElement} */ (e.target).checked; });
         }
     });
 
-    var searchTimer = null;
+    /**
+     * @type {number | null | undefined}
+     */
+    /** @type {number | undefined} */
+    var searchTimer;
     document.addEventListener('input', function (e) {
-        if (e.target.id === 'bps-search') {
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-search') {
             clearTimeout(searchTimer);
-            searchTimer = setTimeout(function () { state.search = e.target.value; state.page = 1; load(); }, 300);
+            searchTimer = setTimeout(function () { state.search = /** @type {HTMLInputElement} */ (e.target).value; state.page = 1; load(); }, 300);
         }
     });
 
     var bulk = { running: false, finished: false, cancelled: false, ok: 0, total: 0 };
 
+    /**
+     * @param {string} label
+     */
     function showBulkProgress(label) {
         var host = document.getElementById('bps-bulk-progress');
         if (!host) return;
         host.hidden = false;
-        var bar = host.querySelector('.bps-progress-bar');
+        var bar = /** @type {HTMLElement} */ (host.querySelector('.bps-progress-bar'));
         var pr  = host.querySelector('.bps-progress');
         if (bar) bar.style.width = '0%';
         if (pr)  pr.setAttribute('aria-valuenow', '0');
         var lbl = document.getElementById('bps-bulk-progress-label');
         if (lbl) lbl.textContent = label || (i18n.working || 'Working…');
-        var stop = document.getElementById('bps-bulk-cancel');
+        var stop = /** @type {HTMLInputElement} */ (document.getElementById('bps-bulk-cancel'));
         if (stop) { stop.disabled = false; stop.textContent = i18n.stop || 'Stop'; }
     }
 
+    /**
+     * @param {number} done
+     * @param {number} total
+     * @param {string} label
+     */
     function updateBulkProgress(done, total, label) {
         var host = document.getElementById('bps-bulk-progress');
         if (!host) return;
         var pct = total ? Math.round((done / total) * 100) : 0;
-        var bar = host.querySelector('.bps-progress-bar');
+        var bar = /** @type {HTMLElement} */ (host.querySelector('.bps-progress-bar'));
         var pr  = host.querySelector('.bps-progress');
         if (bar) bar.style.width = pct + '%';
-        if (pr)  pr.setAttribute('aria-valuenow', pct);
+        if (pr)  pr.setAttribute('aria-valuenow', String(pct));
         var lbl = document.getElementById('bps-bulk-progress-label');
         if (lbl) lbl.textContent = (label ? label + ' · ' : '') + done + ' / ' + total + ' · ' + pct + '%';
     }
@@ -188,6 +220,10 @@
         if (host) host.hidden = true;
     }
 
+    /**
+     * @param {string} message
+     * @param {string} type
+     */
     function finishBulk(message, type) {
         if (bulk.finished) return;
         bulk.finished = true;
@@ -196,6 +232,12 @@
         if (message) BPS.toast(message, type || 'info');
     }
 
+    /**
+     * @param {string} label
+     * @param {string | any[]} rows
+     * @param {(row: HTMLElement) => Promise<boolean>} perRowFn
+     * @param {string} finishMsg
+     */
     function runBulk(label, rows, perRowFn, finishMsg) {
         bulk.running = true;
         bulk.finished = false;
@@ -208,15 +250,15 @@
             if (bulk.finished) return; // cancel already finalised
             if (bulk.cancelled || i >= rows.length) {
                 if (bulk.cancelled) {
-                    finishBulk((i18n.bulk_stopped || 'Stopped — %done% / %total% done').replace('%done%', bulk.ok).replace('%total%', rows.length), 'info');
+                    finishBulk((i18n.bulk_stopped || 'Stopped: %done% / %total% done').replace('%done%', String(bulk.ok)).replace('%total%', String(rows.length)), 'info');
                 } else {
                     var type = fail === 0 ? 'success' : (bulk.ok === 0 ? 'error' : 'warning');
-                    finishBulk(finishMsg + ' ' + bulk.ok + ' / ' + rows.length + (fail ? (i18n.bulk_failed_suffix || ' (%n% failed)').replace('%n%', fail) : ''), type);
+                    finishBulk(finishMsg + ' ' + bulk.ok + ' / ' + rows.length + (fail ? (i18n.bulk_failed_suffix || ' (%n% failed)').replace('%n%', String(fail)) : ''), type);
                 }
                 return;
             }
             updateBulkProgress(i, rows.length, label);
-            perRowFn(rows[i]).then(function (success) {
+            perRowFn(rows[i]).then(function (/** @type {any} */ success) {
                 if (success) bulk.ok++; else fail++;
                 if (bulk.finished) return;
                 updateBulkProgress(i + 1, rows.length, label);
@@ -227,19 +269,19 @@
 
     document.addEventListener('click', function (e) {
         // Guard against clicks landing on non-element nodes (text nodes have no closest/classList).
-        var node = e.target;
+        var node = /** @type {HTMLInputElement} */ (e.target);
         if (!node || node.nodeType !== 1) return;
 
-        var genBtn = node.closest('.bps-row-generate');
+        var genBtn = /** @type {HTMLInputElement} */ (node.closest('.bps-row-generate'));
         if (genBtn) {
             genBtn.disabled = true;
-            generateRow(genBtn.closest('tr')).finally(function(){ genBtn.disabled = false; });
+            generateRow(/** @type {HTMLElement} */ (genBtn.closest('tr'))).finally(function(){ genBtn.disabled = false; });
             return;
         }
-        var applyBtn = node.closest('.bps-row-apply');
+        var applyBtn = /** @type {HTMLInputElement} */ (node.closest('.bps-row-apply'));
         if (applyBtn) {
             applyBtn.disabled = true;
-            applyRow(applyBtn.closest('tr')).finally(function(){ applyBtn.disabled = false; });
+            applyRow(/** @type {HTMLElement} */ (applyBtn.closest('tr'))).finally(function(){ applyBtn.disabled = false; });
             return;
         }
         var prevBtn = node.closest('#bps-page-prev');
@@ -257,8 +299,8 @@
             bulk.cancelled = true;
             node.disabled = true;
             node.textContent = i18n.stopping || 'Stopping…';
-            // Surface stopped state IMMEDIATELY — in-flight row will resolve into a no-op.
-            finishBulk((i18n.bulk_stopped || 'Stopped — %done% / %total% done').replace('%done%', bulk.ok).replace('%total%', bulk.total), 'info');
+            // Surface stopped state IMMEDIATELY - in-flight row will resolve into a no-op.
+            finishBulk((i18n.bulk_stopped || 'Stopped: %done% / %total% done').replace('%done%', String(bulk.ok)).replace('%total%', String(bulk.total)), 'info');
         }
         if (node.id === 'bps-bulk-generate') {
             if (bulk.running) return BPS.toast(i18n.bulk_already_running || 'A bulk action is already running', 'warning');

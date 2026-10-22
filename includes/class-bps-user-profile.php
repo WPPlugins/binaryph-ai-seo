@@ -5,7 +5,7 @@ if (!defined('ABSPATH')) exit;
 
 /**
  * Author identity fields on the user profile screen: job title and social profile URLs.
- * They feed the author Person node in the schema graph (sameAs / jobTitle) — the
+ * They feed the author Person node in the schema graph (sameAs / jobTitle) - the
  * experience/expertise signals Google and AI answer engines use to attribute content
  * to a real, verifiable person.
  */
@@ -13,7 +13,7 @@ class BPS_User_Profile {
     const META_JOB    = 'bps_job_title';
     const META_SAMEAS = 'bps_sameas';
 
-    public static function init() {
+    public static function init(): void {
         if (!is_admin()) return;
         add_action('show_user_profile', [__CLASS__, 'render']);
         add_action('edit_user_profile', [__CLASS__, 'render']);
@@ -21,7 +21,10 @@ class BPS_User_Profile {
         add_action('edit_user_profile_update', [__CLASS__, 'save']);
     }
 
-    public static function render($user) {
+    /**
+     * @param \WP_User $user
+     */
+    public static function render($user): void {
         if (!current_user_can('edit_user', $user->ID)) return;
         wp_nonce_field('bps_user_profile', 'bps_user_profile_nonce');
         ?>
@@ -42,7 +45,10 @@ class BPS_User_Profile {
         <?php
     }
 
-    public static function save($user_id) {
+    /**
+     * @param int $user_id
+     */
+    public static function save($user_id): void {
         if (!isset($_POST['bps_user_profile_nonce']) || !wp_verify_nonce(sanitize_key($_POST['bps_user_profile_nonce']), 'bps_user_profile')) return;
         if (!current_user_can('edit_user', $user_id)) return;
         if (isset($_POST['bps_job_title'])) {
@@ -58,6 +64,8 @@ class BPS_User_Profile {
     /**
      * One profile line → a clean absolute http(s) URL, or '' for anything else. esc_url_raw()
      * alone would turn "not a url" into "http://not%20a%20url".
+     * @param mixed $line
+     * @return string
      */
     public static function profile_url($line) {
         $line = trim((string) $line);
@@ -65,7 +73,11 @@ class BPS_User_Profile {
         return esc_url_raw($line, ['http', 'https']);
     }
 
-    /** Saved profile URLs for a user (the schema adds the core "Website" field itself). */
+    /**
+     * Saved profile URLs for a user (the schema adds the core "Website" field itself).
+     * @param mixed $user_id
+     * @return array<mixed>
+     */
     public static function sameas($user_id) {
         $urls = get_user_meta($user_id, self::META_SAMEAS, true);
         return is_array($urls) ? $urls : [];

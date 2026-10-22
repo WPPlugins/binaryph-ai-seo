@@ -3,6 +3,12 @@ if (!defined('ABSPATH')) exit;
 
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
+/**
+ * @param mixed $ai_platform
+ * @param array<mixed> $opts
+ * @param string $title
+ * @return mixed
+ */
 function binaryph_ai_seo_get_focus_keywords($title, $ai_platform = null, $opts = []) {
     $title = bps_strip_for_prompt($title);
     $locale_hint = bps_locale_hint();
@@ -16,6 +22,13 @@ function binaryph_ai_seo_get_focus_keywords($title, $ai_platform = null, $opts =
     return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 80);
 }
 
+/**
+ * @param mixed $ai_platform
+ * @param mixed $keyword
+ * @param array<mixed> $opts
+ * @param string $title
+ * @return mixed
+ */
 function binaryph_ai_seo_get_meta_description($title, $keyword, $ai_platform = null, $opts = []) {
     $title = bps_strip_for_prompt($title);
     $keyword = bps_strip_for_prompt($keyword);
@@ -28,6 +41,13 @@ function binaryph_ai_seo_get_meta_description($title, $keyword, $ai_platform = n
     return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 160);
 }
 
+/**
+ * @param mixed $ai_platform
+ * @param mixed $keyword
+ * @param array<mixed> $opts
+ * @param string $title
+ * @return mixed
+ */
 function bps_get_seo_title($title, $keyword, $ai_platform = null, $opts = []) {
     $title = bps_strip_for_prompt($title);
     $keyword = bps_strip_for_prompt($keyword);
@@ -37,7 +57,7 @@ function bps_get_seo_title($title, $keyword, $ai_platform = null, $opts = []) {
         $title, $keyword, $locale_hint
     );
     if (!isset($opts['search_query'])) $opts['search_query'] = trim($title . ' ' . $keyword);
-    // Clamp to the same 60 the prompt asks for and the metabox input's maxlength enforces —
+    // Clamp to the same 60 the prompt asks for and the metabox input's maxlength enforces  - 
     // a 61-70 char value was saved, then silently truncated by the browser on the next edit.
     return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), 60);
 }
@@ -46,6 +66,9 @@ function bps_get_seo_title($title, $keyword, $ai_platform = null, $opts = []) {
  * Defensive length clamp for AI output. Prompts ask for 155/60-char maximums but models
  * routinely overrun; an over-long snippet gets truncated mid-word by Google anyway, so
  * trim at a word boundary near the limit instead of persisting the overrun.
+ * @param int $max
+ * @param mixed $text
+ * @return string|null
  */
 function bps_clamp_ai_length($text, $max) {
     if (!is_string($text) || $text === '') return '';
@@ -56,9 +79,16 @@ function bps_clamp_ai_length($text, $max) {
     if ($last_space !== false && $last_space > ($max / 2)) {
         $cut = function_exists('mb_substr') ? mb_substr($cut, 0, $last_space) : substr($cut, 0, $last_space);
     }
-    return rtrim($cut, " .,;:-—…");
+    return preg_replace('/[\s.,;:\-\x{2013}\x{2014}\x{2026}]+$/u', '', $cut);
 }
 
+/**
+ * @param mixed $ai_platform
+ * @param string $context
+ * @param string $image_url
+ * @param array<mixed> $opts
+ * @return mixed
+ */
 function bps_get_image_alt($context, $image_url = '', $ai_platform = null, $opts = []) {
     $context = bps_strip_for_prompt($context);
     $image_url = $image_url ? esc_url_raw($image_url) : '';
@@ -67,10 +97,20 @@ function bps_get_image_alt($context, $image_url = '', $ai_platform = null, $opts
     $prompt = sprintf("Describe this image in 5-12 plain words for an HTML alt attribute. No quotes, no labels.%s Context: %s", $locale_hint, $context);
     $opts = is_array($opts) ? $opts : [];
     $opts['image_url'] = $image_url;
-    return bps_call_ai($prompt, $ai_platform, $opts);
+    return bps_clamp_ai_length(bps_call_ai($prompt, $ai_platform, $opts), BPS_ALT_MAX_CHARS);
 }
 
-function bps_locale_hint() {
+/**
+ * Alt text as stored: plain text, at most BPS_ALT_MAX_CHARS (125), cut at a word boundary.
+ * Screen readers and image search both stop paying attention after roughly that length.
+ *
+ * @param mixed $alt
+ */
+function bps_clamp_alt($alt): string {
+    return (string) bps_clamp_ai_length(sanitize_text_field((string) $alt), BPS_ALT_MAX_CHARS);
+}
+
+function bps_locale_hint(): string {
     if (get_option('bps_locale_aware_prompts', '1') !== '1') return '';
     $locale = get_locale();
     if (!$locale || $locale === 'en_US' || $locale === 'en_GB') return '';
@@ -84,74 +124,84 @@ function bps_locale_hint() {
  *
  *  status:      none|cache|budget|no_chain|ok|empty|error
  *               'empty' = at least one provider answered (HTTP < 400) but the model
- *               produced nothing usable — evidence about the CONTENT, strike-eligible.
- *               'error' = every provider failed/was skipped — evidence about the
+ *               produced nothing usable - evidence about the CONTENT, strike-eligible.
+ *               'error' = every provider failed/was skipped - evidence about the
  *               PROVIDERS, never a strike.
  *  dispatched:  count of HTTP requests actually sent (0 on cache hit / budget gate /
- *               empty chain — the cron must not burn its AI quota on those).
+ *               empty chain - the cron must not burn its AI quota on those).
  *  errors:      provider => reason; flushed into ONE notice only when the whole chain
  *               fails, so a successful failover no longer leaves scary error notices.
+ * @return mixed
  */
 function &bps_ai_call_state() {
     static $state = ['status' => 'none', 'dispatched' => 0, 'errors' => [], 'saw_empty' => false, 'deadline_skips' => 0, 'img_fails' => 0];
     return $state;
 }
 
-function bps_ai_state_reset() {
+function bps_ai_state_reset(): void {
     $s =& bps_ai_call_state();
     $s = ['status' => 'none', 'dispatched' => 0, 'errors' => [], 'saw_empty' => false, 'deadline_skips' => 0, 'img_fails' => 0];
 }
 
-/** @internal Executor-side: record why one provider attempt produced nothing. */
-function bps_ai_note_error($platform, $msg) {
+/**
+ * @internal Executor-side: record why one provider attempt produced nothing.
+ * @param string $msg
+ * @param mixed $platform
+ */
+function bps_ai_note_error($platform, $msg): void {
     $s =& bps_ai_call_state();
     $s['errors'][(string) $platform] = (string) $msg;
 }
 
 /** @internal Executor-side: an HTTP request is actually leaving the server. */
-function bps_ai_note_dispatch() {
+function bps_ai_note_dispatch(): void {
     $s =& bps_ai_call_state();
     $s['dispatched']++;
 }
 
 /** @internal Executor-side: a provider answered but with an empty/unusable completion. */
-function bps_ai_note_empty_completion() {
+function bps_ai_note_empty_completion(): void {
     $s =& bps_ai_call_state();
     $s['saw_empty'] = true;
 }
 
 /**
- * @internal A provider was skipped purely because the caller's time budget ran out —
+ * @internal A provider was skipped purely because the caller's time budget ran out  - 
  * a routine cron condition, not a provider failure. Tracked separately so a call whose
  * ONLY "failures" are deadline skips ends as status 'deadline' with no error notice.
+ * @param mixed $platform
  */
-function bps_ai_note_deadline_skip($platform) {
+function bps_ai_note_deadline_skip($platform): void {
     $s =& bps_ai_call_state();
     $s['errors'][(string) $platform] = __('skipped (run time budget spent)', 'binaryph-ai-seo');
     $s['deadline_skips']++;
 }
 
 /**
- * @internal The IMAGE could not be downloaded/inlined — a per-image problem, unlike
+ * @internal The IMAGE could not be downloaded/inlined - a per-image problem, unlike
  * the run-level zero-dispatch skips (vision gate, budget, deadline). Alt callers use
  * this to decide between heuristic-filling THIS image (converges: the image itself is
  * the blocker) and deferring the whole batch (nothing can succeed this run).
+ * @param mixed $platform
  */
-function bps_ai_note_image_fetch_failure($platform) {
+function bps_ai_note_image_fetch_failure($platform): void {
     $s =& bps_ai_call_state();
     $s['errors'][(string) $platform] = __('image download failed', 'binaryph-ai-seo');
     $s['img_fails']++;
 }
 
-function bps_ai_last_call_image_failed() {
+function bps_ai_last_call_image_failed(): bool {
     return bps_ai_call_state()['img_fails'] > 0;
 }
 
+/**
+ * @return mixed
+ */
 function bps_ai_last_call_status() {
     return bps_ai_call_state()['status'];
 }
 
-function bps_ai_last_call_dispatched() {
+function bps_ai_last_call_dispatched(): bool {
     return bps_ai_call_state()['dispatched'] > 0;
 }
 
@@ -165,15 +215,19 @@ function bps_ai_last_call_errors() {
  * failover (BPS_AI_Router), per-provider search context, response cleanup.
  * Returns string (cleaned) or '' on hard failure.
  *
- * Recognized $opts: image_url, search_query, fresh, raw (skip the one-liner cleanup —
+ * Recognized $opts: image_url, search_query, fresh, raw (skip the one-liner cleanup  - 
  * JSON-returning features died when the cleaner reduced fenced replies to '{'),
- * deadline (absolute unix ts — stop starting new provider attempts past it).
+ * deadline (absolute unix ts - stop starting new provider attempts past it).
+ * @param mixed $opts
+ * @param mixed $platform
+ * @param mixed $prompt
+ * @return mixed
  */
 function bps_call_ai($prompt, $platform = null, $opts = []) {
     bps_ai_state_reset();
     $state =& bps_ai_call_state();
 
-    // Cache key includes a config version (bumped when routing/search settings change —
+    // Cache key includes a config version (bumped when routing/search settings change  - 
     // the same prompt can legitimately produce different output under a new config) and
     // the search query, since injected SERP context changes the effective prompt. The
     // raw flag is keyed too so a cleaned value never cross-serves a raw caller.
@@ -183,7 +237,7 @@ function bps_call_ai($prompt, $platform = null, $opts = []) {
         . '|' . (empty($opts['raw']) ? '' : 'raw')
         . '|v' . (int) get_option('bps_ai_cache_ver', 1)
     );
-    // opts.fresh bypasses the read side of the cache — used by the interactive
+    // opts.fresh bypasses the read side of the cache - used by the interactive
     // "Regenerate" buttons, where clicking again means "give me a DIFFERENT take",
     // not the same cached line for the next hour. The result is still written back.
     if (empty($opts['fresh'])) {
@@ -206,7 +260,7 @@ function bps_call_ai($prompt, $platform = null, $opts = []) {
         // that no longer decrypt, openwebui without a URL). The old code fell through to
         // a notice ending in "Last error: " with nothing after the colon.
         $state['status'] = 'no_chain';
-        bps_remember_admin_notice(__('No AI provider is enabled and configured — check Settings → AI & Search (API keys may be missing or failed to decrypt).', 'binaryph-ai-seo'), 'error');
+        bps_remember_admin_notice(__('No AI provider is enabled and configured: check Settings → AI & Search (API keys may be missing or failed to decrypt).', 'binaryph-ai-seo'), 'error');
         return '';
     }
 
@@ -232,7 +286,7 @@ function bps_call_ai($prompt, $platform = null, $opts = []) {
     }
 
     // A call that never dispatched and whose only "failures" are time-budget skips is a
-    // routine truncated-run condition — not a provider outage. Give it its own terminal
+    // routine truncated-run condition - not a provider outage. Give it its own terminal
     // status (inconclusive to the cron's strike logic) and skip the scary error notice.
     if ($state['dispatched'] === 0 && !$state['saw_empty']
             && $state['deadline_skips'] > 0 && count($state['errors']) === $state['deadline_skips']) {
@@ -253,8 +307,10 @@ function bps_call_ai($prompt, $platform = null, $opts = []) {
 
 /**
  * Ordered provider chain for one call. Delegates to the load balancer (strategy,
- * rotation, cooldown-aware failover). Signature kept for back-compat — third-party
+ * rotation, cooldown-aware failover). Signature kept for back-compat - third-party
  * code that calls this still gets a plain array of provider ids.
+ * @param mixed $preferred
+ * @return array<mixed>
  */
 function bps_provider_chain($preferred = null) {
     if (class_exists('BPS_AI_Router')) {
@@ -268,10 +324,11 @@ function bps_provider_chain($preferred = null) {
 
 /**
  * True when at least one provider that the user might actually use is configured.
- * With the load balancer present this is exactly "the pool is non-empty" — the same
+ * With the load balancer present this is exactly "the pool is non-empty" - the same
  * set bps_call_ai() will route to. Local providers (ollama) only count when
  * deliberately enabled/chosen, so the dashboard AI toggles don't claim AI works on a
  * site that never set anything up.
+ * @return bool
  */
 function bps_has_any_provider_configured() {
     // pool() = providers that are ENABLED in the load balancer AND have credentials (or
@@ -299,6 +356,9 @@ function bps_has_any_provider_configured() {
     return false;
 }
 
+/**
+ * @return bool
+ */
 function bps_within_budget() {
     $cap = (int) get_option('bps_monthly_budget_cents', 0);
     if ($cap <= 0) return true;
@@ -311,7 +371,11 @@ function bps_within_budget() {
     return $sum < $cap;
 }
 
-function bps_remember_admin_notice($msg, $type = 'info') {
+/**
+ * @param string $msg
+ * @param string $type
+ */
+function bps_remember_admin_notice($msg, $type = 'info'): void {
     $notices = get_transient('bps_admin_notices') ?: [];
     $notices[] = ['msg' => $msg, 'type' => $type, 'time' => time()];
     set_transient('bps_admin_notices', array_slice($notices, -5), HOUR_IN_SECONDS);
@@ -336,9 +400,9 @@ add_action('admin_notices', function () {
 
     // WP-Cron health: the daily automation is the plugin's install-and-forget engine. If the
     // event is queued but hours overdue, WP-Cron isn't firing (DISABLE_WP_CRON without a real
-    // cron job, or zero site traffic) — tell the user instead of silently doing nothing.
+    // cron job, or zero site traffic) - tell the user instead of silently doing nothing.
     // The inverse failure was previously invisible: AI features enabled but the schedule
-    // itself off (Automation checkbox unticked) — the dashboard toggle read "On — every
+    // itself off (Automation checkbox unticked) - the dashboard toggle read "On - every
     // feature uses AI on the daily cron" while the cron handler returned on line 1.
     if (get_option('bps_schedule_enabled', '0') !== '1' && BPS_Capabilities::user_can()
             && class_exists('BPS_Optimizer') && in_array('ai', BPS_Optimizer::resolve_features(), true)) {
@@ -355,7 +419,7 @@ add_action('admin_notices', function () {
             /* translators: %d: number of hours the scheduled run is overdue */
             echo esc_html(sprintf(__('The daily run is %d+ hours overdue, which usually means WP-Cron is not firing on this host.', 'binaryph-ai-seo'), (int) floor((time() - $next) / HOUR_IN_SECONDS))) . ' ';
             if (defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) {
-                echo esc_html__('DISABLE_WP_CRON is set — add a real cron job that requests wp-cron.php every few minutes.', 'binaryph-ai-seo');
+                echo esc_html__('DISABLE_WP_CRON is set: add a real cron job that requests wp-cron.php every few minutes.', 'binaryph-ai-seo');
             } else {
                 echo esc_html__('Low-traffic sites may need a real cron job that requests wp-cron.php every few minutes.', 'binaryph-ai-seo');
             }
@@ -363,7 +427,7 @@ add_action('admin_notices', function () {
         }
     }
 
-    // Queued notices carry provider/key diagnostics and are consumed on display — a
+    // Queued notices carry provider/key diagnostics and are consumed on display - a
     // non-SEO-manager landing on the dashboard must neither see nor swallow them.
     if (!BPS_Capabilities::user_can()) return;
     $notices = get_transient('bps_admin_notices');
@@ -384,8 +448,12 @@ add_action('admin_notices', function () {
  *  - external: BPS_Search results prepended to the prompt (cached, so chain failover
  *    doesn't repeat the search)
  * Failures feed the router's cooldown so the load balancer routes around sick providers.
+ * @param mixed $ai_platform
+ * @param mixed $opts
+ * @param mixed $prompt
+ * @return array<mixed>
  */
-function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
+function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []): array {
     $def = BPS_Providers::get($ai_platform);
     if (!$def) {
         bps_ai_note_error($ai_platform, __('unknown provider', 'binaryph-ai-seo'));
@@ -395,7 +463,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     $api_key = BPS_Providers::api_key($ai_platform);
 
     // Local providers need no key. Every other provider requires one. Only surface the
-    // admin notice when this provider was the *primary* — fallback-chain skips for
+    // admin notice when this provider was the *primary* - fallback-chain skips for
     // missing keys are an expected/healthy state and shouldn't spam the UI.
     if ($api_key === '' && !empty($def['needs_key'])) {
         bps_ai_note_error($ai_platform, __('no API key', 'binaryph-ai-seo'));
@@ -426,7 +494,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
         }
     }
 
-    // Image calls need a vision-capable model — skip the provider instead of burning a
+    // Image calls need a vision-capable model - skip the provider instead of burning a
     // doomed request when the model list says the selected model can't see.
     if ($image_url) {
         $gate_timeout = ($deadline > 0) ? max(0, min(15, $remaining - 3)) : 15;
@@ -437,7 +505,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
         }
     }
 
-    // Recompute after the gate — its model-list fetch may have consumed budget.
+    // Recompute after the gate - its model-list fetch may have consumed budget.
     $timeout = 30;
     if ($deadline > 0) {
         $remaining = $deadline - time();
@@ -466,14 +534,14 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     switch ($def['family']) {
         case 'gemini':
             $endpoint = str_replace('{model}', rawurlencode($model), $endpoint);
-            // Header auth (current docs) rather than ?key= — keeps the key out of URL logs.
+            // Header auth (current docs) rather than ?key= - keeps the key out of URL logs.
             $headers['x-goog-api-key'] = $api_key;
             $parts = [['text' => $prompt]];
             if ($image_url) {
                 $img_data = bps_fetch_image_base64($image_url, min(15, $timeout));
                 if (!$img_data) {
                     // Proceeding without the image would make the model hallucinate a
-                    // description of an image it never saw — and that invented alt text
+                    // description of an image it never saw - and that invented alt text
                     // gets written as real. Skip; the chain (or the caller's heuristic
                     // fallback) handles it. Not a provider failure: no cooldown.
                     bps_ai_note_image_fetch_failure($ai_platform);
@@ -518,7 +586,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
                 $headers['X-Title'] = get_bloginfo('name');
             }
             if ($image_url && !empty($def['inline_images'])) {
-                // Provider rejects remote image URLs (e.g. Cerebras) — inline as a data URI.
+                // Provider rejects remote image URLs (e.g. Cerebras) - inline as a data URI.
                 // Fetch failure skips the provider: sending the text-only "describe this
                 // image" prompt would persist a hallucinated description as real alt text.
                 $img_data = bps_fetch_image_base64($image_url, min(15, $timeout));
@@ -533,7 +601,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
                 : $prompt;
             $payload = ['messages' => [['role' => 'user', 'content' => $content]]];
             if ($native_kind === 'groq_compound' && !$image_url) {
-                // Groq's built-in web search IS the compound system — the request routes
+                // Groq's built-in web search IS the compound system - the request routes
                 // through it instead of the selected model (no tool definitions needed).
                 // Never on image calls: the vision gate validated the SELECTED model, and
                 // compound-mini rejects multimodal content arrays.
@@ -596,7 +664,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             if (is_array($meta)) {
                 $upstream = is_string($meta['provider_name'] ?? null) ? $meta['provider_name'] : '';
                 $raw = $meta['raw'] ?? '';
-                if (!is_string($raw)) $raw = ($raw === null) ? '' : (string) wp_json_encode($raw);
+                if (!is_string($raw)) $raw = (string) wp_json_encode($raw);
                 $detail = trim($upstream . ($raw !== '' ? ': ' . substr($raw, 0, 200) : ''));
                 if ($detail !== '') $msg .= " [$detail]";
             }
@@ -610,7 +678,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             // provider's own back-off expectation instead of a blind default.
             $retry_after = ($code === 429) ? (int) wp_remote_retrieve_header($response, 'retry-after') : 0;
             // Deterministic client errors (bad request/model/key, no balance) won't heal
-            // in the default 300s — retrying every expiry just burns wall-clock. Cool
+            // in the default 300s - retrying every expiry just burns wall-clock. Cool
             // longer; a fixed key/model clears instantly via record_success on the next
             // successful call (cooling providers are still attempted last, not excluded).
             if (in_array($code, [400, 401, 402, 403, 404, 422], true)) {
@@ -634,11 +702,11 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
 
     switch ($def['family']) {
         case 'gemini':
-            // parts is a repeated field — grounded (google_search) responses routinely
+            // parts is a repeated field - grounded (google_search) responses routinely
             // split the answer across several text parts; reading only parts[0] silently
             // truncates. Thought-summary parts (thinking models) are skipped.
             // A safety-blocked prompt (promptFeedback.blockReason, no candidates) is a
-            // valid envelope: the model refused THIS input — content evidence, not a
+            // valid envelope: the model refused THIS input - content evidence, not a
             // provider failure to cool down.
             $text = '';
             $envelope_ok = isset($data['candidates'][0]) || isset($data['promptFeedback']['blockReason']);
@@ -648,7 +716,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
             }
             $prompt_tokens = (int) ($data['usageMetadata']['promptTokenCount'] ?? 0);
             // Thinking tokens (2.5+/3.x) are billed at the output rate but reported
-            // separately from candidatesTokenCount — on short SEO prompts they are often
+            // separately from candidatesTokenCount - on short SEO prompts they are often
             // the bulk of the bill.
             $completion_tokens = (int) ($data['usageMetadata']['candidatesTokenCount'] ?? 0)
                 + (int) ($data['usageMetadata']['thoughtsTokenCount'] ?? 0);
@@ -680,11 +748,11 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     }
 
     if (!is_string($text) || $text === '') {
-        // HTTP < 400 but nothing usable. Three distinct cases: an in-body error — array
+        // HTTP < 400 but nothing usable. Three distinct cases: an in-body error - array
         // shape (OpenRouter 200-with-error) or bare string ({"error":"..."}: Ollama's
-        // shape) — is a PROVIDER failure; a well-formed reply envelope with empty
+        // shape) - is a PROVIDER failure; a well-formed reply envelope with empty
         // content (reasoning models answering only in `reasoning`) is the MODEL
-        // producing nothing — the only strike-eligible case; anything else (HTML from a
+        // producing nothing - the only strike-eligible case; anything else (HTML from a
         // proxy/CDN, gateway junk) is a provider failure too. All three cool the
         // provider, which previously never happened here, so a sick provider kept
         // winning the first chain slot forever.
@@ -711,7 +779,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     }
 
     $cost = bps_estimate_cost($ai_platform, $model, $prompt_tokens, $completion_tokens);
-    // The OpenRouter web plugin bills ~$0.005 per request even on ':free' models —
+    // The OpenRouter web plugin bills ~$0.005 per request even on ':free' models  - 
     // without this surcharge the monthly budget gate could never see that spend.
     if ($native_kind === 'openrouter_plugin') $cost += 0.5;
     // Gemini Google Search grounding bills per grounded request on the paid tier
@@ -726,11 +794,16 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []) {
     return [$text];
 }
 
+/**
+ * @param int $timeout
+ * @param mixed $url
+ * @return mixed
+ */
 function bps_fetch_image_base64($url, $timeout = 15) {
     // Memoized per request: a failover chain calls this once per provider for the SAME
     // image; re-downloading (especially a failing URL at full timeout) multiplied the
     // cost by the chain length. Failures (null, a few bytes) are kept for the whole
-    // request; only the LAST successful payload is retained — chains run serially over
+    // request; only the LAST successful payload is retained - chains run serially over
     // one image URL, and keeping every multi-MB base64 body would OOM an AI alt cron
     // run that walks dozens of images in one PHP request.
     static $memo = [];
@@ -741,7 +814,7 @@ function bps_fetch_image_base64($url, $timeout = 15) {
     $r = wp_remote_get($url, ['timeout' => max(3, (int) $timeout), 'limit_response_size' => $max_bytes]);
     if (is_wp_error($r) || wp_remote_retrieve_response_code($r) >= 400) return $memo[$url] = null;
     $body = wp_remote_retrieve_body($r);
-    // >= max also rejects bodies truncated by limit_response_size — a partial image
+    // >= max also rejects bodies truncated by limit_response_size - a partial image
     // would base64 into a corrupt payload the provider 400s on.
     if (!$body || strlen($body) >= $max_bytes) return $memo[$url] = null;
     // Header values are case-insensitive (RFC 9110); lowercase both for the image/*
@@ -749,7 +822,7 @@ function bps_fetch_image_base64($url, $timeout = 15) {
     $mime = wp_remote_retrieve_header($r, 'content-type') ?: 'image/jpeg';
     if (is_array($mime)) $mime = (string) reset($mime);
     $mime = strtolower(trim(strtok($mime, ';'))); // "; charset=..." is invalid inside a data URI / Gemini mime_type
-    // Hotlink-protection 403s and soft-404s return HTML with a 200 — not an image.
+    // Hotlink-protection 403s and soft-404s return HTML with a 200 - not an image.
     if (strpos($mime, 'image/') !== 0) return $memo[$url] = null;
     if ($last_success_url !== null && $last_success_url !== $url) {
         unset($memo[$last_success_url]);
@@ -764,8 +837,11 @@ function bps_fetch_image_base64($url, $timeout = 15) {
  * via filter.
  *
  * Model keys are matched exactly first, then as the LONGEST key that prefixes the model
- * id — so dated/preview/-latest variants ("gemini-2.5-flash-preview-09-2025",
+ * id - so dated/preview/-latest variants ("gemini-2.5-flash-preview-09-2025",
  * "gemini-2.5-flash-lite-latest") price like their family instead of the default.
+ * @param mixed $model
+ * @param mixed $provider
+ * @return mixed
  */
 function bps_price_per_1k($provider, $model) {
     $flash = ['in' => 0.03, 'out' => 0.25];   // gemini 2.5 flash: $0.30 / $2.50 per 1M
@@ -776,11 +852,11 @@ function bps_price_per_1k($provider, $model) {
             'gemini-2.5-pro'           => ['in' => 0.125, 'out' => 1.0],
             'gemini-2.0-flash-lite'    => ['in' => 0.0075, 'out' => 0.03],
             'gemini-2.0-flash'         => ['in' => 0.01, 'out' => 0.04],
-            // Stable aliases track the current generation — price them like 2.5.
+            // Stable aliases track the current generation - price them like 2.5.
             'gemini-flash-lite-latest' => ['in' => 0.01, 'out' => 0.04],
             'gemini-flash-latest'      => $flash,
             'gemini-pro-latest'        => ['in' => 0.125, 'out' => 1.0],
-            // 3.x: no firm table here — treat as 2.5 flash so the budget gate still counts it.
+            // 3.x: no firm table here - treat as 2.5 flash so the budget gate still counts it.
             'gemini-3'                 => $flash,
             'gemma'                    => ['in' => 0, 'out' => 0], // Gemma on the Gemini API is free
             'default'                  => $flash,
@@ -789,10 +865,10 @@ function bps_price_per_1k($provider, $model) {
         'openrouter' => ['default' => ['in' => 0.05, 'out' => 0.10]],
         // Pollinations is paid-tier as of 2025 (`enter.pollinations.ai`); leaving this at
         // zero meant the monthly budget cap could never trip on Pollinations usage.
-        // Conservative ballpark — users can override via the `bps_price_per_1k` filter.
+        // Conservative ballpark - users can override via the `bps_price_per_1k` filter.
         'pollinations' => ['default' => ['in' => 0.05, 'out' => 0.10]],
         // Groq/Cerebras/Mistral all have genuinely free rate-limited tiers, which is the
-        // configuration this plugin targets — the budget gate shouldn't count them.
+        // configuration this plugin targets - the budget gate shouldn't count them.
         // Users on paid plans can override via the filter below.
         'groq'      => ['default' => ['in' => 0, 'out' => 0]],
         'cerebras'  => ['default' => ['in' => 0, 'out' => 0]],
@@ -820,13 +896,27 @@ function bps_price_per_1k($provider, $model) {
     return apply_filters('bps_price_per_1k', $row, $provider, $model);
 }
 
-function bps_estimate_cost($provider, $model, $prompt_tokens, $completion_tokens) {
+/**
+ * @param mixed $completion_tokens
+ * @param mixed $model
+ * @param mixed $prompt_tokens
+ * @param mixed $provider
+ */
+function bps_estimate_cost($provider, $model, $prompt_tokens, $completion_tokens): float {
     $rate = bps_price_per_1k($provider, $model);
     $cents = (($prompt_tokens / 1000) * $rate['in']) + (($completion_tokens / 1000) * $rate['out']);
     return round($cents, 4);
 }
 
-function bps_log_ai_call($provider, $model, $pt, $ct, $cents, $success) {
+/**
+ * @param int|float $cents
+ * @param mixed $ct
+ * @param mixed $model
+ * @param mixed $provider
+ * @param mixed $pt
+ * @param bool $success
+ */
+function bps_log_ai_call($provider, $model, $pt, $ct, $cents, $success): void {
     // Cost-accounting MUST persist regardless of the audit-log toggle: `bps_within_budget`
     // sums this same table to enforce the monthly cap. Earlier versions short-circuited
     // here when audit-log was off, which silently turned off the budget gate.

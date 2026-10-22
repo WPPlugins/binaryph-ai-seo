@@ -6,7 +6,7 @@ if (!defined('ABSPATH')) exit;
 
 /**
  * Markdown versions of public posts/pages for AI agents (llmstxt.org convention):
- * append ".md" to any post URL — /2026/09/30/my-post/ → /2026/09/30/my-post.md — or use
+ * append ".md" to any post URL - /2026/09/30/my-post/ → /2026/09/30/my-post.md - or use
  * ?bps_format=md on sites with plain permalinks. Clean text with YAML front matter is far
  * cheaper and more reliable for LLMs to read than theme HTML.
  *
@@ -15,17 +15,22 @@ if (!defined('ABSPATH')) exit;
  */
 class BPS_Markdown {
 
-    public static function init() {
+    public static function init(): void {
         if (!self::enabled()) return;
         add_action('template_redirect', [__CLASS__, 'maybe_serve'], 0);
+        add_action('template_redirect', [__CLASS__, 'link_header'], 1);
         add_action('wp_head', [__CLASS__, 'head_link'], 3);
     }
 
-    public static function enabled() {
+    public static function enabled(): bool {
         return get_option('bps_markdown_enabled', '1') === '1';
     }
 
-    /** Markdown URL for a post, or '' when the post is not eligible. */
+    /**
+     * Markdown URL for a post, or '' when the post is not eligible.
+     * @param mixed $post
+     * @return string
+     */
     public static function url_for($post) {
         $post = get_post($post);
         if (!self::eligible($post)) return '';
@@ -42,6 +47,10 @@ class BPS_Markdown {
         return isset($parts['query']) ? $url . '?' . $parts['query'] : $url;
     }
 
+    /**
+     * @param WP_Post|null $post
+     * @return bool
+     */
     public static function eligible($post) {
         if (!$post instanceof WP_Post) return false;
         if ($post->post_status !== 'publish' || $post->post_password !== '') return false;
@@ -50,13 +59,25 @@ class BPS_Markdown {
         return (bool) apply_filters('bps_markdown_eligible', true, $post);
     }
 
-    public static function head_link() {
+    public static function head_link(): void {
         if (!is_singular()) return;
         $url = self::url_for(get_queried_object());
         if ($url) echo '<link rel="alternate" type="text/markdown" href="' . esc_url($url) . '">' . "\n";
     }
 
-    public static function maybe_serve() {
+    /**
+     * The same alternate as an HTTP Link header, so an agent sees the Markdown copy from a
+     * HEAD request or the response headers alone, without parsing the HTML. The .md response
+     * never gets here: maybe_serve() (priority 0) exits after sending it. No content
+     * negotiation on Accept: page caches that ignore Vary would hand Markdown to browsers.
+     */
+    public static function link_header(): void {
+        if (!is_singular() || headers_sent()) return;
+        $url = self::url_for(get_queried_object());
+        if ($url) header('Link: <' . esc_url_raw($url) . '>; rel="alternate"; type="text/markdown"', false);
+    }
+
+    public static function maybe_serve(): void {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- public read-only format switch.
         $format = isset($_GET['bps_format']) ? sanitize_key(wp_unslash($_GET['bps_format'])) : '';
         $post = null;
@@ -75,7 +96,7 @@ class BPS_Markdown {
             $id = url_to_postid(trailingslashit($html_url));
             if (!$id) $id = url_to_postid($html_url);
             $post = $id ? get_post($id) : null;
-            // The .md must map back onto the post's real permalink — otherwise any path
+            // The .md must map back onto the post's real permalink - otherwise any path
             // ending in a matching slug fragment could serve content.
             if ($post && untrailingslashit(get_permalink($post)) !== untrailingslashit($html_url)) $post = null;
         }
@@ -97,7 +118,10 @@ class BPS_Markdown {
         exit;
     }
 
-    public static function render($post) {
+    /**
+     * @param WP_Post $post
+     */
+    public static function render($post): string {
         $cache_key = 'bps_md_' . $post->ID . '_' . md5($post->post_modified_gmt . BINARYPH_AI_SEO_VERSION);
         $cached = get_transient($cache_key);
         if (is_string($cached) && $cached !== '') return $cached;
@@ -107,7 +131,7 @@ class BPS_Markdown {
         $html = apply_filters('the_content', get_the_content(null, false, $post)); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- core filter.
         wp_reset_postdata();
         // The auto-displayed FAQ is appended only inside the main loop, which a .md request
-        // never enters — add it here so the Markdown copy matches the page.
+        // never enters - add it here so the Markdown copy matches the page.
         if (get_option('bps_faq_display', '0') === '1' && class_exists('BPS_Schema_Extra') && !has_shortcode($post->post_content, 'bps_faq')) {
             $html .= BPS_Schema_Extra::faq_html($post->ID);
         }
@@ -118,7 +142,7 @@ class BPS_Markdown {
             'title'         => $title,
             'url'           => get_permalink($post),
             'description'   => $desc,
-            'author'        => get_the_author_meta('display_name', $post->post_author),
+            'author'        => get_the_author_meta('display_name', (int) $post->post_author),
             'published'     => gmdate('c', strtotime($post->post_date_gmt . ' +0000')),
             'modified'      => gmdate('c', strtotime($post->post_modified_gmt . ' +0000')),
         ];
@@ -142,7 +166,10 @@ class BPS_Markdown {
         return $out;
     }
 
-    private static function yaml($v) {
+    /**
+     * @param mixed $v
+     */
+    private static function yaml($v): string {
         return '"' . str_replace(['\\', '"', "\n", "\r"], ['\\\\', '\\"', ' ', ''], (string) $v) . '"';
     }
 
@@ -150,6 +177,8 @@ class BPS_Markdown {
      * Small, dependency-free HTML → Markdown converter covering what post content actually
      * contains: headings, paragraphs, emphasis, links, images, lists (nested), quotes,
      * code, tables, rules. Scripts, styles, forms and embeds' chrome are dropped.
+     * @param mixed $html
+     * @return string|null
      */
     public static function html_to_markdown($html) {
         $html = trim((string) $html);
@@ -166,16 +195,28 @@ class BPS_Markdown {
         return preg_replace("/\n{3,}/", "\n\n", $md);
     }
 
-    private static function children($node, $depth) {
+    /**
+     * @param mixed $depth
+     * @param mixed $node
+     */
+    private static function children($node, $depth): string {
         $out = '';
         foreach ($node->childNodes as $child) $out .= self::node($child, $depth);
         return $out;
     }
 
-    private static function inline($node) {
+    /**
+     * @param DOMElement $node
+     */
+    private static function inline($node): string {
         return trim(preg_replace('/\s+/u', ' ', self::children($node, 0)));
     }
 
+    /**
+     * @param mixed $depth
+     * @param mixed $n
+     * @return string
+     */
     private static function node($n, $depth) {
         if ($n instanceof DOMText) {
             $text = preg_replace('/\s+/u', ' ', $n->wholeText);
@@ -268,7 +309,10 @@ class BPS_Markdown {
         }
     }
 
-    private static function table($table) {
+    /**
+     * @param DOMElement $table
+     */
+    private static function table($table): string {
         $rows = [];
         foreach ($table->getElementsByTagName('tr') as $tr) {
             $cells = [];

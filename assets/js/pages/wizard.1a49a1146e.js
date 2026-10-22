@@ -4,6 +4,9 @@
 
     var i18n = (window.bpsCore && window.bpsCore.i18n) || {};
 
+    /**
+     * @param {string} html
+     */
     function showResult(html) {
         var el = document.getElementById('bps-wizard-result');
         if (!el) return;
@@ -12,10 +15,10 @@
     }
 
     // Orphan auto-link consent toggle (same option the dashboard toggle drives).
-    var wizAutolink = document.getElementById('bps-wizard-autolink-btn');
+    var wizAutolink = /** @type {HTMLElement} */ (document.getElementById('bps-wizard-autolink-btn'));
     if (wizAutolink) {
         wizAutolink.addEventListener('click', function () {
-            var wrap = wizAutolink.closest('.bps-ai-toggle');
+            var wrap = /** @type {HTMLElement} */ (wizAutolink.closest('.bps-ai-toggle'));
             var wasOn = wrap && wrap.dataset.state === 'on';
             BPS.rest('/optimize/autolink', { method: 'POST', data: { enabled: !wasOn } }).then(function (res) {
                 var on = !!(res && res.enabled);
@@ -24,16 +27,16 @@
                 var txt = wizAutolink.querySelector('.bps-ai-toggle-text');
                 if (txt) txt.textContent = on ? (i18n.on || 'On') : (i18n.off || 'Off');
                 BPS.toast(on
-                    ? (i18n.autolink_on || 'Auto-link on — the daily automation will wire orphan pages up.')
+                    ? (i18n.autolink_on || 'Auto-link on: the daily automation will wire orphan pages up.')
                     : (i18n.autolink_off || 'Auto-link off.'), 'success', 4000);
             }).catch(BPS.restCatch);
         });
     }
 
     document.addEventListener('click', function (e) {
-        var qs = e.target.closest('#bps-quick-setup');
-        var preset = e.target.closest('.bps-preset-card');
-        var reset = e.target.closest('#bps-reset-defaults');
+        var qs = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('#bps-quick-setup'));
+        var preset = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('.bps-preset-card'));
+        var reset = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('#bps-reset-defaults'));
 
         if (reset) {
             BPS.modal({
@@ -66,7 +69,7 @@
                 var adminBase = (window.bpsCore && window.bpsCore.admin_url ? window.bpsCore.admin_url : '/wp-admin/');
                 var dash = adminBase + 'admin.php?page=binaryph-seo';
                 var third = r.detected_third_party
-                    ? (i18n.third_party_notice || 'We noticed <strong>%s</strong> is active — we will work alongside it.').replace('%s', r.detected_third_party) + ' '
+                    ? (i18n.third_party_notice || 'We noticed <strong>%s</strong> is active: we will work alongside it.').replace('%s', String(r.detected_third_party)) + ' '
                     : '';
                 var keyNote = r.has_provider
                     ? ''
@@ -81,7 +84,7 @@
                     '<li>' + (i18n.auto_schema || 'Article, Breadcrumb, Organization, FAQ, HowTo, Product, Recipe, Event, Course &amp; Job Posting schema') + '</li>' +
                     '<li>' + (r.has_provider
                         ? (i18n.auto_daily_ai || 'Daily automation (using your AI key)')
-                        : (i18n.auto_daily_heuristic || 'Daily automation (heuristic mode now — add a key to upgrade to AI)')) + '</li>' +
+                        : (i18n.auto_daily_heuristic || 'Daily automation (heuristic mode now: add a key to upgrade to AI)')) + '</li>' +
                     '<li>' + (i18n.auto_llms || '<code>/llms.txt</code> for AI crawlers · attachment redirects · noindex on date/search archives') + '</li>' +
                     '</ul></div>';
 
@@ -122,11 +125,11 @@
                     BPS.toast(i18n.preset_failed || 'Could not apply preset', 'error');
                     return null;
                 }
-                BPS.toast((i18n.preset_applied || 'Preset applied: %s').replace('%s', preset.querySelector('h3') ? preset.querySelector('h3').textContent : id), 'success');
+                BPS.toast((i18n.preset_applied || 'Preset applied: %s').replace('%s', preset.querySelector('h3') ? /** @type {HTMLHeadingElement} */ (preset.querySelector('h3')).textContent || '' : String(id)), 'success');
                 // Then auto-run quick setup with this preset's overrides already in place.
                 return BPS.rest('/quick-setup', { method: 'POST' });
             }).then(function (r) {
-                if (!r) return; // Preset failed above — stay on the page.
+                if (!r) return; // Preset failed above - stay on the page.
                 window.location.href = (window.bpsCore && window.bpsCore.admin_url ? window.bpsCore.admin_url : '/wp-admin/') + 'admin.php?page=binaryph-seo';
             }).catch(function (e) {
                 preset.disabled = false;

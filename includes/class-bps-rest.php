@@ -6,15 +6,18 @@ if (!defined('ABSPATH')) exit;
 class BPS_REST {
     const NS = 'bps/v1';
 
-    public static function init() {
+    public static function init(): void {
         add_action('rest_api_init', [__CLASS__, 'routes']);
     }
 
+    /**
+     * @return bool
+     */
     public static function permission() {
         return BPS_Capabilities::user_can();
     }
 
-    public static function routes() {
+    public static function routes(): void {
         register_rest_route(self::NS, '/content', [
             'methods' => 'GET',
             'permission_callback' => [__CLASS__, 'permission'],
@@ -72,7 +75,7 @@ class BPS_REST {
         register_rest_route(self::NS, '/optimize/cancel', ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => fn() => rest_ensure_response(BPS_Optimizer::cancel())]);
         register_rest_route(self::NS, '/optimize/status', ['methods' => 'GET',  'permission_callback' => [__CLASS__, 'permission'], 'callback' => fn() => rest_ensure_response(BPS_Optimizer::status())]);
         register_rest_route(self::NS, '/optimize/retry',  ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => function ($req) {
-            // get_json_params() is null for a missing/non-JSON body — passing that on
+            // get_json_params() is null for a missing/non-JSON body - passing that on
             // TypeErrors in array_merge(). Reject anything that isn't an item object.
             $item = $req->get_json_params();
             if (!is_array($item) || empty($item)) {
@@ -83,7 +86,7 @@ class BPS_REST {
         register_rest_route(self::NS, '/optimize/autolink', ['methods' => 'POST', 'permission_callback' => [__CLASS__, 'permission'], 'callback' => function ($req) {
             // Toggle the orphan auto-link feature from the dashboard. Saves the same options
             // exposed on Settings → Schema (kept as the canonical store) so flipping here
-            // immediately affects every code path that reads them — inline optimizer,
+            // immediately affects every code path that reads them - inline optimizer,
             // cron worker, and the front-end `the_content` filter.
             $enabled = (bool) $req->get_param('enabled') ? '1' : '0';
             $count_raw = $req->get_param('count');
@@ -94,7 +97,7 @@ class BPS_REST {
                 update_option('bps_orphan_autolink_count', $count);
             }
             // Toggling on/off changes whether `_bps_autolink_targets` count as inbound links
-            // in the orphan detector — bust the cache so the dashboard count updates without
+            // in the orphan detector - bust the cache so the dashboard count updates without
             // waiting on the 1-hour transient.
             if ($previous !== $enabled && class_exists('BPS_Orphan_Detector')) {
                 BPS_Orphan_Detector::invalidate();
@@ -183,7 +186,7 @@ class BPS_REST {
                 $force_reset = (bool) $req->get_param('reset');
                 BPS_Presets::apply_quick_setup($force_reset);
                 $third = BPS_Adapter_Factory::detected_third_party();
-                // Fixable-item estimate from the cheap cached totals — the old
+                // Fixable-item estimate from the cheap cached totals - the old
                 // count(BPS_Optimizer::preview()) built the full queue including a
                 // 5000-post orphan scan, which timed out on large sites and made the
                 // wizard report "Setup failed" even though setup had succeeded.
@@ -221,7 +224,7 @@ class BPS_REST {
                 $page = max(1, (int) $req->get_param('page'));
                 $per_page = min(100, max(5, (int) $req->get_param('per_page') ?: 20));
                 $field = sanitize_key($req->get_param('field') ?: '');
-                // Sources carry a ':dryrun' suffix (e.g. 'cron:dryrun') — sanitize_key
+                // Sources carry a ':dryrun' suffix (e.g. 'cron:dryrun') - sanitize_key
                 // would eat the colon, so use a matching custom whitelist instead.
                 $source = preg_replace('/[^a-z0-9:_\-]/', '', strtolower((string) $req->get_param('source')));
                 $search = sanitize_text_field((string) $req->get_param('search'));
@@ -229,7 +232,7 @@ class BPS_REST {
                 $total = BPS_Audit_Logger::count($field, $source, $search);
                 $rows = BPS_Audit_Logger::recent($per_page, ($page - 1) * $per_page, $field, $source, $search);
 
-                // Prime the post cache once for the page — the old page did an uncached
+                // Prime the post cache once for the page - the old page did an uncached
                 // get_the_title() per row (100 queries per render).
                 $ids = array_values(array_unique(array_filter(array_map(function ($r) {
                     return (int) $r->post_id;
@@ -253,7 +256,7 @@ class BPS_REST {
                         'title'       => $title !== '' ? $title : ('#' . (int) $r->post_id),
                         'edit_link'   => (string) $edit,
                         'field'       => (string) $r->field,
-                        // Excerpts only — old/new are LONGTEXT and a page of raw values
+                        // Excerpts only - old/new are LONGTEXT and a page of raw values
                         // could be megabytes.
                         'old_excerpt' => wp_trim_words((string) $r->old_value, 12),
                         'new_excerpt' => wp_trim_words((string) $r->new_value, 12),
@@ -357,7 +360,7 @@ class BPS_REST {
                     ? BPS_AI_Helpers::extract_faq($id)
                     : BPS_AI_Helpers::extract_faq_heuristic($id);
                 if (empty($faqs) && $mode === 'ai') {
-                    // Provider failed or returned unusable JSON — the heuristic extractor
+                    // Provider failed or returned unusable JSON - the heuristic extractor
                     // still finds question-shaped headings, so the click isn't a dead end.
                     $faqs = BPS_AI_Helpers::extract_faq_heuristic($id);
                     if (!empty($faqs)) $mode = 'heuristic';
@@ -405,15 +408,15 @@ class BPS_REST {
                 $sugs = ($mode === 'ai')
                     ? BPS_AI_Helpers::internal_link_suggestions($id)
                     : BPS_Orphan_Detector::similar_pages($id, $autolink_on ? 50 : 5);
-                $sugs = is_array($sugs) ? array_values($sugs) : [];
+                $sugs = array_values($sugs);
                 if (empty($sugs) && $mode === 'ai') {
-                    // AI yielded nothing — heuristic fallback so the click still produces
+                    // AI yielded nothing - heuristic fallback so the click still produces
                     // suggestions (and wires the orphan when autolink is on).
                     $sugs = array_values((array) BPS_Orphan_Detector::similar_pages($id, $autolink_on ? 50 : 5));
                 }
                 // Wire autolinks when the toggle is on, then persist the suggestion cache with
                 // the wired count, so a single-row "Find similar / AI suggestions" click on the
-                // Tools page also fixes that orphan — not just the bulk button — and an
+                // Tools page also fixes that orphan - not just the bulk button - and an
                 // unproductive attempt retries on the short TTL instead of parking for a week.
                 $wired = 0;
                 if ($autolink_on && !empty($sugs)) {
@@ -443,7 +446,7 @@ class BPS_REST {
             'permission_callback' => [__CLASS__, 'permission'],
             'callback' => function ($req) use ($access_guard) {
                 $id = (int) $req['id'];
-                // Writes suggestion meta onto this post — same per-post check as /ai/*.
+                // Writes suggestion meta onto this post - same per-post check as /ai/*.
                 $err = $access_guard($id);
                 if ($err) return $err;
                 $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
@@ -451,7 +454,7 @@ class BPS_REST {
                 // room when popular source posts hit the per-source cap. Display still gets
                 // sliced to 5 below.
                 $pool = BPS_Orphan_Detector::similar_pages($id, $autolink_on ? 50 : 5);
-                $pool = is_array($pool) ? array_values($pool) : [];
+                $pool = array_values($pool);
                 $display = array_slice($pool, 0, 5);
                 $wired = 0;
                 if ($autolink_on && !empty($pool)) {
@@ -471,7 +474,7 @@ class BPS_REST {
             'callback' => function ($req) {
                 $body = $req->get_json_params();
                 $ids  = is_array($body['ids'] ?? null) ? array_map('intval', $body['ids']) : [];
-                // The Tools page "Preview suggestions only" button passes wire:false —
+                // The Tools page "Preview suggestions only" button passes wire:false  - 
                 // it must NOT write live auto-links (that's what the wire button is for).
                 $wire = !array_key_exists('wire', (array) $body) || !empty($body['wire']);
                 $autolink_on = $wire && class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled();
@@ -482,11 +485,11 @@ class BPS_REST {
                 foreach ($ids as $orphan_id) {
                     $orphan_id = (int) $orphan_id;
                     if ($orphan_id <= 0) continue;
-                    // Per-post check (writes suggestion meta onto the orphan) — skip, don't fail the batch.
+                    // Per-post check (writes suggestion meta onto the orphan) - skip, don't fail the batch.
                     if (!current_user_can('edit_post', $orphan_id)) continue;
                     if (++$count > 25) break;
                     $pool = BPS_Orphan_Detector::similar_pages($orphan_id, $autolink_on ? 50 : 5);
-                    $pool = is_array($pool) ? array_values($pool) : [];
+                    $pool = array_values($pool);
                     $display = array_slice($pool, 0, 5);
                     $results[$orphan_id] = $display;
                     $wired = 0;
@@ -503,7 +506,7 @@ class BPS_REST {
                 return rest_ensure_response(['results' => $results, 'wired' => $autolink_on]);
             },
         ]);
-        // "Wire up auto-links for all orphans" — server-side batched bulk that operates on
+        // "Wire up auto-links for all orphans" - server-side batched bulk that operates on
         // the FULL orphan list (not just the 500-row visible slice). The Tools-page JS
         // polls this until done, showing progress + counters.
         register_rest_route(self::NS, '/orphans/wire-step', [
@@ -516,7 +519,7 @@ class BPS_REST {
             },
         ]);
 
-        // Per-row "Apply" — wires a single source-post → orphan auto-link from the Tools page.
+        // Per-row "Apply" - wires a single source-post → orphan auto-link from the Tools page.
         // Also enables the autolink feature on first apply (otherwise the meta would be
         // written but never render). Returns autolink_on so the JS can flip its UI state.
         register_rest_route(self::NS, '/orphans/wire-one', [
@@ -551,7 +554,7 @@ class BPS_REST {
         // ---- 404 maintenance ----
         // Bulk auto-fix-by-similarity was removed in v2.5.0. v2.5.1 reintroduces a SAFER
         // form: server computes suggestions, modal lets user select-all + review + apply
-        // only the checked rows. Every redirect is still an explicit user decision —
+        // only the checked rows. Every redirect is still an explicit user decision  - 
         // just on one screen instead of clicking through 50+ rows individually.
         register_rest_route(self::NS, '/redirects/preview-suggestions', [
             'methods' => 'GET',
@@ -644,8 +647,8 @@ class BPS_REST {
             'methods' => 'GET',
             'permission_callback' => [__CLASS__, 'permission'],
             'callback' => function () {
-                // Stream the CSV directly with explicit headers — same pattern as
-                // /tools/settings/export — to avoid WP_REST_Response double-encoding.
+                // Stream the CSV directly with explicit headers - same pattern as
+                // /tools/settings/export - to avoid WP_REST_Response double-encoding.
                 $filename = 'bps-redirects-' . gmdate('Ymd-His') . '.csv';
                 nocache_headers();
                 header('Content-Type: text/csv; charset=' . get_bloginfo('charset'));
@@ -682,7 +685,7 @@ class BPS_REST {
                 nocache_headers();
                 header('Content-Type: application/json; charset=' . get_bloginfo('charset'));
                 header('Content-Disposition: attachment; filename="' . $filename . '"');
-                // Body is JSON text served with application/json Content-Type — HTML escaping would corrupt it.
+                // Body is JSON text served with application/json Content-Type - HTML escaping would corrupt it.
                 echo BPS_Settings_IO::export_json(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
                 exit;
             },
@@ -713,17 +716,22 @@ class BPS_REST {
     /**
      * Stricter check for write-heavy admin tasks like data migration.
      * Requires raw `manage_options` even if a custom role grants `bps_manage_seo`.
+     * @return bool
      */
     public static function permission_admin() {
         return current_user_can('manage_options');
     }
 
+    /**
+     * @param mixed $req
+     * @return WP_REST_Response
+     */
     public static function list_content($req) {
         $allowed_types = ['post', 'page'];
         if (post_type_exists('product')) $allowed_types[] = 'product';
         $allowed_missing = ['', 'focus_kw', 'meta_desc', 'seo_title', 'canonical'];
 
-        // 'all' spans every supported type — the dashboard cards count posts+pages(+products),
+        // 'all' spans every supported type - the dashboard cards count posts+pages(+products),
         // so their "Fix now" links land here with type=all to show the same population.
         $type_raw = sanitize_key($req->get_param('type') ?: 'post');
         $type = ($type_raw === 'all') ? $allowed_types : (in_array($type_raw, $allowed_types, true) ? $type_raw : 'post');
@@ -770,6 +778,10 @@ class BPS_REST {
         ]);
     }
 
+    /**
+     * @param string $field
+     * @return array<int|string, array<int|string, array<string, mixed>|string>|string>
+     */
     private static function missing_meta_query($field) {
         $keys = bps_meta_key_aliases($field === 'image_alt' ? 'focus_kw' : $field);
         $sub = ['relation' => 'AND'];
@@ -782,6 +794,10 @@ class BPS_REST {
         return $sub;
     }
 
+    /**
+     * @param mixed $req
+     * @return WP_Error|WP_REST_Response
+     */
     public static function regenerate($req) {
         $post_id = (int) $req['id'];
         $field = sanitize_key($req->get_param('field'));
@@ -874,6 +890,10 @@ class BPS_REST {
         ]);
     }
 
+    /**
+     * @param mixed $req
+     * @return WP_Error|WP_REST_Response
+     */
     public static function save_field($req) {
         $post_id = (int) $req['id'];
         $field = sanitize_key($req->get_param('field'));
@@ -893,7 +913,7 @@ class BPS_REST {
                 wp_update_post(['ID' => $post_id, 'post_name' => $slug]);
                 BPS_Audit_Logger::log($post_id, 'slug', $old, $slug, 'manual');
                 if (get_option('bps_redirect_404_logging', '1') === '1' && $old && $old !== $slug) {
-                    // Build both sides from real permalinks — '/' . slug . '/'
+                    // Build both sides from real permalinks - '/' . slug . '/'
                     // only matches flat /%postname%/ structures and produces a
                     // dead redirect for child pages or date/category permalinks.
                     $new_permalink = get_permalink($post_id);
@@ -911,6 +931,10 @@ class BPS_REST {
         return rest_ensure_response(['ok' => true]);
     }
 
+    /**
+     * @param mixed $req
+     * @return WP_Error|WP_REST_Response
+     */
     public static function bulk_apply($req) {
         $items = $req->get_param('items');
         if (!is_array($items)) return new WP_Error('bad_request', 'items required', ['status' => 400]);
@@ -928,12 +952,16 @@ class BPS_REST {
         return rest_ensure_response(['ok' => true, 'applied' => $applied]);
     }
 
+    /**
+     * @param mixed $req
+     * @return WP_Error|WP_REST_Response
+     */
     public static function test_provider($req) {
         $platform = sanitize_key($req->get_param('platform') ?: get_option('bps_default_ai', 'pollinations'));
         // Same guards as real generation: the monthly budget cap applies to test pings too,
         // and a short cooldown stops button-mashing from hammering the provider.
         if (function_exists('bps_within_budget') && !bps_within_budget()) {
-            return new WP_Error('budget_reached', __('Monthly AI budget reached — test calls are paused too.', 'binaryph-ai-seo'), ['status' => 429]);
+            return new WP_Error('budget_reached', __('Monthly AI budget reached: test calls are paused too.', 'binaryph-ai-seo'), ['status' => 429]);
         }
         if (get_transient('bps_test_provider_cooldown_' . $platform)) {
             return new WP_Error('too_fast', __('Please wait a few seconds between test calls.', 'binaryph-ai-seo'), ['status' => 429]);
@@ -953,9 +981,11 @@ class BPS_REST {
     }
 
     /**
-     * GET /providers/{platform}/models — live model list, normalized + free-first sorted
+     * GET /providers/{platform}/models - live model list, normalized + free-first sorted
      * (BPS_Providers::fetch_models caches for 6h; ?refresh=1 busts). The settings tab
      * uses this to populate the model picker with "(free)" labels.
+     * @param mixed $req
+     * @return WP_Error|WP_REST_Response
      */
     public static function provider_models($req) {
         $platform = sanitize_key($req->get_param('platform'));
@@ -983,8 +1013,9 @@ class BPS_REST {
     }
 
     /**
-     * GET /providers/mistral/agents — the user's Mistral Studio agents, for picking the
+     * GET /providers/mistral/agents - the user's Mistral Studio agents, for picking the
      * web-search agent used by the mistral_agent search engine.
+     * @return WP_Error|WP_REST_Response
      */
     public static function mistral_agents() {
         $agents = BPS_Search::fetch_mistral_agents();
@@ -999,8 +1030,10 @@ class BPS_REST {
     }
 
     /**
-     * POST /search/test — one live query through a single engine so the user can verify
+     * POST /search/test - one live query through a single engine so the user can verify
      * keys before relying on the pool. Mirrors /test-provider's cooldown pattern.
+     * @param mixed $req
+     * @return WP_Error|WP_REST_Response
      */
     public static function test_search_engine($req) {
         $engine = sanitize_key($req->get_param('engine'));
@@ -1023,7 +1056,7 @@ class BPS_REST {
             'ok'      => true,
             'ms'      => $ms,
             'count'   => count($results),
-            'first'   => !empty($results) ? ($results[0]['title'] . ' — ' . $results[0]['url']) : '',
+            'first'   => !empty($results) ? ($results[0]['title'] . ': ' . $results[0]['url']) : '',
         ]);
     }
 }

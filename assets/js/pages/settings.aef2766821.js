@@ -3,7 +3,7 @@
     if (!window.BPS) return;
 
     document.addEventListener('click', function (e) {
-        var btn = e.target.closest('.bps-test-provider');
+        var btn = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('.bps-test-provider'));
         if (!btn) return;
         var provider = btn.dataset.provider;
         var orig = btn.textContent;
@@ -13,9 +13,9 @@
         BPS.rest('/test-provider', { method: 'POST', data: { platform: provider } })
             .then(function (r) {
                 if (r.ok) {
-                    BPS.toast(provider + ': OK in ' + r.ms + 'ms — ' + (r.response || ''), 'success');
+                    BPS.toast(provider + ': OK in ' + r.ms + 'ms: ' + (r.response || ''), 'success');
                 } else {
-                    BPS.toast(provider + ': failed (after ' + r.ms + 'ms) — ' + (r.error || 'check the key.'), 'error');
+                    BPS.toast(provider + ': failed (after ' + r.ms + 'ms): ' + (r.error || 'check the key.'), 'error');
                 }
             })
             .catch(function (err) {
@@ -30,36 +30,46 @@
 
     // ---- AI & Search tab: fetch model lists (free-first, "(free)" labels) ----
     var i18n = (window.bpsCore && window.bpsCore.i18n) || {};
+    /**
+     * @param {string} key
+     * @param {string} fallback
+     */
     function t(key, fallback) { return i18n[key] || fallback; }
 
+    /**
+     * @param {Element | null} select
+     * @param {any[]} rows
+     * @param {any} current
+     * @param {string} freeLabel
+     */
     function populatePicker(select, rows, current, freeLabel) {
-        select.innerHTML = '';
+        /** @type {HTMLElement} */ (select).innerHTML = '';
         var placeholder = document.createElement('option');
         placeholder.value = '';
-        placeholder.textContent = t('pick_model', '— pick from the list —');
-        select.appendChild(placeholder);
+        placeholder.textContent = t('pick_model', 'Pick from the list');
+        /** @type {HTMLElement} */ (select).appendChild(placeholder);
         var freeGroup = document.createElement('optgroup');
         freeGroup.label = t('free_group', 'Free');
         var paidGroup = document.createElement('optgroup');
         paidGroup.label = t('paid_group', 'Paid / metered');
-        rows.forEach(function (m) {
+        rows.forEach(function (/** @type {{ id: string, label: string, free: boolean }} */ m) {
             var opt = document.createElement('option');
             opt.value = m.id;
-            opt.textContent = m.id === m.label || !m.label ? m.id : m.label + ' — ' + m.id;
+            opt.textContent = m.id === m.label || !m.label ? m.id : m.label + ': ' + m.id;
             if (m.free) opt.textContent += ' ' + freeLabel;
             if (m.id === current) opt.selected = true;
             (m.free ? freeGroup : paidGroup).appendChild(opt);
         });
-        if (freeGroup.children.length) select.appendChild(freeGroup);
-        if (paidGroup.children.length) select.appendChild(paidGroup);
-        select.hidden = false;
+        if (freeGroup.children.length) /** @type {HTMLElement} */ (select).appendChild(freeGroup);
+        if (paidGroup.children.length) /** @type {HTMLElement} */ (select).appendChild(paidGroup);
+        /** @type {HTMLElement} */ (select).hidden = false;
     }
 
     document.addEventListener('click', function (e) {
-        var btn = e.target.closest('.bps-fetch-models');
+        var btn = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('.bps-fetch-models'));
         if (!btn) return;
         var provider = btn.dataset.provider;
-        var input = document.getElementById(btn.dataset.target);
+        var input = /** @type {HTMLInputElement} */ (document.getElementById(/** @type {string} */ (btn.dataset.target)));
         var select = document.querySelector('.bps-model-select[data-target="' + btn.dataset.target + '"]');
         if (!provider || !select) return;
         var orig = btn.textContent;
@@ -69,11 +79,11 @@
         BPS.rest('/providers/' + provider + '/models', { method: 'GET' })
             .then(function (r) {
                 if (!r.ok || !r.models || !r.models.length) {
-                    BPS.toast(t('no_models', 'No models returned — check the API key.'), 'error');
+                    BPS.toast(t('no_models', 'No models returned: check the API key.'), 'error');
                     return;
                 }
                 populatePicker(select, r.models, (input && input.value) || r.current || '', t('free_suffix', '(free)'));
-                BPS.toast(r.models.length + ' ' + t('models_loaded', 'models loaded — free ones first.'), 'success');
+                BPS.toast(r.models.length + ' ' + t('models_loaded', 'models loaded: free ones first.'), 'success');
             })
             .catch(function (err) { BPS.toast(err.message || t('fetch_failed', 'Fetch failed'), 'error'); })
             .then(function () {
@@ -83,19 +93,19 @@
             });
     });
 
-    // Picking from a fetched list writes into the text input — the input stays the
+    // Picking from a fetched list writes into the text input - the input stays the
     // saved field, so manual model ids keep working.
     document.addEventListener('change', function (e) {
-        if (!e.target.classList || !e.target.classList.contains('bps-model-select')) return;
-        var input = document.getElementById(e.target.dataset.target);
-        if (input && e.target.value) input.value = e.target.value;
+        if (!/** @type {HTMLElement} */ (e.target).classList || !/** @type {HTMLElement} */ (e.target).classList.contains('bps-model-select')) return;
+        var input = /** @type {HTMLInputElement} */ (document.getElementById(/** @type {string} */ (/** @type {HTMLElement} */ (e.target).dataset.target)));
+        if (input && /** @type {HTMLInputElement} */ (e.target).value) input.value = /** @type {HTMLInputElement} */ (e.target).value;
     });
 
     // ---- Fetch the user's Mistral agents for the search-agent picker ----
     document.addEventListener('click', function (e) {
-        var btn = e.target.closest('.bps-fetch-agents');
+        var btn = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('.bps-fetch-agents'));
         if (!btn) return;
-        var input = document.getElementById(btn.dataset.target);
+        var input = /** @type {HTMLInputElement} */ (document.getElementById(/** @type {string} */ (btn.dataset.target)));
         var select = document.querySelector('.bps-model-select[data-target="' + btn.dataset.target + '"]');
         if (!select) return;
         var orig = btn.textContent;
@@ -108,7 +118,7 @@
                     BPS.toast(t('no_agents', 'No agents found on this Mistral account.'), 'error');
                     return;
                 }
-                var rows = r.agents.map(function (a) {
+                var rows = r.agents.map(function (/** @type {{ id: any; name: string; model: string; }} */ a) {
                     return { id: a.id, label: a.name + (a.model ? ' (' + a.model + ')' : ''), free: false };
                 });
                 populatePicker(select, rows, (input && input.value) || r.current || '', '');
@@ -124,7 +134,7 @@
 
     // ---- Test a search engine ----
     document.addEventListener('click', function (e) {
-        var btn = e.target.closest('.bps-test-search');
+        var btn = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('.bps-test-search'));
         if (!btn) return;
         var engine = btn.dataset.engine;
         var orig = btn.textContent;
@@ -134,7 +144,7 @@
         BPS.rest('/search/test', { method: 'POST', data: { engine: engine } })
             .then(function (r) {
                 if (r.ok) {
-                    BPS.toast(engine + ': ' + r.count + ' ' + t('results_in', 'results in') + ' ' + r.ms + 'ms' + (r.first ? ' — ' + r.first : ''), 'success');
+                    BPS.toast(engine + ': ' + r.count + ' ' + t('results_in', 'results in') + ' ' + r.ms + 'ms' + (r.first ? ': ' + r.first : ''), 'success');
                 } else {
                     BPS.toast(engine + ': ' + (r.error || t('test_failed', 'test failed')), 'error');
                 }
@@ -147,41 +157,47 @@
             });
     });
 
-    // ---- Reorder provider / engine cards (buttons, not drag — works on touch) ----
+    // ---- Reorder provider / engine cards (buttons, not drag - works on touch) ----
+    /**
+     * @param {HTMLElement} stack
+     */
     function syncOrder(stack) {
         var isEngines = stack.id === 'bps-engine-stack';
-        var hidden = document.getElementById(isEngines ? 'bps_lb_search_order' : 'bps_lb_ai_order');
+        var hidden = /** @type {HTMLInputElement} */ (document.getElementById(isEngines ? 'bps_lb_search_order' : 'bps_lb_ai_order'));
         if (!hidden) return;
+        /**
+         * @type {any[]}
+         */
         var ids = [];
-        stack.querySelectorAll('.bps-provider-card').forEach(function (card) {
+        /** @type {NodeListOf<HTMLElement>} */ (stack.querySelectorAll('.bps-provider-card')).forEach(function (card) {
             ids.push(card.dataset.provider || card.dataset.engine);
         });
         hidden.value = ids.join(',');
     }
 
     document.addEventListener('click', function (e) {
-        var up = e.target.closest('.bps-order-up');
-        var down = e.target.closest('.bps-order-down');
+        var up = /** @type {HTMLElement} */ (e.target).closest('.bps-order-up');
+        var down = /** @type {HTMLElement} */ (e.target).closest('.bps-order-down');
         if (!up && !down) return;
-        var card = e.target.closest('.bps-provider-card');
-        var stack = e.target.closest('.bps-provider-stack');
+        var card = /** @type {HTMLElement} */ (e.target).closest('.bps-provider-card');
+        var stack = /** @type {HTMLElement} */ (e.target).closest('.bps-provider-stack');
         if (!card || !stack) return;
         if (up && card.previousElementSibling) {
             stack.insertBefore(card, card.previousElementSibling);
         } else if (down && card.nextElementSibling) {
             stack.insertBefore(card.nextElementSibling, card);
         }
-        syncOrder(stack);
+        syncOrder(/** @type {HTMLElement} */ (stack));
         // Keep the button under the finger/cursor focused after the move.
-        (up || down).focus();
+        (/** @type {HTMLElement} */ (up || down)).focus();
     });
 
     // ---- Verification meta-tag auto-strip ----
     document.addEventListener('blur', function (e) {
-        if (!e.target || !e.target.matches || !e.target.matches('[data-bps-verify-input]')) return;
-        var v = e.target.value || '';
+        if (!e.target || !/** @type {HTMLElement} */ (e.target).matches || !/** @type {HTMLElement} */ (e.target).matches('[data-bps-verify-input]')) return;
+        var v = /** @type {HTMLInputElement} */ (e.target).value || '';
         var m = v.match(/content=["']([^"']+)["']/i);
-        if (m) e.target.value = m[1];
+        if (m) /** @type {HTMLInputElement} */ (e.target).value = m[1];
     }, true);
 
     // ---- LocalBusiness location editor ----
@@ -210,23 +226,23 @@
     }
 
     document.addEventListener('click', function (e) {
-        if (e.target.id === 'bps-locations-add') {
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-locations-add') {
             var list = document.getElementById('bps-locations-list');
             if (!list) return;
             var wrap = document.createElement('div');
             wrap.innerHTML = locTemplate();
-            list.appendChild(wrap.firstChild);
+            list.appendChild(/** @type {Node} */ (wrap.firstChild));
         }
-        if (e.target.classList && e.target.classList.contains('bps-repeater-remove')) {
-            var row = e.target.closest('[data-location-row]');
+        if (/** @type {HTMLElement} */ (e.target).classList && /** @type {HTMLElement} */ (e.target).classList.contains('bps-repeater-remove')) {
+            var row = /** @type {HTMLElement} */ (e.target).closest('[data-location-row]');
             if (!row) return;
-            var list = document.getElementById('bps-locations-list');
+            var locList = document.getElementById('bps-locations-list');
             row.remove();
-            if (list && !list.querySelector('[data-location-row]')) {
+            if (locList && !locList.querySelector('[data-location-row]')) {
                 // Always keep at least one empty row visible
                 var w = document.createElement('div');
                 w.innerHTML = locTemplate();
-                list.appendChild(w.firstChild);
+                locList.appendChild(/** @type {Node} */ (w.firstChild));
             }
         }
     });
@@ -235,28 +251,34 @@
     // BinaryPH settings form (which contains the hidden field), so other forms on the
     // admin page are untouched.
     document.addEventListener('submit', function (e) {
-        var form = e.target;
+        var form = /** @type {HTMLElement} */ (e.target);
         if (!form || !form.matches || !form.matches('form')) return;
-        var hidden = form.querySelector('#bps_schema_localbusiness_locations');
-        if (!hidden) return; // Not our form — ignore.
+        var hidden = /** @type {HTMLInputElement} */ (form.querySelector('#bps_schema_localbusiness_locations'));
+        if (!hidden) return; // Not our form - ignore.
         var rows = form.querySelectorAll('[data-location-row]');
+        /**
+         * @type {Record<string, unknown>[]}
+         */
         var out = [];
-        rows.forEach(function (row) {
+        rows.forEach(function (/** @type {Element} */ row) {
+            /** @type {Record<string, unknown>} */
             var loc = {};
-            row.querySelectorAll('[data-loc-field]').forEach(function (el) {
-                var v = (el.value || '').trim();
-                if (v) loc[el.dataset.locField] = v;
+            row.querySelectorAll('[data-loc-field]').forEach(function (/** @type {Element} */ el) {
+                var v = (/** @type {HTMLInputElement} */ (el).value || '').trim();
+                if (v) loc[/** @type {string} */ (/** @type {HTMLElement} */ (el).dataset.locField)] = v;
             });
+            /** @type {Record<string, string>} */
             var addr = {};
-            row.querySelectorAll('[data-addr-field]').forEach(function (el) {
-                var v = (el.value || '').trim();
-                if (v) addr[el.dataset.addrField] = v;
+            row.querySelectorAll('[data-addr-field]').forEach(function (/** @type {Element} */ el) {
+                var v = (/** @type {HTMLInputElement} */ (el).value || '').trim();
+                if (v) addr[/** @type {string} */ (/** @type {HTMLElement} */ (el).dataset.addrField)] = v;
             });
             if (Object.keys(addr).length) loc.address = addr;
+            /** @type {Record<string, string>} */
             var geo = {};
-            row.querySelectorAll('[data-geo-field]').forEach(function (el) {
-                var v = (el.value || '').trim();
-                if (v) geo[el.dataset.geoField] = v;
+            row.querySelectorAll('[data-geo-field]').forEach(function (/** @type {Element} */ el) {
+                var v = (/** @type {HTMLInputElement} */ (el).value || '').trim();
+                if (v) geo[/** @type {string} */ (/** @type {HTMLElement} */ (el).dataset.geoField)] = v;
             });
             if (Object.keys(geo).length) loc.geo = geo;
             if (loc.name) out.push(loc);

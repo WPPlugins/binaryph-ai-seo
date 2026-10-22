@@ -4,13 +4,13 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Admin_Menu {
-    public static function init() {
+    public static function init(): void {
         add_action('admin_menu', [__CLASS__, 'register'], 9);
         add_action('admin_init', [__CLASS__, 'maybe_redirect_to_setup']);
         add_action('admin_init', [__CLASS__, 'redirect_legacy_pages']);
     }
 
-    public static function register() {
+    public static function register(): void {
         $cap = 'bps_manage_seo';
         if (!current_user_can($cap)) $cap = 'manage_options';
 
@@ -38,7 +38,16 @@ class BPS_Admin_Menu {
         // WordPress core emits when it runs plugin_basename()/string ops on a null parent slug.
         // get_plugin_page_hookname() treats '' and null identically (both yield
         // "admin_page_binaryph-seo-setup"), so the admin.php?page= route is unchanged.
-        add_submenu_page('', __('Setup', 'binaryph-ai-seo'), __('Setup', 'binaryph-ai-seo'), $cap, 'binaryph-seo-setup', ['BPS_Setup_Wizard', 'render']);
+        $setup_hook = add_submenu_page('', __('Setup', 'binaryph-ai-seo'), __('Setup', 'binaryph-ai-seo'), $cap, 'binaryph-seo-setup', ['BPS_Setup_Wizard', 'render']);
+        // A page outside any menu never gets its admin title looked up, so admin-header.php
+        // ran strip_tags(null) on it (a PHP 8.1+ deprecation in every visit's log).
+        if ($setup_hook) {
+            add_action('load-' . $setup_hook, static function (): void {
+                global $title;
+                // Reviewed (code check): setting the admin page title global is the documented way for a menu-less page; core reads it in admin-header.php.
+                $title = __('Setup', 'binaryph-ai-seo'); // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
+            });
+        }
 
         // Backward-compat hidden routes that redirect to new pages.
         foreach (['binaryph-ai-seo', 'binaryph-ai-seo-api', 'binaryph-ai-seo-posts', 'binaryph-ai-seo-pages', 'binaryph-ai-seo-products', 'binaryph-ai-seo-schedule'] as $legacy) {
@@ -46,20 +55,26 @@ class BPS_Admin_Menu {
         }
     }
 
-    public static function maybe_redirect_to_setup() {
+    public static function maybe_redirect_to_setup(): void {
         if (!is_admin()) return;
-        if (wp_doing_ajax() || (defined('DOING_CRON') && DOING_CRON)) return;
+        if (wp_doing_ajax() || wp_doing_cron()) return;
         if (!get_transient('bps_setup_redirect')) return;
         // Read-only navigation parameters; no nonce needed.
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        if (isset($_GET['activate-multi']) || (isset($_GET['page']) && sanitize_key(wp_unslash($_GET['page'])) === 'binaryph-seo-setup')) return;
+        if (isset($_GET['activate-multi'])) return;
+        // Already on the wizard (opened from a notice or a link): the redirect has done its job.
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        if (isset($_GET['page']) && sanitize_key(wp_unslash($_GET['page'])) === 'binaryph-seo-setup') {
+            delete_transient('bps_setup_redirect');
+            return;
+        }
         if (!current_user_can('manage_options')) return;
         delete_transient('bps_setup_redirect');
         wp_safe_redirect(admin_url('admin.php?page=binaryph-seo-setup'));
         exit;
     }
 
-    public static function redirect_legacy_pages() {
+    public static function redirect_legacy_pages(): void {
         // Read-only legacy URL → new URL routing; no state change.
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         if (!isset($_GET['page'])) return;
@@ -79,4 +94,3 @@ class BPS_Admin_Menu {
         }
     }
 }
-

@@ -7,19 +7,21 @@ class BPS_Media_Alt {
     const CANCEL_TRANSIENT  = 'bps_media_alt_cancel';
     const INITIAL_TRANSIENT = 'bps_media_alt_initial'; // missing-count locked at run start
 
-    public static function init() {
+    public static function init(): void {
         add_action('wp_ajax_bps_media_alt_step',   [__CLASS__, 'ajax_step']);
         add_action('wp_ajax_bps_media_alt_cancel', [__CLASS__, 'ajax_cancel']);
         // Alt text stored on the attachment never reaches images whose <img> markup is
         // hard-coded in post_content with an empty/missing alt. Patch them at render time
-        // from the attachment meta the fixers fill — no post_content rewrite needed.
+        // from the attachment meta the fixers fill - no post_content rewrite needed.
         add_filter('the_content', [__CLASS__, 'fill_content_img_alt'], 20);
     }
 
     /**
      * the_content filter: for <img> tags that reference a library attachment (wp-image-N
      * class) and have an empty or missing alt attribute, inject the attachment's stored
-     * alt text. Cheap — get_post_meta is warm from the post-cache on rendered pages.
+     * alt text. Cheap - get_post_meta is warm from the post-cache on rendered pages.
+     * @param string $content
+     * @return mixed
      */
     public static function fill_content_img_alt($content) {
         if (is_admin() || $content === '' || strpos($content, '<img') === false) return $content;
@@ -43,14 +45,14 @@ class BPS_Media_Alt {
         );
     }
 
-    public static function ajax_cancel() {
+    public static function ajax_cancel(): void {
         check_ajax_referer('binaryph_ai_seo_nonce', 'nonce');
         if (!BPS_Capabilities::user_can()) wp_send_json_error('forbidden', 403);
         set_transient(self::CANCEL_TRANSIENT, 1, 5 * MINUTE_IN_SECONDS);
         wp_send_json_success(['ok' => true]);
     }
 
-    public static function ajax_step() {
+    public static function ajax_step(): void {
         check_ajax_referer('binaryph_ai_seo_nonce', 'nonce');
         if (!BPS_Capabilities::user_can()) wp_send_json_error('forbidden', 403);
 
@@ -78,7 +80,7 @@ class BPS_Media_Alt {
         // AI batches (vision calls + image downloads) can outlive the default 30s limit.
         if ($mode === 'ai') @set_time_limit(120); // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
 
-        // Honor cancel signal — stop before doing any work.
+        // Honor cancel signal - stop before doing any work.
         if (get_transient(self::CANCEL_TRANSIENT)) {
             delete_transient(self::CANCEL_TRANSIENT);
             delete_transient(self::INITIAL_TRANSIENT);
@@ -94,7 +96,7 @@ class BPS_Media_Alt {
 
         // Dry-run mode stages alt text in shadow meta instead of writing the
         // real key (same contract as the optimizer/cron). The candidate pool
-        // must then also exclude already-staged rows — the real alt key stays
+        // must then also exclude already-staged rows - the real alt key stays
         // missing, so without this every batch would re-pick the same images.
         $dry_run = get_option('bps_dry_run_mode', '0') === '1';
         $not_exists = "NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key='_wp_attachment_image_alt' AND pm.meta_value <> '')";
@@ -148,7 +150,7 @@ class BPS_Media_Alt {
         $deadline = time() + 90;
 
         foreach ($rows as $att_id) {
-            // Out of time — stop; the JS loop's next step picks up the rest.
+            // Out of time - stop; the JS loop's next step picks up the rest.
             if ($mode === 'ai' && time() >= $deadline) break;
             // Per-attachment capability: the route gate (bps_manage_seo) is plugin-wide;
             // this keeps a restricted editor from retitling attachments they can't edit.
@@ -183,8 +185,8 @@ class BPS_Media_Alt {
             }
             // Gate on the sanitized value: an alt that sanitizes to '' (e.g. a
             // markup-only title) would write empty meta the candidate query still
-            // counts as missing — incrementing $done for it would loop forever.
-            $alt_clean = sanitize_text_field((string) $alt);
+            // counts as missing - incrementing $done for it would loop forever.
+            $alt_clean = bps_clamp_alt($alt);
             if ($alt_clean !== '') {
                 if ($dry_run) {
                     update_post_meta($att_id, '_bps_proposed_image_alt', $alt_clean);
@@ -198,7 +200,7 @@ class BPS_Media_Alt {
 
         $remaining_after = max(0, $missing_now - $done);
         if ($remaining_after === 0) {
-            // Run complete — clear the run-initial transient so the next run starts fresh.
+            // Run complete - clear the run-initial transient so the next run starts fresh.
             delete_transient(self::INITIAL_TRANSIENT);
         }
 
@@ -215,7 +217,7 @@ class BPS_Media_Alt {
      * LIMIT-1 probe for the automation catch-up chain: does any image attachment still
      * lack alt text? Honors dry-run staging the same way the sweep's candidate query does.
      */
-    public static function has_missing() {
+    public static function has_missing(): bool {
         global $wpdb;
         $like_image = $wpdb->esc_like('image/') . '%';
         $not_exists = "NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key='_wp_attachment_image_alt' AND pm.meta_value <> '')";
@@ -248,7 +250,7 @@ class BPS_Media_Alt {
      * @param int    $deadline  Absolute unix timestamp to stop at (0 = no deadline).
      * @return array{filled:int, calls:int}
      */
-    public static function process_batch($limit, $mode, $ai_budget = 0, $context = 'cron', $sleep = 0, $deadline = 0) {
+    public static function process_batch($limit, $mode, $ai_budget = 0, $context = 'cron', $sleep = 0, $deadline = 0): array {
         global $wpdb;
         $limit = max(1, (int) $limit);
         if ($mode === 'ai' && !bps_has_any_provider_configured()) $mode = 'heuristic';
@@ -295,7 +297,7 @@ class BPS_Media_Alt {
                     $calls++;
                 }
                 // Zero-dispatch chain skip for a RUN-LEVEL reason (monthly budget, run
-                // deadline, no routable provider, no vision-capable model) — nothing later
+                // deadline, no routable provider, no vision-capable model) - nothing later
                 // in this batch can succeed either. Defer the rest instead of permanently
                 // converting AI-requested alts to filename heuristics. A failed IMAGE
                 // download is per-image: fall through to the heuristic for that image.
@@ -306,7 +308,7 @@ class BPS_Media_Alt {
                 }
             }
             if (!$alt) $alt = self::fallback_alt($att_id);
-            $alt_clean = sanitize_text_field((string) $alt);
+            $alt_clean = bps_clamp_alt($alt);
             if ($alt_clean === '') continue;
             if ($dry_run) {
                 update_post_meta($att_id, '_bps_proposed_image_alt', $alt_clean);
@@ -321,15 +323,19 @@ class BPS_Media_Alt {
 
     /**
      * URL to send to vision providers: the 'large' rendition when one exists. Originals
-     * can be multi-MB — base64-inlined (+33%) they blow provider payload limits and PHP
+     * can be multi-MB - base64-inlined (+33%) they blow provider payload limits and PHP
      * memory; the description quality is identical at 1024px.
+     * @param mixed $att_id
      */
-    public static function vision_url($att_id) {
+    public static function vision_url($att_id): string {
         $url = wp_get_attachment_image_url($att_id, 'large');
         return (string) ($url ?: wp_get_attachment_url($att_id));
     }
 
-    private static function context_for($att_id) {
+    /**
+     * @param mixed $att_id
+     */
+    private static function context_for($att_id): string {
         $att = get_post($att_id);
         $title = $att ? $att->post_title : '';
         $parent = $att && $att->post_parent ? get_the_title($att->post_parent) : '';
@@ -337,7 +343,10 @@ class BPS_Media_Alt {
         return trim($parent . ' ' . $title . ' ' . $filename);
     }
 
-    private static function fallback_alt($att_id) {
+    /**
+     * @param mixed $att_id
+     */
+    private static function fallback_alt($att_id): string {
         $att = get_post($att_id);
         if (!$att) return '';
         $name = $att->post_title ?: pathinfo(get_attached_file($att_id), PATHINFO_FILENAME);

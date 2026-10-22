@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Page_Tools {
-    public static function render() {
+    public static function render(): void {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
 
         // Read-only tab navigation parameter; no state change.
@@ -19,7 +19,7 @@ class BPS_Page_Tools {
             'settings-io'   => __('Settings export/import', 'binaryph-ai-seo'),
         ];
         // These tabs drive REST endpoints that require manage_options (migrate,
-        // find-replace, settings IO, CSV import) — rendering them for a user who
+        // find-replace, settings IO, CSV import) - rendering them for a user who
         // only holds bps_manage_seo would just produce 403s on every button.
         if (!current_user_can('manage_options')) {
             unset($tabs['import'], $tabs['redirects-csv'], $tabs['find-replace'], $tabs['settings-io']);
@@ -50,7 +50,7 @@ class BPS_Page_Tools {
     }
 
     /* -------- Import -------- */
-    private static function tab_import() {
+    private static function tab_import(): void {
         $sources = [
             'rankmath' => ['label' => 'Rank Math',     'logo' => '#7c3aed'],
             'yoast'    => ['label' => 'Yoast SEO',     'logo' => '#a4286a'],
@@ -59,7 +59,7 @@ class BPS_Page_Tools {
         $last = get_option('bps_last_import', null);
         BPS_Admin_UI::help_card('tools_import', __('Bring your data with you', 'binaryph-ai-seo'), __('Already using Rank Math, Yoast, or All in One SEO? Copy your focus keywords, snippets, redirects, and 404 logs into BinaryPH AI SEO so nothing is lost when you switch.', 'binaryph-ai-seo'));
         ?>
-        <p class="bps-card-meta"><?php esc_html_e('Click "Preview" to see exactly what will be copied. Imports never modify the source plugin\'s data — your existing data stays put as a backup.', 'binaryph-ai-seo'); ?></p>
+        <p class="bps-card-meta"><?php esc_html_e('Click "Preview" to see exactly what will be copied. Imports never modify the source plugin\'s data: your existing data stays put as a backup.', 'binaryph-ai-seo'); ?></p>
         <div class="bps-grid" style="margin-top:16px">
             <?php foreach ($sources as $id => $info): $available = BPS_Migrator::source_has_data($id); ?>
                 <div class="bps-col-4">
@@ -91,7 +91,7 @@ class BPS_Page_Tools {
     }
 
     /* -------- Redirects CSV -------- */
-    private static function tab_redirects_csv() {
+    private static function tab_redirects_csv(): void {
         BPS_Admin_UI::help_card('tools_csv', __('Redirects CSV import', 'binaryph-ai-seo'), __('Drop a CSV file (or paste below). Headers like <code>source,target,code</code> (or from/to/type) are auto-detected. Codes 301, 302, 307, 410, 451 are supported. Source patterns wrapped in <code>~...~</code> are treated as regex with back-reference support in the target (<code>$1</code>).', 'binaryph-ai-seo'));
         ?>
         <div class="bps-card">
@@ -110,11 +110,11 @@ class BPS_Page_Tools {
                 <div class="bps-form-row" style="max-width:200px;margin-bottom:0">
                     <label for="bps-csv-default-code"><?php esc_html_e('Default code', 'binaryph-ai-seo'); ?></label>
                     <select id="bps-csv-default-code">
-                        <option value="301">301 — Permanent</option>
-                        <option value="302">302 — Temporary</option>
-                        <option value="307">307 — Temporary (preserve method)</option>
-                        <option value="410">410 — Gone (no redirect)</option>
-                        <option value="451">451 — Unavailable for legal reasons</option>
+                        <option value="301">301: Permanent</option>
+                        <option value="302">302: Temporary</option>
+                        <option value="307">307: Temporary (preserve method)</option>
+                        <option value="410">410: Gone (no redirect)</option>
+                        <option value="451">451: Unavailable for legal reasons</option>
                     </select>
                 </div>
                 <button type="button" class="bps-btn bps-btn-primary" id="bps-csv-import-btn"><?php esc_html_e('Import redirects', 'binaryph-ai-seo'); ?></button>
@@ -125,7 +125,7 @@ class BPS_Page_Tools {
     }
 
     /* -------- Find & Replace -------- */
-    private static function tab_find_replace() {
+    private static function tab_find_replace(): void {
         BPS_Admin_UI::help_card('tools_findreplace', __('Find & Replace', 'binaryph-ai-seo'), __('Bulk-replace text across post titles, content, excerpts, and image alt/title/caption. Always run a Dry-run first to preview matches.', 'binaryph-ai-seo'));
         ?>
         <div class="bps-card">
@@ -151,7 +151,7 @@ class BPS_Page_Tools {
     }
 
     /* -------- Orphans -------- */
-    private static function tab_orphans() {
+    private static function tab_orphans(): void {
         BPS_Admin_UI::help_card('tools_orphans', __('Orphan pages', 'binaryph-ai-seo'), __('Pages with zero internal links from other posts/pages. Orphan pages are harder for Google (and human visitors) to find. Use <strong>Find similar pages</strong> for a free keyword-based match, or <strong>AI suggestions</strong> if you want smarter recommendations from your AI provider.', 'binaryph-ai-seo'));
         $orphans   = BPS_Orphan_Detector::find(500);
         $total     = BPS_Orphan_Detector::count();
@@ -171,7 +171,7 @@ class BPS_Page_Tools {
                 ?>
             </p>
             <?php if (empty($orphans)): ?>
-                <?php BPS_Admin_UI::empty_state('<svg width="80" height="80" viewBox="0 0 80 80" fill="none" stroke="currentColor"><circle cx="40" cy="40" r="30" stroke-width="2"/><path d="M28 40l8 8 16-16" stroke-width="3" stroke-linecap="round"/></svg>', __('No orphan pages — every page is linked from somewhere', 'binaryph-ai-seo'), ''); ?>
+                <?php BPS_Admin_UI::empty_state('<svg width="80" height="80" viewBox="0 0 80 80" fill="none" stroke="currentColor"><circle cx="40" cy="40" r="30" stroke-width="2"/><path d="M28 40l8 8 16-16" stroke-width="3" stroke-linecap="round"/></svg>', __('No orphan pages: every page is linked from somewhere', 'binaryph-ai-seo'), ''); ?>
             <?php else: ?>
                 <?php $autolink_on = class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled(); ?>
                 <div class="bps-orphan-bulk-bar" id="bps-orphan-bulk-bar" data-total="<?php echo (int) $total; ?>" data-autolink="<?php echo $autolink_on ? '1' : '0'; ?>">
@@ -195,7 +195,7 @@ class BPS_Page_Tools {
                     <?php if (!$autolink_on): ?>
                         <p class="bps-card-meta" style="margin:8px 0 0">
                             <?php /* translators: %s: link to the dashboard where the auto-link toggle lives */ ?>
-                            <?php echo wp_kses(sprintf(__('Want one click to fix every orphan? Turn on <strong>Orphan auto-link</strong> on the <a href="%s">Dashboard</a>, then come back — the bulk button will write the link metadata so search engines see them as no longer orphaned.', 'binaryph-ai-seo'), esc_url(admin_url('admin.php?page=binaryph-seo'))), ['strong'=>[],'a'=>['href'=>true]]); ?>
+                            <?php echo wp_kses(sprintf(__('Want one click to fix every orphan? Turn on <strong>Orphan auto-link</strong> on the <a href="%s">Dashboard</a>, then come back: the bulk button will write the link metadata so search engines see them as no longer orphaned.', 'binaryph-ai-seo'), esc_url(admin_url('admin.php?page=binaryph-seo'))), ['strong'=>[],'a'=>['href'=>true]]); ?>
                         </p>
                     <?php endif; ?>
                     <div class="bps-orphan-bulk-progress" id="bps-orphan-bulk-progress" hidden>
@@ -214,24 +214,24 @@ class BPS_Page_Tools {
                     </div>
                 </div>
                 <p class="bps-card-meta" style="margin:0 0 12px">
-                    <?php esc_html_e('"Find similar pages" is heuristic — instant, no API calls. "AI suggestions" makes one API call per orphan using your configured provider.', 'binaryph-ai-seo'); ?>
+                    <?php esc_html_e('"Find similar pages" is heuristic: instant, no API calls. "AI suggestions" makes one API call per orphan using your configured provider.', 'binaryph-ai-seo'); ?>
                 </p>
                 <table class="bps-table" id="bps-orphans-table">
                     <thead><tr><th><?php esc_html_e('Title', 'binaryph-ai-seo'); ?></th><th><?php esc_html_e('Date', 'binaryph-ai-seo'); ?></th><th></th></tr></thead>
                     <tbody>
                     <?php foreach ($orphans as $o): ?>
-                        <tr data-id="<?php echo (int)$o['id']; ?>">
+                        <tr data-id="<?php echo (int) $o['id']; ?>">
                             <td>
                                 <a href="<?php echo esc_url(get_edit_post_link($o['id'])); ?>" target="_blank"><?php echo esc_html($o['title']); ?></a>
                                 <span class="bps-pill bps-orphan-row-pill" data-state="idle" hidden></span>
                             </td>
                             <td class="bps-card-meta"><?php echo esc_html(mysql2date(get_option('date_format'), $o['date'])); ?></td>
                             <td style="white-space:nowrap">
-                                <button type="button" class="bps-btn bps-orphan-similar" data-id="<?php echo (int)$o['id']; ?>"><?php esc_html_e('Find similar pages', 'binaryph-ai-seo'); ?></button>
-                                <button type="button" class="bps-btn bps-orphan-suggest" data-id="<?php echo (int)$o['id']; ?>"><?php esc_html_e('AI suggestions', 'binaryph-ai-seo'); ?></button>
+                                <button type="button" class="bps-btn bps-orphan-similar" data-id="<?php echo (int) $o['id']; ?>"><?php esc_html_e('Find similar pages', 'binaryph-ai-seo'); ?></button>
+                                <button type="button" class="bps-btn bps-orphan-suggest" data-id="<?php echo (int) $o['id']; ?>"><?php esc_html_e('AI suggestions', 'binaryph-ai-seo'); ?></button>
                             </td>
                         </tr>
-                        <tr class="bps-orphan-results" data-for="<?php echo (int)$o['id']; ?>" hidden><td colspan="3"></td></tr>
+                        <tr class="bps-orphan-results" data-for="<?php echo (int) $o['id']; ?>" hidden><td colspan="3"></td></tr>
                     <?php endforeach; ?>
                     </tbody>
                 </table>
@@ -241,8 +241,8 @@ class BPS_Page_Tools {
     }
 
     /* -------- llms.txt preview -------- */
-    private static function tab_llms() {
-        BPS_Admin_UI::help_card('tools_llms', __('llms.txt — for AI crawlers', 'binaryph-ai-seo'), __('A markdown index of your site for LLM crawlers. Available at <code>/llms.txt</code> when enabled in Settings → Schema. Below is a live preview.', 'binaryph-ai-seo'));
+    private static function tab_llms(): void {
+        BPS_Admin_UI::help_card('tools_llms', __('llms.txt: for AI crawlers', 'binaryph-ai-seo'), __('A markdown index of your site for LLM crawlers. Available at <code>/llms.txt</code> when enabled in Settings → Schema. Below is a live preview.', 'binaryph-ai-seo'));
         $url = home_url('/llms.txt');
         $enabled = get_option('bps_llms_txt_enabled', '1') === '1';
         $md = BPS_LLMS_Txt::build_markdown();
@@ -273,8 +273,8 @@ class BPS_Page_Tools {
     }
 
     /* -------- Settings IO -------- */
-    private static function tab_settings_io() {
-        BPS_Admin_UI::help_card('tools_settingsio', __('Settings export/import', 'binaryph-ai-seo'), __('Export your BinaryPH AI SEO configuration to JSON to back it up or copy to another site. API keys are <strong>never</strong> exported — they\'re encrypted per-site.', 'binaryph-ai-seo'));
+    private static function tab_settings_io(): void {
+        BPS_Admin_UI::help_card('tools_settingsio', __('Settings export/import', 'binaryph-ai-seo'), __('Export your BinaryPH AI SEO configuration to JSON to back it up or copy to another site. API keys are <strong>never</strong> exported: they\'re encrypted per-site.', 'binaryph-ai-seo'));
         $rest_url = rest_url('bps/v1/tools/settings/export');
         $nonce = wp_create_nonce('wp_rest');
         ?>

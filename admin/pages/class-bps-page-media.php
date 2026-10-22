@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Page_Media {
-    public static function render() {
+    public static function render(): void {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
 
         global $wpdb;
@@ -16,7 +16,7 @@ class BPS_Page_Media {
              AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} pm WHERE pm.post_id = p.ID AND pm.meta_key='_wp_attachment_image_alt' AND pm.meta_value <> '')"
         );
         $total = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$wpdb->posts} WHERE post_type='attachment' AND post_mime_type LIKE 'image/%'");
-        // phpcs:enable
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         ?>
         <div class="wrap bps-page">
             <?php BPS_Admin_UI::page_header(__('Media', 'binaryph-ai-seo')); ?>
@@ -41,7 +41,7 @@ class BPS_Page_Media {
                     <?php BPS_Admin_UI::empty_state(
                         '<svg width="80" height="80" viewBox="0 0 80 80" fill="none" stroke="currentColor"><circle cx="40" cy="40" r="30" stroke-width="2"/><path d="M28 40l8 8 16-16" stroke-width="3" stroke-linecap="round"/></svg>',
                         __('Every image has alt text', 'binaryph-ai-seo'),
-                        __('Great work — your images are all described.', 'binaryph-ai-seo')
+                        __('Great work: your images are all described.', 'binaryph-ai-seo')
                     ); ?>
                 <?php else: ?>
                     <?php

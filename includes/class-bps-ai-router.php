@@ -21,15 +21,15 @@ if (!defined('ABSPATH')) exit;
  * chain() emits the ordered list of providers to attempt for one call:
  *   - only enabled + configured providers are considered;
  *   - strategy picks who goes first (see below);
- *   - providers in failure cooldown are moved to the back (still attempted last —
+ *   - providers in failure cooldown are moved to the back (still attempted last  - 
  *     a cooling provider is a worse bet, not a dead one);
  *   - an explicit $preferred provider (legacy callers / tests) always goes first.
  *
  * Strategies:
- *   free_first  — effectively-free providers (registry rule + selected model) come
+ *   free_first  - effectively-free providers (registry rule + selected model) come
  *                 before paid ones; rotation inside each group spreads rate-limit load.
- *   round_robin — flat rotation across the whole pool.
- *   priority    — the configured order, verbatim (classic failover-only).
+ *   round_robin - flat rotation across the whole pool.
+ *   priority    - the configured order, verbatim (classic failover-only).
  */
 class BPS_AI_Router {
 
@@ -37,8 +37,11 @@ class BPS_AI_Router {
     const CURSOR_OPT = 'bps_lb_ai_cursor';
     const COOLDOWN_PREFIX = 'bps_provider_cooldown_';
 
-    /** Normalized config: every registry provider present, valid strategy. */
-    public static function config() {
+    /**
+     * Normalized config: every registry provider present, valid strategy.
+     * @return array<mixed>
+     */
+    public static function config(): array {
         $raw = get_option(self::OPT, null);
         $strategy = 'free_first';
         $rows = [];
@@ -78,7 +81,10 @@ class BPS_AI_Router {
         return ['strategy' => $strategy, 'providers' => array_values($rows)];
     }
 
-    /** @return array{id:string,enabled:bool,search:string} */
+    /**
+     * @return array{id:string,enabled:bool,search:string}
+     * @param mixed $id
+     */
     public static function provider_settings($id) {
         foreach (self::config()['providers'] as $row) {
             if ($row['id'] === $id) return $row;
@@ -86,8 +92,9 @@ class BPS_AI_Router {
         return ['id' => (string) $id, 'enabled' => false, 'search' => 'off'];
     }
 
-    /** Enabled + configured providers in configured priority order. */
-    public static function pool() {
+    /** Enabled + configured providers in configured priority order.
+     * @return mixed[] */
+    public static function pool(): array {
         $pool = [];
         foreach (self::config()['providers'] as $row) {
             if ($row['enabled'] && BPS_Providers::is_configured($row['id'])) $pool[] = $row['id'];
@@ -99,8 +106,9 @@ class BPS_AI_Router {
      * Ordered provider ids to attempt for one AI call.
      *
      * @param string|null $preferred Explicit provider to try first (tests, legacy callers).
+     * @return array<mixed>
      */
-    public static function chain($preferred = null) {
+    public static function chain($preferred = null): array {
         $config = self::config();
         $pool = self::pool();
 
@@ -141,6 +149,11 @@ class BPS_AI_Router {
         return array_values(array_unique($chain));
     }
 
+    /**
+     * @param int $cursor
+     * @param array<mixed> $items
+     * @return array<mixed>
+     */
     private static function rotate(array $items, $cursor) {
         $n = count($items);
         if ($n < 2) return $items;
@@ -150,35 +163,43 @@ class BPS_AI_Router {
 
     /**
      * Advance the shared rotation cursor. One bump per chain build; a lost race between
-     * two concurrent requests only means two calls land on the same provider — harmless.
+     * two concurrent requests only means two calls land on the same provider - harmless.
      */
-    private static function bump_cursor() {
+    private static function bump_cursor(): int {
         $cursor = (int) get_option(self::CURSOR_OPT, 0);
         $next = ($cursor + 1) % 1000000;
         if (get_option(self::CURSOR_OPT, null) === null) {
-            add_option(self::CURSOR_OPT, $next, '', 'no');
+            add_option(self::CURSOR_OPT, $next, '', false);
         } else {
             update_option(self::CURSOR_OPT, $next, false);
         }
         return $cursor;
     }
 
-    public static function in_cooldown($id) {
+    /**
+     * @param mixed $id
+     */
+    public static function in_cooldown($id): bool {
         return (bool) get_transient(self::COOLDOWN_PREFIX . $id);
     }
 
     /**
      * Put a provider on cooldown after a failed call so subsequent chains de-prioritize
      * it. 429 responses can pass their Retry-After; otherwise the configured default.
+     * @param mixed $id
+     * @param int $retry_after
      */
-    public static function record_failure($id, $retry_after = 0) {
+    public static function record_failure($id, $retry_after = 0): void {
         $duration = (int) get_option('bps_lb_cooldown_secs', 300);
         $duration = max(30, min(3600, $duration));
         if ((int) $retry_after > 0) $duration = max($duration, min(3600, (int) $retry_after));
         set_transient(self::COOLDOWN_PREFIX . $id, 1, $duration);
     }
 
-    public static function record_success($id) {
+    /**
+     * @param mixed $id
+     */
+    public static function record_success($id): void {
         delete_transient(self::COOLDOWN_PREFIX . $id);
     }
 
@@ -187,8 +208,9 @@ class BPS_AI_Router {
      * '' (no search), 'native', or 'external'. 'native' on a provider without native
      * support silently becomes 'external' so a config created before a provider lost
      * (or never had) native search still does the right thing.
+     * @param mixed $id
      */
-    public static function search_mode($id) {
+    public static function search_mode($id): string {
         $mode = self::provider_settings($id)['search'];
         if ($mode === 'off') return '';
         if ($mode === 'native' && BPS_Providers::supports_native_search($id) !== '') return 'native';
@@ -199,8 +221,10 @@ class BPS_AI_Router {
      * Persist a sanitized config array (settings tab / migration). Also writes back the
      * legacy bps_default_ai + bps_fallback_chain options so third-party code and filters
      * that read them keep seeing a truthful value.
+     * @param array<mixed> $providers
+     * @param string $strategy
      */
-    public static function save_config($strategy, array $providers) {
+    public static function save_config($strategy, array $providers): void {
         if (!in_array($strategy, ['free_first', 'round_robin', 'priority'], true)) $strategy = 'free_first';
         $rows = [];
         foreach ($providers as $row) {
@@ -222,7 +246,7 @@ class BPS_AI_Router {
             update_option('bps_default_ai', $enabled[0]);
             update_option('bps_fallback_chain', implode(',', $enabled));
         }
-        // Bust the AI response cache — routing/search config changes what a prompt returns.
+        // Bust the AI response cache - routing/search config changes what a prompt returns.
         update_option('bps_ai_cache_ver', (int) get_option('bps_ai_cache_ver', 1) + 1);
     }
 }

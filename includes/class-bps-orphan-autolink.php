@@ -11,7 +11,7 @@ if (!defined('ABSPATH')) exit;
  *
  * On the front-end, `the_content` is filtered to append a small "Related:" block
  * with anchor links to those orphans. The actual post_content in wp_posts is
- * never modified — toggle the option off and the block disappears with no
+ * never modified - toggle the option off and the block disappears with no
  * cleanup needed.
  *
  * Why this works for SEO: search engines see the link in the rendered HTML; that
@@ -27,31 +27,38 @@ class BPS_Orphan_Autolink {
     /**
      * When true, add_target / remove_target skip the orphan-detector cache invalidation.
      * Bulk operations (BPS_Orphan_Detector::wire_step) flip this on for a request so a
-     * single bulk doesn't trigger N rebuilds of the orphan list — they invalidate ONCE
+     * single bulk doesn't trigger N rebuilds of the orphan list - they invalidate ONCE
      * at the end of the bulk run instead.
+     * @var bool
      */
     private static $suspend_cache_bust = false;
-    public static function suspend_cache_bust($flag) { self::$suspend_cache_bust = (bool) $flag; }
+    /**
+     * @param bool $flag
+     */
+    public static function suspend_cache_bust($flag): void { self::$suspend_cache_bust = (bool) $flag; }
+    /**
+     * @return mixed
+     */
     public static function bust_suspended() { return self::$suspend_cache_bust; }
 
-    public static function init() {
+    public static function init(): void {
         add_filter('the_content', [__CLASS__, 'maybe_append_related'], 99);
         add_action('wp_head', [__CLASS__, 'maybe_print_styles'], 99);
     }
 
     /**
      * Post types eligible to be SOURCE posts (the ones that host the rendered
-     * "Related:" block). Defaults to blog posts only — static pages like About /
+     * "Related:" block). Defaults to blog posts only - static pages like About /
      * Contact / Privacy don't make sense as auto-link hosts. Filterable so sites
      * that DO want pages to host Related: blocks (or that use a custom blog CPT)
      * can opt in.
      *
      * @return string[]
      */
-    public static function source_post_types() {
+    public static function source_post_types(): array {
         $default = ['post'];
         // Pages-only sites (brochure sites with zero published posts) would otherwise have
-        // no eligible sources at all — every orphan stays orphaned with no explanation.
+        // no eligible sources at all - every orphan stays orphaned with no explanation.
         $counts = wp_count_posts('post');
         if (empty($counts->publish)) $default[] = 'page';
         $types = (array) apply_filters('bps_orphan_autolink_source_post_types', $default);
@@ -62,8 +69,8 @@ class BPS_Orphan_Autolink {
      * Per-source cap on inbound autolinks (max orphans listed in any one source post's
      * Related: block). Decoupled from the picker because they govern different axes:
      *
-     *   targets_per_orphan() — how many sources EACH ORPHAN distributes to (1 or 3)
-     *   per_source_cap()     — how many orphans EACH SOURCE POST can host (this; 5)
+     *   targets_per_orphan() - how many sources EACH ORPHAN distributes to (1 or 3)
+     *   per_source_cap()     - how many orphans EACH SOURCE POST can host (this; 5)
      *
      * Tying them together caps the math at `unique_sources >= orphans`, which is
      * impossible on topic-clustered sites where the heuristic surfaces the same ~100
@@ -71,16 +78,16 @@ class BPS_Orphan_Autolink {
      * `unique_sources × 5 >= orphans × picker`, which actually allows full coverage
      * with picker=1 for typical sites.
      */
-    public static function per_source_cap() {
+    public static function per_source_cap(): int {
         return self::MAX_PER_POST;
     }
 
     /**
      * Inline a tiny CSS block in the document head ONLY when this rendering post
-     * actually has auto-link targets — avoids loading a stylesheet for every visitor
+     * actually has auto-link targets - avoids loading a stylesheet for every visitor
      * on sites that haven't enabled the feature.
      */
-    public static function maybe_print_styles() {
+    public static function maybe_print_styles(): void {
         if (is_admin() || !is_singular() || !self::enabled()) return;
         if (!in_array(get_post_type(), self::source_post_types(), true)) return;
         $post_id = get_queried_object_id();
@@ -100,6 +107,7 @@ class BPS_Orphan_Autolink {
      * Returns true when the feature is enabled by user setting. Dry-run mode suspends it:
      * auto-link was the only feature that still changed the live front-end while dry-run
      * promised "staged but not applied". Toggling dry-run off restores everything as-is.
+     * @return bool
      */
     public static function enabled() {
         if (get_option('bps_dry_run_mode', '0') === '1') return false;
@@ -108,10 +116,10 @@ class BPS_Orphan_Autolink {
 
     /**
      * How many top-ranked source candidates to auto-link from (1 or 3). Default 1
-     * to keep things conservative — one solid contextual link per orphan is
+     * to keep things conservative - one solid contextual link per orphan is
      * usually enough to remove orphan status.
      */
-    public static function targets_per_orphan() {
+    public static function targets_per_orphan(): int {
         $n = (int) get_option('bps_orphan_autolink_count', 1);
         return ($n === 3) ? 3 : 1;
     }
@@ -125,27 +133,29 @@ class BPS_Orphan_Autolink {
      * Reject-when-full (instead of evict-oldest) is the design that prevents silent
      * orphan loss: with eviction, a popular source matched by 100 different orphans would
      * end up holding only the most-recently-added 3, with the other 97 silently dropped
-     * from its target list — and if those 97 had no other source matches, they'd
+     * from its target list - and if those 97 had no other source matches, they'd
      * re-orphan invisibly. Rejection lets ensure_targets fall through to less-popular
      * source candidates so each orphan ends up wired exactly once.
      *
      * @return bool True on add (or already present), false if source is at cap.
+     * @param int $orphan_post_id
+     * @param int $source_post_id
      */
-    public static function add_target($source_post_id, $orphan_post_id) {
+    public static function add_target($source_post_id, $orphan_post_id): bool {
         $source_post_id = (int) $source_post_id;
         $orphan_post_id = (int) $orphan_post_id;
         if ($source_post_id <= 0 || $orphan_post_id <= 0 || $source_post_id === $orphan_post_id) return false;
 
         // Per-source capability check when a user context exists (REST/admin flows): a user
         // holding bps_manage_seo shouldn't decorate posts they cannot edit. Cron runs with
-        // no user and skips the check — same policy as the optimizer's per-post gate.
+        // no user and skips the check - same policy as the optimizer's per-post gate.
         if (is_user_logged_in() && !current_user_can('edit_post', $source_post_id)) return false;
 
         $existing = get_post_meta($source_post_id, self::META_KEY, true);
         if (!is_array($existing)) $existing = [];
         $existing = array_values(array_unique(array_map('intval', $existing)));
 
-        // Already wired — caller counts this as a successful target so it can stop iterating.
+        // Already wired - caller counts this as a successful target so it can stop iterating.
         if (in_array($orphan_post_id, $existing, true)) return true;
 
         // Cap is the user-controlled "N source posts per orphan" picker setting.
@@ -155,7 +165,7 @@ class BPS_Orphan_Autolink {
 
         $existing[] = $orphan_post_id;
         update_post_meta($source_post_id, self::META_KEY, $existing);
-        // The orphan list cache reads `_bps_autolink_targets` as inbound links — without
+        // The orphan list cache reads `_bps_autolink_targets` as inbound links - without
         // busting it here, the dashboard would show the stale orphan count for up to an
         // hour after Optimize finishes wiring auto-links. Bulk callers (wire_step) suspend
         // the bust to avoid 16+ cache rebuilds during a single bulk run.
@@ -168,14 +178,14 @@ class BPS_Orphan_Autolink {
     /**
      * Wires the top-N source-post candidates onto an orphan in one shot. Used by both the
      * inline optimizer and the cron worker so AI-mode and heuristic-mode orphans both
-     * actually get auto-linked (not just have their suggestion lists cached). Idempotent —
+     * actually get auto-linked (not just have their suggestion lists cached). Idempotent  - 
      * `add_target` dedupes.
      *
      * @param  int                                                          $orphan_post_id
      * @param  array<int, array{id?:int,title?:string,url?:string,...}>     $suggestions
      * @return int                                                          Number of source posts that received this orphan as a target.
      */
-    public static function ensure_targets($orphan_post_id, array $suggestions) {
+    public static function ensure_targets($orphan_post_id, array $suggestions): int {
         if (!self::enabled() || empty($suggestions)) return 0;
         $orphan_post_id = (int) $orphan_post_id;
         if ($orphan_post_id <= 0) return 0;
@@ -199,8 +209,10 @@ class BPS_Orphan_Autolink {
 
     /**
      * Removes a single orphan from a single source post's target list.
+     * @param mixed $orphan_post_id
+     * @param mixed $source_post_id
      */
-    public static function remove_target($source_post_id, $orphan_post_id) {
+    public static function remove_target($source_post_id, $orphan_post_id): void {
         $source_post_id = (int) $source_post_id;
         $orphan_post_id = (int) $orphan_post_id;
         if ($source_post_id <= 0 || $orphan_post_id <= 0) return;
@@ -222,8 +234,10 @@ class BPS_Orphan_Autolink {
 
     /**
      * Front-end content filter. Appends a "Related:" block with autolink targets,
-     * skipping any target that's no longer published. Cheap — typically 1-3
+     * skipping any target that's no longer published. Cheap - typically 1-3
      * `get_post()` lookups per render, all post-cache hits after the first.
+     * @param string $content
+     * @return mixed
      */
     public static function maybe_append_related($content) {
         if (is_admin() || !in_the_loop() || !is_main_query()) return $content;
@@ -231,7 +245,7 @@ class BPS_Orphan_Autolink {
         if (!self::enabled()) return $content;
         // Only render Related: blocks on configured source post types. Existing meta
         // on pages from earlier versions stays in the DB (no destructive cleanup) but
-        // is no longer rendered — the user can re-include pages anytime via the
+        // is no longer rendered - the user can re-include pages anytime via the
         // bps_orphan_autolink_source_post_types filter.
         if (!in_array(get_post_type(), self::source_post_types(), true)) return $content;
 

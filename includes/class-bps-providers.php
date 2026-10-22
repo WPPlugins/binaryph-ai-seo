@@ -19,9 +19,9 @@ class BPS_Providers {
     const MODELS_CACHE_TTL = 6 * HOUR_IN_SECONDS;
 
     /**
-     * @return array<string, array> id => definition
+     * @return array<string, array<mixed>> id => definition
      */
-    public static function all() {
+    public static function all(): array {
         return [
             'groq' => [
                 'label'          => __('Groq', 'binaryph-ai-seo'),
@@ -40,7 +40,7 @@ class BPS_Providers {
                 'family'         => 'gemini',
                 'endpoint'       => 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
                 'models_url'     => 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',
-                'default_model'  => 'gemini-flash-latest', // stable alias — survives model retirements
+                'default_model'  => 'gemini-flash-latest', // stable alias - survives model retirements
                 'needs_key'      => true,
                 'native_search'  => 'gemini_tool',
                 'vision'         => true,
@@ -135,20 +135,35 @@ class BPS_Providers {
         ];
     }
 
-    public static function ids() {
+    /**
+     * @return array<mixed>
+     */
+    public static function ids(): array {
         return array_keys(self::all());
     }
 
+    /**
+     * @param mixed $id
+     * @return array<mixed>|null
+     */
     public static function get($id) {
         $all = self::all();
         return $all[$id] ?? null;
     }
 
+    /**
+     * @param mixed $id
+     * @return mixed
+     */
     public static function label($id) {
         $def = self::get($id);
         return $def ? $def['label'] : ucfirst((string) $id);
     }
 
+    /**
+     * @param mixed $id
+     * @return mixed
+     */
     public static function supports_native_search($id) {
         $def = self::get($id);
         return $def && $def['native_search'] !== '' ? $def['native_search'] : '';
@@ -157,21 +172,24 @@ class BPS_Providers {
     /**
      * Decrypted API key for a provider, honoring legacy option names and legacy
      * plaintext storage. Empty string when no usable key exists.
+     * @param mixed $id
      */
-    public static function api_key($id) {
+    public static function api_key($id): string {
         $raw = get_option("bps_{$id}_api_key", '');
         if (!$raw) $raw = get_option("binaryph_ai_seo_{$id}_api_key", '');
         if (!$raw) return '';
         $key = BPS_Crypto::decrypt($raw);
         // decrypt() returns non-prefixed values unchanged, so a falsy result for a
         // non-empty raw value can only mean an encrypted blob that failed to open
-        // (salt rotation, migrated DB) — treat as missing rather than sending ciphertext.
+        // (salt rotation, migrated DB) - treat as missing rather than sending ciphertext.
         if (!$key && !BPS_Crypto::is_encrypted($raw)) $key = $raw;
         return is_string($key) ? $key : '';
     }
 
     /**
      * True when the provider has what it needs to accept a request (key / local URL).
+     * @param mixed $id
+     * @return bool
      */
     public static function is_configured($id) {
         $def = self::get($id);
@@ -183,8 +201,10 @@ class BPS_Providers {
 
     /**
      * Effective model for a provider: per-provider option, then the legacy global
-     * bps_ai_model (only when this provider is the legacy primary — kept so
+     * bps_ai_model (only when this provider is the legacy primary - kept so
      * un-migrated installs behave exactly as before), then the registry default.
+     * @param mixed $id
+     * @return mixed
      */
     public static function model_for($id) {
         $model = (string) get_option("bps_{$id}_model", '');
@@ -201,6 +221,9 @@ class BPS_Providers {
      * Free-tier heuristic for the "(free)" label and the prefer-free routing strategy.
      * Uses the cached model list when it carries per-model info (openrouter,
      * pollinations); otherwise falls back to provider-level knowledge.
+     * @param mixed $id
+     * @param mixed $model
+     * @return bool
      */
     public static function is_free_model($id, $model) {
         $def = self::get($id);
@@ -227,7 +250,11 @@ class BPS_Providers {
         return false;
     }
 
-    /** Cached model list (no network). Empty array when never fetched. */
+    /**
+     * Cached model list (no network). Empty array when never fetched.
+     * @param mixed $id
+     * @return array<mixed>
+     */
     public static function models_cached($id) {
         $cached = get_transient('bps_models_' . $id);
         return is_array($cached) ? $cached : [];
@@ -238,14 +265,17 @@ class BPS_Providers {
      * free=true for the "(free)" label. Returns array on success, WP_Error on failure.
      *
      * @return array<int, array{id:string,label:string,free:bool,vision:bool}>|WP_Error
+     * @param mixed $id
+     * @param bool $refresh
+     * @param mixed $timeout
      */
     public static function fetch_models($id, $refresh = false, $timeout = 15) {
         $def = self::get($id);
         if (!$def) return new WP_Error('unknown_provider', __('Unknown provider.', 'binaryph-ai-seo'));
         $timeout = max(3, min(15, (int) $timeout));
         // grok can issue TWO sequential requests (language-models + the /v1/models
-        // fallback below); split the budget so the pair stays within what the caller —
-        // possibly the deadline-clamped cron vision gate — allotted.
+        // fallback below); split the budget so the pair stays within what the caller  - 
+        // possibly the deadline-clamped cron vision gate - allotted.
         if ($id === 'grok') $timeout = max(3, (int) floor($timeout / 2));
 
         if (!$refresh) {
@@ -264,7 +294,7 @@ class BPS_Providers {
                 break;
             case 'pollinations':
             case 'ollama':
-                // Public / local — no auth needed.
+                // Public / local - no auth needed.
                 break;
             case 'openwebui':
                 $instance = get_option('bps_openwebui_instance_url', get_option('binaryph_ai_seo_openwebui_instance_url', ''));
@@ -293,12 +323,12 @@ class BPS_Providers {
 
         $models = self::normalize_models($id, $data);
         if (empty($models) && $id === 'grok') {
-            // /v1/language-models can be unavailable on some accounts — fall back to the
+            // /v1/language-models can be unavailable on some accounts - fall back to the
             // minimal OpenAI-shaped /v1/models list.
             $fallback = wp_remote_get('https://api.x.ai/v1/models', ['headers' => $headers, 'timeout' => $timeout]);
             if (!is_wp_error($fallback) && wp_remote_retrieve_response_code($fallback) < 400) {
                 $fb = json_decode(wp_remote_retrieve_body($fallback), true);
-                // The minimal list carries no modality info — flag vision from the model
+                // The minimal list carries no modality info - flag vision from the model
                 // name, or every grok model caches vision=false and image calls to a
                 // genuinely multimodal grok-4 are skipped for each 6h cache cycle.
                 if (is_array($fb)) $models = self::normalize_openai_list($fb, false, [self::vision_fallback_pattern('grok') => 'vision']);
@@ -306,7 +336,7 @@ class BPS_Providers {
         }
         if (empty($models)) return new WP_Error('no_models', __('No usable models found in the provider response.', 'binaryph-ai-seo'));
 
-        // Free first, then alphabetical — the UI relies on this ordering.
+        // Free first, then alphabetical - the UI relies on this ordering.
         usort($models, function ($a, $b) {
             if ($a['free'] !== $b['free']) return $a['free'] ? -1 : 1;
             return strcasecmp($a['id'], $b['id']);
@@ -316,7 +346,11 @@ class BPS_Providers {
         return $models;
     }
 
-    /** @return array<int, array{id:string,label:string,free:bool,vision:bool}> */
+    /**
+     * @return array<int, array{id:string,label:string,free:bool,vision:bool}>
+     * @param array<mixed, mixed> $data
+     * @param mixed $id
+     */
     private static function normalize_models($id, array $data) {
         switch ($id) {
             case 'gemini':
@@ -327,7 +361,7 @@ class BPS_Providers {
                     if ($mid === '') continue;
                     $methods = (array) ($m['supportedGenerationMethods'] ?? []);
                     if (!in_array('generateContent', $methods, true)) continue;
-                    // Chat-usable text models only — drop embedding/media/special-purpose entries.
+                    // Chat-usable text models only - drop embedding/media/special-purpose entries.
                     if (preg_match('/embedding|imagen|veo|aqa|tts|image-generation|native-audio|live/i', $mid)) continue;
                     $out[] = [
                         'id'     => $mid,
@@ -434,7 +468,7 @@ class BPS_Providers {
                 foreach ((array) ($data['models'] ?? []) as $m) {
                     $mid = (string) ($m['name'] ?? '');
                     if ($mid === '') continue;
-                    // /api/tags carries no capability info — flag vision from the name.
+                    // /api/tags carries no capability info - flag vision from the name.
                     $out[] = ['id' => $mid, 'label' => $mid, 'free' => true, 'vision' => (bool) preg_match(self::vision_fallback_pattern('ollama'), $mid)];
                 }
                 return $out;
@@ -448,9 +482,10 @@ class BPS_Providers {
     /**
      * Normalizer for plain OpenAI-shaped {data:[{id,...}]} lists.
      *
-     * @param array $data           Decoded response.
+     * @param array<mixed> $data           Decoded response.
      * @param bool  $free           Whether every model counts as free.
-     * @param array $vision_patterns Map of regex => 'vision' for flagging vision models.
+     * @param array<mixed> $vision_patterns Map of regex => 'vision' for flagging vision models.
+     * @return list<array<string, bool|string>>
      */
     private static function normalize_openai_list(array $data, $free, array $vision_patterns) {
         $out = [];
@@ -475,22 +510,26 @@ class BPS_Providers {
      * Vision check for image-alt calls. Unknown must NOT mean capable: on cron-only
      * sites the model cache is usually cold (only the settings model picker used to
      * populate it), and the old assume-capable fallback sent multimodal content arrays
-     * to text-only default models — Groq answers that with HTTP 400
+     * to text-only default models - Groq answers that with HTTP 400
      * "messages[0].content must be a string" on every alt call. Resolution order:
      * cached list → one on-demand fetch (failure negative-cached 15 min so a dead
      * models endpoint can't add 15s to every image call) → static per-provider
      * model-name patterns. A skipped provider fails over; a doomed request just burns
      * the chain slot and cools the provider.
+     * @param int $fetch_timeout
+     * @param mixed $id
+     * @param mixed $model
+     * @return bool
      */
     public static function model_supports_vision($id, $model, $fetch_timeout = 15) {
         $def = self::get($id);
         if (!$def) return false;
         if (empty($def['vision'])) return false;
         // Local ollama's /api/tags has no capability metadata, so a list fetch adds
-        // nothing — decide from the model name alone. Unknown names fail closed like
+        // nothing - decide from the model name alone. Unknown names fail closed like
         // every other provider: a text-only model (llama3, mistral…) handed an image
         // silently ignores it and hallucinates alt text. (openwebui is denied above via
-        // its registry vision=false — with no capability signal for arbitrary fronted
+        // its registry vision=false - with no capability signal for arbitrary fronted
         // models, sending content arrays blind would reintroduce the doomed-request bug.)
         if ($def['family'] === 'ollama') {
             return (bool) preg_match(self::vision_fallback_pattern($id), (string) $model);
@@ -498,7 +537,7 @@ class BPS_Providers {
 
         $cached = self::models_cached($id);
         // $fetch_timeout < 3 means the caller has no time budget left for a network
-        // fetch — fall straight through to the static patterns.
+        // fetch - fall straight through to the static patterns.
         if (empty($cached) && $fetch_timeout >= 3 && !get_transient('bps_models_unavailable_' . $id)) {
             $fetched = self::fetch_models($id, false, $fetch_timeout);
             if (is_array($fetched)) {
@@ -519,8 +558,9 @@ class BPS_Providers {
      * skips one provider for one image call (the chain fails over, and the cron's
      * keyword/title fallback still fills the alt); a false positive sends a request
      * the provider is guaranteed to 400.
+     * @param mixed $id
      */
-    private static function vision_fallback_pattern($id) {
+    private static function vision_fallback_pattern($id): string {
         switch ($id) {
             case 'groq':         return '/maverick|scout|vision/i';
             case 'cerebras':     return '/gemma/i'; // matches the registry note: gemma only

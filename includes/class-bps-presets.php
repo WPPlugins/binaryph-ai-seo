@@ -5,7 +5,10 @@ if (!defined('ABSPATH')) exit;
 
 class BPS_Presets {
 
-    public static function default_settings() {
+    /**
+     * @return array<mixed>
+     */
+    public static function default_settings(): array {
         $third = BPS_Adapter_Factory::detected_third_party();
         $coexistence = $third ? 'defer' : 'native';
 
@@ -14,7 +17,7 @@ class BPS_Presets {
             'bps_default_ai'                  => 'pollinations',
             'bps_ai_model'                    => '',
             'bps_fallback_chain'              => 'pollinations,openrouter,gemini',
-            // AI load balancer (v2.8): free-tier providers enabled by default — pool()
+            // AI load balancer (v2.8): free-tier providers enabled by default - pool()
             // filters out anything without a saved key, so this is aspirational until
             // the user adds credentials. Strategy prefers free-effective providers.
             'bps_lb_ai'                       => [
@@ -66,7 +69,7 @@ class BPS_Presets {
                 'image_alt' => 'heuristic',
                 'orphans'   => 'heuristic',
             ],
-            // Auto-link mode for orphan fixes — when on, the optimizer's orphan pass writes
+            // Auto-link mode for orphan fixes - when on, the optimizer's orphan pass writes
             // a reverse meta on the top-N source posts and the front-end appends a small
             // "Related:" block with anchor links to the orphans. Off by default since some
             // users will object to auto-rendered output even when no DB write happens.
@@ -112,8 +115,8 @@ class BPS_Presets {
             // ---- v3.0 AI visibility ----
             'bps_markdown_enabled'            => '1',     // /post.md copies for AI agents (noindexed)
             'bps_ai_crawler_policy'           => 'allow', // robots.txt stays open to AI bots unless the owner opts out
-            'bps_indexnow_enabled'            => '0',     // external service — opt-in only
-            'bps_faq_display'                 => '0',     // changes public post output — opt-in
+            'bps_indexnow_enabled'            => '0',     // external service - opt-in only
+            'bps_faq_display'                 => '0',     // changes public post output - opt-in
             'bps_social_profiles'             => '',
             'bps_default_og_image'            => '',
 
@@ -125,10 +128,10 @@ class BPS_Presets {
 
             // ---- v2.1 Links / titles (modern SEO best-practice defaults) ----
             'bps_redirect_attachments'        => '1', // Yoast/RM both default this on now
-            'bps_external_nofollow'           => '0', // opinionated — user opt-in
-            'bps_external_newtab'             => '0', // opinionated — user opt-in
-            'bps_capitalize_titles'           => '0', // opinionated — user opt-in
-            'bps_strip_category_base'         => '0', // changes URLs — must be opt-in
+            'bps_external_nofollow'           => '0', // opinionated - user opt-in
+            'bps_external_newtab'             => '0', // opinionated - user opt-in
+            'bps_capitalize_titles'           => '0', // opinionated - user opt-in
+            'bps_strip_category_base'         => '0', // changes URLs - must be opt-in
 
             // ---- v2.1 Tracking (defaults safe; codes themselves require user input) ----
             'bps_ga4_exclude_admins'          => '1',
@@ -141,27 +144,31 @@ class BPS_Presets {
      * checked-state matches the runtime default. Without this, a fresh install (before
      * Quick Setup writes the option row) shows on-by-default features as unchecked, and
      * a no-op Save would silently disable them. Returns '0' for unknown keys (safe fallback).
+     * @param mixed $key
      */
-    public static function checkbox_default($key) {
+    public static function checkbox_default($key): string {
         $defaults = self::default_settings();
         $v = $defaults[$key] ?? '0';
         return $v === '1' ? '1' : '0';
     }
 
-    public static function default_robots_txt() {
+    public static function default_robots_txt(): string {
         // {sitemap} is resolved at request time (BPS_Robots), so the line follows site-URL
         // changes and whichever sitemap is actually active.
         return "User-agent: *\nDisallow: /wp-admin/\nAllow: /wp-admin/admin-ajax.php\n\nSitemap: {sitemap}";
     }
 
-    public static function presets() {
-        // Every option a preset writes MUST have a consumer — earlier versions shipped
+    /**
+     * @return array<mixed>
+     */
+    public static function presets(): array {
+        // Every option a preset writes MUST have a consumer - earlier versions shipped
         // bps_image_vision_enabled / bps_product_schema_augment / bps_digest_enabled here,
         // which nothing read, so the wizard promised features that didn't exist.
         return [
             'blog' => [
                 'label' => __('Blog', 'binaryph-ai-seo'),
-                'description' => __('Best for content sites — focused on articles and SEO basics.', 'binaryph-ai-seo'),
+                'description' => __('Best for content sites: focused on articles and SEO basics.', 'binaryph-ai-seo'),
                 'settings' => [
                     'bps_schedule_frequency' => 'daily',
                     'bps_schema_article_enabled' => '1',
@@ -169,7 +176,7 @@ class BPS_Presets {
             ],
             'woocommerce' => [
                 'label' => __('WooCommerce store', 'binaryph-ai-seo'),
-                'description' => __('Best for shops — daily automation, product schema, and image alt-text fills.', 'binaryph-ai-seo'),
+                'description' => __('Best for shops: daily automation, product schema, and image alt-text fills.', 'binaryph-ai-seo'),
                 'settings' => [
                     'bps_schedule_frequency' => 'daily',
                     'bps_schema_article_enabled' => '1',
@@ -178,7 +185,7 @@ class BPS_Presets {
             ],
             'news' => [
                 'label' => __('News site', 'binaryph-ai-seo'),
-                'description' => __('Best for high-frequency publishing — hourly automation.', 'binaryph-ai-seo'),
+                'description' => __('Best for high-frequency publishing: hourly automation.', 'binaryph-ai-seo'),
                 'settings' => [
                     'bps_schedule_frequency' => 'hourly',
                     'bps_schema_article_enabled' => '1',
@@ -187,7 +194,10 @@ class BPS_Presets {
         ];
     }
 
-    public static function apply_quick_setup($force_reset = false) {
+    /**
+     * @param bool $force_reset
+     */
+    public static function apply_quick_setup($force_reset = false): void {
         $defaults = self::default_settings();
         // First-time application replaces every default. Subsequent runs only fill genuinely-missing
         // keys (e.g. options newly added in a future plugin version) so we never silently overwrite
@@ -203,7 +213,7 @@ class BPS_Presets {
         // marking the old profile as 'current' after everything it set was wiped.
         if ($force_reset) delete_option('bps_active_preset');
 
-        // The wizard applies a preset FIRST, then chains quick-setup — whose first-run pass
+        // The wizard applies a preset FIRST, then chains quick-setup - whose first-run pass
         // rewrites every default and silently clobbered the preset the user just picked
         // (News → hourly reverted to daily). Re-apply the active preset's overrides last.
         $active = get_option('bps_active_preset', '');
@@ -219,14 +229,17 @@ class BPS_Presets {
         self::reschedule_cron();
     }
 
-    public static function apply_preset($preset_id) {
+    /**
+     * @param string $preset_id
+     */
+    public static function apply_preset($preset_id): bool {
         $presets = self::presets();
         if (!isset($presets[$preset_id])) return false;
         foreach ($presets[$preset_id]['settings'] as $k => $v) {
             update_option($k, $v);
         }
         update_option('bps_active_preset', $preset_id);
-        // Presets change bps_schedule_frequency — without a clear+reschedule the existing
+        // Presets change bps_schedule_frequency - without a clear+reschedule the existing
         // recurring event keeps its old interval forever (News preset kept running daily).
         self::reschedule_cron();
         return true;
@@ -235,7 +248,7 @@ class BPS_Presets {
     /**
      * Clear + re-register the recurring event so frequency/time changes actually take effect.
      */
-    private static function reschedule_cron() {
+    private static function reschedule_cron(): void {
         wp_clear_scheduled_hook('binaryph_ai_seo_cron_hook');
         if (get_option('bps_schedule_enabled', '0') === '1') {
             BPS_Installer::schedule_cron();

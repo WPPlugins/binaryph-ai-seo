@@ -5,16 +5,16 @@ if (!defined('ABSPATH')) exit;
 
 class BPS_Page_Settings {
 
-    public static function render() {
+    public static function render(): void {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
-        // POST handling runs on admin_init (see BPS_Plugin::boot) — by render time the
+        // POST handling runs on admin_init (see BPS_Plugin::boot) - by render time the
         // admin header is already sent, so the post/redirect/get redirect must have
         // happened earlier. Nothing to do here.
 
         // Read-only tab navigation parameter; no state change, no nonce required.
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $tab = isset($_GET['tab']) ? sanitize_key(wp_unslash($_GET['tab'])) : 'general';
-        // v2.8: the old AI Providers tab merged into AI & Search — keep old links working.
+        // v2.8: the old AI Providers tab merged into AI & Search - keep old links working.
         if ($tab === 'providers') $tab = 'ai-search';
         $tabs = [
             'general'    => __('General', 'binaryph-ai-seo'),
@@ -37,11 +37,12 @@ class BPS_Page_Settings {
                 <?php endforeach; ?>
             </div>
 
-            <form method="post" action="<?php echo esc_url(add_query_arg('tab', $tab)); ?>" class="bps-card">
+            <?php // Reviewed (code check): add_query_arg() output is passed through esc_url(), and $tab is whitelisted against $tabs above. ?>
+            <form method="post" action="<?php echo esc_url(add_query_arg('tab', $tab)); // nosemgrep: php.lang.security.injection.echoed-request.echoed-request ?>" class="bps-card">
                 <?php wp_nonce_field('bps_settings_save', 'bps_settings_nonce'); ?>
                 <input type="hidden" name="bps_save_tab" value="<?php echo esc_attr($tab); ?>">
                 <?php // Unnamed default submit: Enter-key implicit submission activates the FIRST
-                      // submit button in tree order — without this, pressing Enter in any field on a
+                      // submit button in tree order - without this, pressing Enter in any field on a
                       // tab whose first submit is a "Remove key" button would delete that key. ?>
                 <button type="submit" tabindex="-1" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden"></button>
 
@@ -66,7 +67,7 @@ class BPS_Page_Settings {
      * Runs on admin_init (BEFORE any output) so redirect_with_notice() can send headers.
      * Hooked from BPS_Plugin::boot; bails unless the request targets this settings page.
      */
-    public static function handle_post() {
+    public static function handle_post(): void {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- routing check only.
         $page = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
         if ($page !== 'binaryph-seo-settings') return;
@@ -79,7 +80,7 @@ class BPS_Page_Settings {
             $count  = isset($_GET['bps_count']) ? (int) $_GET['bps_count'] : 0;
             $messages = [
                 'saved'            => __('Saved.', 'binaryph-ai-seo'),
-                'run_started'      => __('Automation run started in the background — refresh this page in a minute to see the result under "Last automation run".', 'binaryph-ai-seo'),
+                'run_started'      => __('Automation run started in the background: refresh this page in a minute to see the result under "Last automation run".', 'binaryph-ai-seo'),
                 /* translators: %d: number of staged dry-run values applied */
                 'staged_applied'   => sprintf(_n('Applied %d staged change.', 'Applied %d staged changes.', $count, 'binaryph-ai-seo'), $count),
                 /* translators: %d: number of staged dry-run values discarded */
@@ -93,21 +94,18 @@ class BPS_Page_Settings {
         // phpcs:enable WordPress.Security.NonceVerification.Recommended
 
         if (!empty($_POST['bps_run_now']) && wp_verify_nonce(sanitize_key($_POST['bps_run_now_nonce'] ?? ''), 'bps_run_now')) {
-            if (BPS_Capabilities::user_can()) {
-                // Run in the background: a synchronous run (AI calls + sleep(5) pacing) routinely
-                // outlives PHP/proxy limits in an admin request. The one-shot event uses the same
-                // worker; the transient lock serialises it against the recurring cron.
-                if (!wp_next_scheduled('bps_optimize_first_run')) {
-                    wp_schedule_single_event(time() + 1, 'bps_optimize_first_run');
-                }
-                spawn_cron();
-                self::redirect_with_notice('run_started');
+            // Run in the background: a synchronous run (AI calls + sleep(5) pacing) routinely
+            // outlives PHP/proxy limits in an admin request. The one-shot event uses the same
+            // worker; the transient lock serialises it against the recurring cron.
+            if (!wp_next_scheduled('bps_optimize_first_run')) {
+                wp_schedule_single_event(time() + 1, 'bps_optimize_first_run');
             }
+            spawn_cron();
+            self::redirect_with_notice('run_started');
         }
 
         if (empty($_POST['bps_settings_nonce'])) return;
         if (!wp_verify_nonce(sanitize_key($_POST['bps_settings_nonce']), 'bps_settings_save')) return;
-        if (!BPS_Capabilities::user_can()) return;
 
         $tab = sanitize_key($_POST['bps_save_tab'] ?? 'general');
 
@@ -143,7 +141,7 @@ class BPS_Page_Settings {
             $provider_ids = BPS_Providers::ids();
             $key_owners = array_merge($provider_ids, ['brave', 'google_pse']);
 
-            // Explicit key removal — blank input means "keep", so without this button a
+            // Explicit key removal - blank input means "keep", so without this button a
             // saved key could never be deleted from the UI.
             $remove = isset($_POST['bps_remove_key']) ? sanitize_key(wp_unslash($_POST['bps_remove_key'])) : '';
             if ($remove && in_array($remove, $key_owners, true)) {
@@ -161,7 +159,7 @@ class BPS_Page_Settings {
             }
             self::save_url('bps_openwebui_instance_url');
 
-            // Per-provider models (fetched pick or manual entry — same field).
+            // Per-provider models (fetched pick or manual entry - same field).
             foreach ($provider_ids as $p) {
                 if (isset($_POST['bps_' . $p . '_model'])) {
                     update_option('bps_' . $p . '_model', sanitize_text_field(wp_unslash($_POST['bps_' . $p . '_model'])));
@@ -207,7 +205,7 @@ class BPS_Page_Settings {
 
             self::save_string('bps_google_pse_cx');
             self::save_string('bps_mistral_search_agent_id');
-            // Advanced-only fields render conditionally — saving while they're hidden
+            // Advanced-only fields render conditionally - saving while they're hidden
             // must not reset them to defaults (that silently disabled the budget cap).
             if (isset($_POST['bps_monthly_budget_cents'])) self::save_int('bps_monthly_budget_cents');
             if (isset($_POST['bps_lb_cooldown_secs'])) self::save_int('bps_lb_cooldown_secs', 30, 3600, 300);
@@ -217,7 +215,7 @@ class BPS_Page_Settings {
         if ($tab === 'automation') {
             self::save_checkbox('bps_schedule_enabled');
             self::save_select('bps_schedule_frequency', ['hourly','daily','weekly']);
-            // Only accept a real HH:MM — garbage here would silently schedule midnight.
+            // Only accept a real HH:MM - garbage here would silently schedule midnight.
             $time_raw = isset($_POST['bps_schedule_time']) ? sanitize_text_field(wp_unslash($_POST['bps_schedule_time'])) : '';
             if (preg_match('/^([01]?\d|2[0-3]):[0-5]\d$/', $time_raw)) {
                 update_option('bps_schedule_time', $time_raw);
@@ -260,13 +258,13 @@ class BPS_Page_Settings {
             if (get_option('bps_schedule_enabled', '0') === '1') {
                 BPS_Installer::schedule_cron();
             }
-            // A queued catch-up one-shot must die with either toggle — the handler
+            // A queued catch-up one-shot must die with either toggle - the handler
             // re-checks the options anyway, but leaving the event queued shows a
             // misleading "catch-up active" line on the dashboard.
             if (get_option('bps_schedule_enabled', '0') !== '1' || get_option('bps_catchup_enabled', '1') !== '1') {
                 wp_clear_scheduled_hook('bps_optimize_catchup');
             }
-            // Automation settings feed the dashboard's throughput forecast — refresh it.
+            // Automation settings feed the dashboard's throughput forecast - refresh it.
             delete_transient('bps_backlog_forecast');
         }
 
@@ -307,7 +305,7 @@ class BPS_Page_Settings {
             $autolink_count = isset($_POST['bps_orphan_autolink_count']) ? (int) $_POST['bps_orphan_autolink_count'] : 1;
             update_option('bps_orphan_autolink_count', in_array($autolink_count, [1, 3], true) ? $autolink_count : 1);
             // Toggling auto-link changes whether autolink meta counts as inbound links in
-            // the orphan detector — bust its cache so counts update immediately (the REST
+            // the orphan detector - bust its cache so counts update immediately (the REST
             // toggle already does this; the Settings path was missing it).
             if ($autolink_was !== get_option('bps_orphan_autolink_enabled', '0') && class_exists('BPS_Orphan_Detector')) {
                 BPS_Orphan_Detector::invalidate();
@@ -334,7 +332,7 @@ class BPS_Page_Settings {
 
         if ($tab === 'tracking') {
             foreach (['google','bing','yandex','pinterest','baidu','norton','alexa'] as $k) {
-                // Extract content="…" from a pasted <meta> tag BEFORE sanitizing — tag
+                // Extract content="…" from a pasted <meta> tag BEFORE sanitizing - tag
                 // stripping would otherwise reduce the whole tag to an empty string.
                 $raw = isset($_POST['bps_verify_' . $k]) ? (string) wp_unslash($_POST['bps_verify_' . $k]) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized below.
                 if (preg_match('/content=[\'"]([^\'"]+)[\'"]/i', $raw, $m)) $raw = $m[1];
@@ -369,11 +367,13 @@ class BPS_Page_Settings {
     /**
      * Redirects back to the current settings tab with a notice flag and exits.
      * The flag is turned back into an admin notice at the top of handle_post().
+     * @param int $count
+     * @param string $notice
      */
-    private static function redirect_with_notice($notice, $count = 0) {
+    private static function redirect_with_notice($notice, $count = 0): void {
         // phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- reading tab for redirect only; caller verified the nonce.
         $tab = sanitize_key($_POST['bps_save_tab'] ?? ($_GET['tab'] ?? 'general'));
-        // phpcs:enable
+        // phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
         $url = add_query_arg([
             'page'       => 'binaryph-seo-settings',
             'tab'        => $tab,
@@ -386,19 +386,41 @@ class BPS_Page_Settings {
 
     // Nonce verification happens once in handle_post() before any of these save_* helpers run.
     // phpcs:disable WordPress.Security.NonceVerification.Missing
-    private static function save_string($k) { update_option($k, sanitize_text_field(wp_unslash($_POST[$k] ?? ''))); }
-    private static function save_url($k) { update_option($k, esc_url_raw(wp_unslash($_POST[$k] ?? ''))); }
-    private static function save_textarea($k) { update_option($k, sanitize_textarea_field(wp_unslash($_POST[$k] ?? ''))); }
-    private static function save_select($k, $allowed) { $v = isset($_POST[$k]) ? sanitize_key(wp_unslash($_POST[$k])) : ''; if (in_array($v, $allowed, true)) update_option($k, $v); }
-    private static function save_checkbox($k) { update_option($k, !empty($_POST[$k]) ? '1' : '0'); }
-    private static function save_int($k, $min = 0, $max = PHP_INT_MAX, $default = 0) {
+    /**
+     * @param string $k
+     */
+    private static function save_string($k): void { update_option($k, sanitize_text_field(wp_unslash($_POST[$k] ?? ''))); }
+    /**
+     * @param string $k
+     */
+    private static function save_url($k): void { update_option($k, esc_url_raw(wp_unslash($_POST[$k] ?? ''))); }
+    /**
+     * @param string $k
+     */
+    private static function save_textarea($k): void { update_option($k, sanitize_textarea_field(wp_unslash($_POST[$k] ?? ''))); }
+    /**
+     * @param list<string> $allowed
+     * @param string $k
+     */
+    private static function save_select($k, $allowed): void { $v = isset($_POST[$k]) ? sanitize_key(wp_unslash($_POST[$k])) : ''; if (in_array($v, $allowed, true)) update_option($k, $v); }
+    /**
+     * @param string $k
+     */
+    private static function save_checkbox($k): void { update_option($k, !empty($_POST[$k]) ? '1' : '0'); }
+    /**
+     * @param int $default
+     * @param string $k
+     * @param int $max
+     * @param int $min
+     */
+    private static function save_int($k, $min = 0, $max = PHP_INT_MAX, $default = 0): void {
         $raw = isset($_POST[$k]) ? absint(wp_unslash($_POST[$k])) : $default;
         if ($raw < $min || $raw > $max) $raw = $default;
         update_option($k, $raw);
     }
     // phpcs:enable WordPress.Security.NonceVerification.Missing
 
-    private static function tab_general() {
+    private static function tab_general(): void {
         BPS_Admin_UI::help_card(
             'settings_general',
             __('Tell Google about your business', 'binaryph-ai-seo'),
@@ -445,7 +467,7 @@ class BPS_Page_Settings {
         <?php
         $sitemap_url = class_exists('BPS_Sitemap') ? BPS_Sitemap::url() : '';
         if ($sitemap_url): ?>
-            <p class="description"><?php esc_html_e('Your sitemap:', 'binaryph-ai-seo'); ?> <a href="<?php echo esc_url($sitemap_url); ?>" target="_blank" rel="noopener"><?php echo esc_html($sitemap_url); ?></a> — <?php esc_html_e('submit this URL in Google Search Console and Bing Webmaster Tools.', 'binaryph-ai-seo'); ?></p>
+            <p class="description"><?php esc_html_e('Your sitemap:', 'binaryph-ai-seo'); ?> <a href="<?php echo esc_url($sitemap_url); ?>" target="_blank" rel="noopener"><?php echo esc_html($sitemap_url); ?></a>: <?php esc_html_e('submit this URL in Google Search Console and Bing Webmaster Tools.', 'binaryph-ai-seo'); ?></p>
         <?php endif; ?>
         <?php self::checkbox_row('bps_sitemap_enabled', __('Enable XML sitemap', 'binaryph-ai-seo'), __('A map Google uses to find all your pages.', 'binaryph-ai-seo')); ?>
         <?php self::checkbox_row('bps_schema_article_enabled', __('Add article info for Google', 'binaryph-ai-seo'), __('Helps your blog posts show with author and date in search results.', 'binaryph-ai-seo')); ?>
@@ -455,11 +477,11 @@ class BPS_Page_Settings {
         <?php
     }
 
-    private static function tab_ai_search() {
+    private static function tab_ai_search(): void {
         BPS_Admin_UI::help_card(
             'settings_ai_search',
-            __('AI runs on YOUR account — now with load balancing', 'binaryph-ai-seo'),
-            __('Enable several providers and BinaryPH spreads AI calls across them, failing over automatically when one errors or rate-limits. You bring your own API keys — requests go directly from your server to <strong>your</strong> providers; we never see, store, or proxy your prompts or data. Most providers offer a generous free tier.', 'binaryph-ai-seo')
+            __('AI runs on YOUR account: now with load balancing', 'binaryph-ai-seo'),
+            __('Enable several providers and BinaryPH spreads AI calls across them, failing over automatically when one errors or rate-limits. You bring your own API keys: requests go directly from your server to <strong>your</strong> providers; we never see, store, or proxy your prompts or data. Most providers offer a generous free tier.', 'binaryph-ai-seo')
         );
 
         $lb = BPS_AI_Router::config();
@@ -468,9 +490,9 @@ class BPS_Page_Settings {
         <div class="bps-form-row">
             <label for="bps_lb_strategy"><?php esc_html_e('Routing strategy', 'binaryph-ai-seo'); ?></label>
             <select id="bps_lb_strategy" name="bps_lb_strategy">
-                <option value="free_first" <?php selected($lb['strategy'], 'free_first'); ?>><?php esc_html_e('Prefer free first — free providers/models before paid, rotating within each group', 'binaryph-ai-seo'); ?></option>
-                <option value="round_robin" <?php selected($lb['strategy'], 'round_robin'); ?>><?php esc_html_e('Round-robin — rotate through all enabled providers evenly', 'binaryph-ai-seo'); ?></option>
-                <option value="priority" <?php selected($lb['strategy'], 'priority'); ?>><?php esc_html_e('Fixed priority — always use the top provider, fail over down the list', 'binaryph-ai-seo'); ?></option>
+                <option value="free_first" <?php selected($lb['strategy'], 'free_first'); ?>><?php esc_html_e('Prefer free first: free providers/models before paid, rotating within each group', 'binaryph-ai-seo'); ?></option>
+                <option value="round_robin" <?php selected($lb['strategy'], 'round_robin'); ?>><?php esc_html_e('Round-robin: rotate through all enabled providers evenly', 'binaryph-ai-seo'); ?></option>
+                <option value="priority" <?php selected($lb['strategy'], 'priority'); ?>><?php esc_html_e('Fixed priority: always use the top provider, fail over down the list', 'binaryph-ai-seo'); ?></option>
             </select>
             <p class="description"><?php esc_html_e('Every strategy fails over to the next provider on errors. Providers that just failed are put on a short cooldown and tried last.', 'binaryph-ai-seo'); ?></p>
         </div>
@@ -513,11 +535,11 @@ class BPS_Page_Settings {
                         <label for="bps_<?php echo esc_attr($p); ?>_api_key">
                             <?php esc_html_e('API key', 'binaryph-ai-seo'); ?>
                             <?php if (!empty($def['key_url'])): ?>
-                                — <a href="<?php echo esc_url($def['key_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('Get a key', 'binaryph-ai-seo'); ?></a>
+                               : <a href="<?php echo esc_url($def['key_url']); ?>" target="_blank" rel="noopener"><?php esc_html_e('Get a key', 'binaryph-ai-seo'); ?></a>
                             <?php endif; ?>
                         </label>
                         <div class="bps-inline-fields">
-                            <input type="password" id="bps_<?php echo esc_attr($p); ?>_api_key" name="bps_<?php echo esc_attr($p); ?>_api_key" value="" autocomplete="off" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved — leave blank to keep)', 'binaryph-ai-seo') : ''; ?>">
+                            <span class="bps-secret-field"><input type="password" id="bps_<?php echo esc_attr($p); ?>_api_key" name="bps_<?php echo esc_attr($p); ?>_api_key" value="" autocomplete="new-password" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved: leave blank to keep)', 'binaryph-ai-seo') : ''; ?>"><?php BPS_Admin_UI::secret_toggle('bps_' . $p . '_api_key'); ?></span>
                             <?php if ($has_key): ?>
                                 <button type="button" class="bps-btn bps-test-provider" data-provider="<?php echo esc_attr($p); ?>"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
                                 <button type="submit" class="bps-btn bps-btn-danger" name="bps_remove_key" value="<?php echo esc_attr($p); ?>" title="<?php esc_attr_e('Deletes the saved key for this provider. You can paste a new one any time.', 'binaryph-ai-seo'); ?>"><?php esc_html_e('Remove', 'binaryph-ai-seo'); ?></button>
@@ -544,8 +566,8 @@ class BPS_Page_Settings {
                         <label for="bps_lb_search_mode_<?php echo esc_attr($p); ?>"><?php esc_html_e('Web search for this provider', 'binaryph-ai-seo'); ?></label>
                         <select id="bps_lb_search_mode_<?php echo esc_attr($p); ?>" name="bps_lb_search_mode[<?php echo esc_attr($p); ?>]">
                             <option value="off" <?php selected($row['search'], 'off'); ?>><?php esc_html_e('Off', 'binaryph-ai-seo'); ?></option>
-                            <option value="native" <?php selected($row['search'], 'native'); ?> <?php disabled($native === ''); ?>><?php echo esc_html($native !== '' ? __('Native — the provider searches the web itself', 'binaryph-ai-seo') : __('Native (not supported by this provider)', 'binaryph-ai-seo')); ?></option>
-                            <option value="external" <?php selected($row['search'], 'external'); ?>><?php esc_html_e('External — inject results from your search engines below', 'binaryph-ai-seo'); ?></option>
+                            <option value="native" <?php selected($row['search'], 'native'); ?> <?php disabled($native === ''); ?>><?php echo esc_html($native !== '' ? __('Native: the provider searches the web itself', 'binaryph-ai-seo') : __('Native (not supported by this provider)', 'binaryph-ai-seo')); ?></option>
+                            <option value="external" <?php selected($row['search'], 'external'); ?>><?php esc_html_e('External: inject results from your search engines below', 'binaryph-ai-seo'); ?></option>
                         </select>
                         <?php if ($p === 'openrouter'): ?>
                             <p class="description"><?php esc_html_e('Heads-up: OpenRouter\'s native web plugin bills ~$0.005 per request to your credits even on ":free" models.', 'binaryph-ai-seo'); ?></p>
@@ -567,8 +589,8 @@ class BPS_Page_Settings {
         <div class="bps-form-row">
             <label for="bps_lb_search_strategy"><?php esc_html_e('Search routing', 'binaryph-ai-seo'); ?></label>
             <select id="bps_lb_search_strategy" name="bps_lb_search_strategy">
-                <option value="priority" <?php selected($se['strategy'], 'priority'); ?>><?php esc_html_e('Priority — always try the top engine first', 'binaryph-ai-seo'); ?></option>
-                <option value="round_robin" <?php selected($se['strategy'], 'round_robin'); ?>><?php esc_html_e('Round-robin — spread queries across engines', 'binaryph-ai-seo'); ?></option>
+                <option value="priority" <?php selected($se['strategy'], 'priority'); ?>><?php esc_html_e('Priority: always try the top engine first', 'binaryph-ai-seo'); ?></option>
+                <option value="round_robin" <?php selected($se['strategy'], 'round_robin'); ?>><?php esc_html_e('Round-robin: spread queries across engines', 'binaryph-ai-seo'); ?></option>
             </select>
         </div>
         <div class="bps-form-row">
@@ -603,9 +625,9 @@ class BPS_Page_Settings {
                     <?php if ($e === 'brave'):
                         $has_key = get_option('bps_brave_api_key', '') !== ''; ?>
                     <div class="bps-form-row">
-                        <label for="bps_brave_api_key"><?php esc_html_e('Brave Search API key', 'binaryph-ai-seo'); ?> — <a href="https://api-dashboard.search.brave.com/" target="_blank" rel="noopener"><?php esc_html_e('Get a key', 'binaryph-ai-seo'); ?></a></label>
+                        <label for="bps_brave_api_key"><?php esc_html_e('Brave Search API key', 'binaryph-ai-seo'); ?>: <a href="https://api-dashboard.search.brave.com/" target="_blank" rel="noopener"><?php esc_html_e('Get a key', 'binaryph-ai-seo'); ?></a></label>
                         <div class="bps-inline-fields">
-                            <input type="password" id="bps_brave_api_key" name="bps_brave_api_key" value="" autocomplete="off" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved — leave blank to keep)', 'binaryph-ai-seo') : ''; ?>">
+                            <span class="bps-secret-field"><input type="password" id="bps_brave_api_key" name="bps_brave_api_key" value="" autocomplete="new-password" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved: leave blank to keep)', 'binaryph-ai-seo') : ''; ?>"><?php BPS_Admin_UI::secret_toggle('bps_brave_api_key'); ?></span>
                             <button type="button" class="bps-btn bps-test-search" data-engine="brave"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
                             <?php if ($has_key): ?>
                                 <button type="submit" class="bps-btn bps-btn-danger" name="bps_remove_key" value="brave"><?php esc_html_e('Remove', 'binaryph-ai-seo'); ?></button>
@@ -621,7 +643,7 @@ class BPS_Page_Settings {
                     <div class="bps-form-row">
                         <label for="bps_google_pse_api_key"><?php esc_html_e('Google API key', 'binaryph-ai-seo'); ?></label>
                         <div class="bps-inline-fields">
-                            <input type="password" id="bps_google_pse_api_key" name="bps_google_pse_api_key" value="" autocomplete="off" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved — leave blank to keep)', 'binaryph-ai-seo') : ''; ?>">
+                            <span class="bps-secret-field"><input type="password" id="bps_google_pse_api_key" name="bps_google_pse_api_key" value="" autocomplete="new-password" placeholder="<?php echo $has_key ? esc_attr__('•••••••• (saved: leave blank to keep)', 'binaryph-ai-seo') : ''; ?>"><?php BPS_Admin_UI::secret_toggle('bps_google_pse_api_key'); ?></span>
                             <button type="button" class="bps-btn bps-test-search" data-engine="google_pse"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
                             <?php if ($has_key): ?>
                                 <button type="submit" class="bps-btn bps-btn-danger" name="bps_remove_key" value="google_pse"><?php esc_html_e('Remove', 'binaryph-ai-seo'); ?></button>
@@ -641,7 +663,7 @@ class BPS_Page_Settings {
                             <button type="button" class="bps-btn bps-test-search" data-engine="mistral_agent"><?php esc_html_e('Test', 'binaryph-ai-seo'); ?></button>
                         </div>
                         <select class="bps-model-select" data-target="bps_mistral_search_agent_id" hidden aria-label="<?php esc_attr_e('Fetched Mistral agents', 'binaryph-ai-seo'); ?>"></select>
-                        <p class="description"><?php esc_html_e('Uses your Mistral API key (set on the Mistral provider card above). Build the agent in Mistral Studio with the web-search capability; agents that answer with Google-CSE-style JSON work best, but citation output works too. Note: agent web searches use connector tokens — a searched answer can cost far more tokens than it looks.', 'binaryph-ai-seo'); ?></p>
+                        <p class="description"><?php esc_html_e('Uses your Mistral API key (set on the Mistral provider card above). Build the agent in Mistral Studio with the web-search capability; agents that answer with Google-CSE-style JSON work best, but citation output works too. Note: agent web searches use connector tokens: a searched answer can cost far more tokens than it looks.', 'binaryph-ai-seo'); ?></p>
                     </div>
                     <?php endif; ?>
                 </div>
@@ -657,17 +679,17 @@ class BPS_Page_Settings {
             </div>
             <div class="bps-form-row">
                 <label for="bps_lb_cooldown_secs"><?php esc_html_e('Failure cooldown (seconds)', 'binaryph-ai-seo'); ?> <span class="bps-advanced-chip">Advanced</span></label>
-                <input type="number" id="bps_lb_cooldown_secs" name="bps_lb_cooldown_secs" min="30" max="3600" value="<?php echo esc_attr((int) get_option('bps_lb_cooldown_secs', 300)); ?>">
+                <input type="number" id="bps_lb_cooldown_secs" name="bps_lb_cooldown_secs" min="30" max="3600" value="<?php echo esc_attr((string) (int) get_option('bps_lb_cooldown_secs', 300)); ?>">
                 <p class="description"><?php esc_html_e('How long a failing provider is tried last before rejoining the rotation. Rate-limit responses can extend this automatically.', 'binaryph-ai-seo'); ?></p>
             </div>
             <div class="bps-form-row">
                 <label for="bps_ai_call_delay"><?php esc_html_e('Pause between scheduled AI calls (seconds)', 'binaryph-ai-seo'); ?> <span class="bps-advanced-chip">Advanced</span></label>
-                <input type="number" id="bps_ai_call_delay" name="bps_ai_call_delay" min="0" max="30" value="<?php echo esc_attr((int) get_option('bps_ai_call_delay', 2)); ?>">
+                <input type="number" id="bps_ai_call_delay" name="bps_ai_call_delay" min="0" max="30" value="<?php echo esc_attr((string) (int) get_option('bps_ai_call_delay', 2)); ?>">
             </div>
         <?php endif;
     }
 
-    private static function tab_automation() {
+    private static function tab_automation(): void {
         BPS_Admin_UI::help_card(
             'settings_automation',
             __('Automatic SEO updates', 'binaryph-ai-seo'),
@@ -678,8 +700,8 @@ class BPS_Page_Settings {
         <div class="bps-form-row">
             <label for="bps_optimizer_ai_mode"><?php esc_html_e('How to fill missing fields', 'binaryph-ai-seo'); ?></label>
             <select id="bps_optimizer_ai_mode" name="bps_optimizer_ai_mode">
-                <option value="heuristic" <?php selected(get_option('bps_optimizer_ai_mode', 'heuristic'), 'heuristic'); ?>><?php esc_html_e('Without AI — use post titles & content (free, instant)', 'binaryph-ai-seo'); ?></option>
-                <option value="ai" <?php selected(get_option('bps_optimizer_ai_mode'), 'ai'); ?>><?php esc_html_e('With AI — higher quality, uses your API key', 'binaryph-ai-seo'); ?></option>
+                <option value="heuristic" <?php selected(get_option('bps_optimizer_ai_mode', 'heuristic'), 'heuristic'); ?>><?php esc_html_e('Without AI: use post titles & content (free, instant)', 'binaryph-ai-seo'); ?></option>
+                <option value="ai" <?php selected(get_option('bps_optimizer_ai_mode'), 'ai'); ?>><?php esc_html_e('With AI: higher quality, uses your API key', 'binaryph-ai-seo'); ?></option>
             </select>
             <p class="description"><?php esc_html_e('Applies to both 1-Click Optimize and the daily schedule.', 'binaryph-ai-seo'); ?></p>
         </div>
@@ -706,22 +728,22 @@ class BPS_Page_Settings {
         ?>
         <div class="bps-form-row">
             <label for="bps_max_api_calls_per_run"><?php esc_html_e('AI calls per scheduled run', 'binaryph-ai-seo'); ?></label>
-            <input type="number" id="bps_max_api_calls_per_run" name="bps_max_api_calls_per_run" min="1" max="200" value="<?php echo esc_attr($items_per_run); ?>">
-            <p class="description"><?php esc_html_e('The AI-call budget per run. A post missing keyword, snippet, title, and alt uses up to 4 calls, and part of the budget is reserved for the media-library alt sweep and the orphan pass — so with the default 10, one run fully fills roughly 1–2 posts. Catch-up mode below schedules extra runs until the backlog is gone. Without AI, heuristic fills are capped separately at 200 items per run.', 'binaryph-ai-seo'); ?></p>
+            <input type="number" id="bps_max_api_calls_per_run" name="bps_max_api_calls_per_run" min="1" max="200" value="<?php echo esc_attr((string) $items_per_run); ?>">
+            <p class="description"><?php esc_html_e('The AI-call budget per run. A post missing keyword, snippet, title, and alt uses up to 4 calls, and part of the budget is reserved for the media-library alt sweep and the orphan pass: so with the default 10, one run fully fills roughly 1-2 posts. Catch-up mode below schedules extra runs until the backlog is gone. Without AI, heuristic fills are capped separately at 200 items per run.', 'binaryph-ai-seo'); ?></p>
         </div>
         <?php
         $daily_cap = (int) get_option('bps_daily_ai_call_cap', 50);
         if ($daily_cap < 1 || $daily_cap > 1000) $daily_cap = 50;
         ?>
-        <?php self::checkbox_row('bps_catchup_enabled', __('Keep running until caught up', 'binaryph-ai-seo'), __('When a run finishes with work left over, schedule another run ~20 minutes later (same per-run caps) until the backlog is gone — bounded by the daily AI-call limit below. Without this, a site that publishes faster than one run per day can fill will fall behind forever.', 'binaryph-ai-seo')); ?>
+        <?php self::checkbox_row('bps_catchup_enabled', __('Keep running until caught up', 'binaryph-ai-seo'), __('When a run finishes with work left over, schedule another run ~20 minutes later (same per-run caps) until the backlog is gone: bounded by the daily AI-call limit below. Without this, a site that publishes faster than one run per day can fill will fall behind forever.', 'binaryph-ai-seo')); ?>
         <div class="bps-form-row">
             <label for="bps_daily_ai_call_cap"><?php esc_html_e('Daily AI-call limit (catch-up)', 'binaryph-ai-seo'); ?></label>
-            <input type="number" id="bps_daily_ai_call_cap" name="bps_daily_ai_call_cap" min="1" max="1000" value="<?php echo esc_attr($daily_cap); ?>">
+            <input type="number" id="bps_daily_ai_call_cap" name="bps_daily_ai_call_cap" min="1" max="1000" value="<?php echo esc_attr((string) $daily_cap); ?>">
             <p class="description"><?php esc_html_e('Hard ceiling on automation AI calls per day across the scheduled run and all catch-up runs. The monthly budget (AI & Search → Advanced) still applies on top.', 'binaryph-ai-seo'); ?></p>
         </div>
         <div class="bps-form-row">
             <label for="bps_optimizer_click_max"><?php esc_html_e('Default cap for 1-Click Optimize', 'binaryph-ai-seo'); ?></label>
-            <input type="number" id="bps_optimizer_click_max" name="bps_optimizer_click_max" min="1" max="2000" value="<?php echo esc_attr($click_cap); ?>">
+            <input type="number" id="bps_optimizer_click_max" name="bps_optimizer_click_max" min="1" max="2000" value="<?php echo esc_attr((string) $click_cap); ?>">
             <p class="description"><?php esc_html_e('Default limit when you click Optimize on the dashboard. You can override per-run in the picker. In AI mode each post can use up to 4 API calls (keyword, snippet, title, alt).', 'binaryph-ai-seo'); ?></p>
         </div>
         
@@ -738,14 +760,14 @@ class BPS_Page_Settings {
     }
 
     /**
-     * Renders below the Automation form. Shows the live cron state — whether the WP-cron
+     * Renders below the Automation form. Shows the live cron state - whether the WP-cron
      * event is registered, when it's next due, and what the last run did. The plugin's
      * cron handler (`bps_cron_handler`) bails when `bps_schedule_enabled !== '1'`, and
      * `BPS_Installer::schedule_cron()` is only called on save / activation, so users on
      * fresh installs who never opened Automation often think the schedule is "set up"
      * when nothing is actually scheduled. This panel makes that state visible.
      */
-    private static function automation_status_panel() {
+    private static function automation_status_panel(): void {
         $enabled    = get_option('bps_schedule_enabled', '0') === '1';
         $next_ts    = wp_next_scheduled('binaryph_ai_seo_cron_hook');
         $frequency  = get_option('bps_schedule_frequency', 'daily');
@@ -766,7 +788,7 @@ class BPS_Page_Settings {
                 <tbody>
                     <tr>
                         <td style="width:40%"><?php esc_html_e('Schedule enabled', 'binaryph-ai-seo'); ?></td>
-                        <td><?php echo $enabled ? esc_html__('Yes', 'binaryph-ai-seo') : esc_html__('No — toggle the checkbox above and Save changes', 'binaryph-ai-seo'); ?></td>
+                        <td><?php echo $enabled ? esc_html__('Yes', 'binaryph-ai-seo') : esc_html__('No: toggle the checkbox above and Save changes', 'binaryph-ai-seo'); ?></td>
                     </tr>
                     <tr>
                         <td><?php esc_html_e('Next scheduled run', 'binaryph-ai-seo'); ?></td>
@@ -776,7 +798,7 @@ class BPS_Page_Settings {
                                 <?php if ($next_ts < time()): ?>
                                     <span style="color:var(--bps-warning)">
                                         <?php /* translators: %s: how long the scheduled run is overdue, e.g. "3 hours" */ ?>
-                                        <?php echo esc_html(sprintf(__('(overdue by %s — WP-Cron may not be firing on this host)', 'binaryph-ai-seo'), human_time_diff($next_ts, time()))); ?>
+                                        <?php echo esc_html(sprintf(__('(overdue by %s: WP-Cron may not be firing on this host)', 'binaryph-ai-seo'), human_time_diff($next_ts, time()))); ?>
                                     </span>
                                 <?php else: ?>
                                     <span class="bps-card-meta">
@@ -785,7 +807,7 @@ class BPS_Page_Settings {
                                     </span>
                                 <?php endif; ?>
                             <?php elseif ($enabled): ?>
-                                <span style="color:var(--bps-error)"><?php esc_html_e('Not scheduled — click Save changes above to register the cron event.', 'binaryph-ai-seo'); ?></span>
+                                <span style="color:var(--bps-error)"><?php esc_html_e('Not scheduled: click Save changes above to register the cron event.', 'binaryph-ai-seo'); ?></span>
                             <?php else: ?>
                                 <span class="bps-card-meta"><?php esc_html_e('Not scheduled', 'binaryph-ai-seo'); ?></span>
                             <?php endif; ?>
@@ -799,9 +821,9 @@ class BPS_Page_Settings {
                         <td><?php esc_html_e('WP-Cron status', 'binaryph-ai-seo'); ?></td>
                         <td>
                             <?php if ($cron_off): ?>
-                                <span style="color:var(--bps-warning)"><?php esc_html_e('DISABLE_WP_CRON is on — set up a real cron job that hits wp-cron.php on your schedule, or scheduled runs will not fire.', 'binaryph-ai-seo'); ?></span>
+                                <span style="color:var(--bps-warning)"><?php esc_html_e('DISABLE_WP_CRON is on: set up a real cron job that hits wp-cron.php on your schedule, or scheduled runs will not fire.', 'binaryph-ai-seo'); ?></span>
                             <?php else: ?>
-                                <?php esc_html_e('OK — runs on visitor traffic', 'binaryph-ai-seo'); ?>
+                                <?php esc_html_e('OK: runs on visitor traffic', 'binaryph-ai-seo'); ?>
                                 <span class="bps-card-meta"><?php esc_html_e('(low-traffic sites may need a real server cron)', 'binaryph-ai-seo'); ?></span>
                             <?php endif; ?>
                         </td>
@@ -822,9 +844,9 @@ class BPS_Page_Settings {
                                     ?>
                                 </span>
                                 <?php if (($last_run['status'] ?? '') === 'partial'): ?>
-                                    <span style="color:var(--bps-warning)"><?php esc_html_e('— interrupted mid-run (host timeout suspected); the next run continues automatically', 'binaryph-ai-seo'); ?></span>
+                                    <span style="color:var(--bps-warning)"><?php esc_html_e('(interrupted mid-run, host timeout suspected; the next run continues automatically)', 'binaryph-ai-seo'); ?></span>
                                 <?php elseif (($last_run['status'] ?? '') === 'running'): ?>
-                                    <span class="bps-card-meta"><?php esc_html_e('— in progress', 'binaryph-ai-seo'); ?></span>
+                                    <span class="bps-card-meta"><?php esc_html_e('(in progress)', 'binaryph-ai-seo'); ?></span>
                                 <?php endif; ?>
                             <?php else: ?>
                                 <span class="bps-card-meta"><?php esc_html_e('Never run yet', 'binaryph-ai-seo'); ?></span>
@@ -849,7 +871,7 @@ class BPS_Page_Settings {
         <?php
     }
 
-    private static function tab_advanced() {
+    private static function tab_advanced(): void {
         BPS_Admin_UI::help_card(
             'settings_advanced',
             __('For power users', 'binaryph-ai-seo'),
@@ -860,10 +882,10 @@ class BPS_Page_Settings {
         <div class="bps-form-row">
             <label for="bps_coexistence_mode"><?php esc_html_e('How to behave with other SEO plugins', 'binaryph-ai-seo'); ?></label>
             <select id="bps_coexistence_mode" name="bps_coexistence_mode">
-                <option value="native"     <?php selected(get_option('bps_coexistence_mode', 'native'), 'native'); ?>><?php esc_html_e('Standalone — own everything', 'binaryph-ai-seo'); ?></option>
+                <option value="native"     <?php selected(get_option('bps_coexistence_mode', 'native'), 'native'); ?>><?php esc_html_e('Standalone: own everything', 'binaryph-ai-seo'); ?></option>
                 <option value="defer"      <?php selected(get_option('bps_coexistence_mode'), 'defer'); ?>><?php esc_html_e('Defer to Yoast/Rank Math/AIOSEO', 'binaryph-ai-seo'); ?></option>
                 <option value="supplement" <?php selected(get_option('bps_coexistence_mode'), 'supplement'); ?>><?php esc_html_e('Fill empty fields on both', 'binaryph-ai-seo'); ?></option>
-                <option value="override"   <?php selected(get_option('bps_coexistence_mode'), 'override'); ?>><?php esc_html_e('Override — write everywhere', 'binaryph-ai-seo'); ?></option>
+                <option value="override"   <?php selected(get_option('bps_coexistence_mode'), 'override'); ?>><?php esc_html_e('Override: write everywhere', 'binaryph-ai-seo'); ?></option>
             </select>
         </div>
         <div class="bps-form-row">
@@ -888,12 +910,12 @@ class BPS_Page_Settings {
         ?>
         <div class="bps-form-row">
             <label for="bps_audit_max_rows"><?php esc_html_e('Audit log retention (entries)', 'binaryph-ai-seo'); ?></label>
-            <input type="number" id="bps_audit_max_rows" name="bps_audit_max_rows" min="0" max="1000000" value="<?php echo esc_attr($audit_max); ?>">
+            <input type="number" id="bps_audit_max_rows" name="bps_audit_max_rows" min="0" max="1000000" value="<?php echo esc_attr((string) $audit_max); ?>">
             <p class="description"><?php esc_html_e('Oldest entries beyond this count are pruned automatically once a day. 0 = keep everything. You can also clear entries manually on the Audit Log page.', 'binaryph-ai-seo'); ?></p>
         </div>
         <?php self::checkbox_row('bps_404_filter_noise', __('Filter bot-scan noise from the 404 log', 'binaryph-ai-seo'), __('Skips known attacker probes (/.env, /wp-config.bak, /xmlrpc.php, etc.) so the log only contains real broken URLs.', 'binaryph-ai-seo')); ?>
         <?php self::checkbox_row('bps_redirect_404_logging', __('Log 404s for redirect suggestions', 'binaryph-ai-seo'), ''); ?>
-        <?php self::checkbox_row('bps_dry_run_mode', __('Dry-run mode (preview only — no real saves)', 'binaryph-ai-seo'), __('Generated values are staged instead of applied. Review them below, then apply or discard.', 'binaryph-ai-seo')); ?>
+        <?php self::checkbox_row('bps_dry_run_mode', __('Dry-run mode (preview only: no real saves)', 'binaryph-ai-seo'), __('Generated values are staged instead of applied. Review them below, then apply or discard.', 'binaryph-ai-seo')); ?>
         <?php
         $staged = function_exists('bps_staged_changes_count') ? bps_staged_changes_count() : 0;
         if ($staged > 0):
@@ -917,8 +939,11 @@ class BPS_Page_Settings {
      * same option, otherwise a fresh-install user (whose option row hasn't been seeded
      * yet) sees the box unchecked and a Save click writes '0' over a feature that's
      * actually on at runtime. `BPS_Presets::checkbox_default()` is the source of truth.
+     * @param string $desc
+     * @param string $key
+     * @param string $label
      */
-    private static function checkbox_row($key, $label, $desc) {
+    private static function checkbox_row($key, $label, $desc): void {
         $default = BPS_Presets::checkbox_default($key);
         ?>
         <div class="bps-form-row">
@@ -928,7 +953,13 @@ class BPS_Page_Settings {
         <?php
     }
 
-    private static function checkbox_row_custom($key, $label, $desc, $checked) {
+    /**
+     * @param bool $checked
+     * @param string $desc
+     * @param string $key
+     * @param string $label
+     */
+    private static function checkbox_row_custom($key, $label, $desc, $checked): void {
         ?>
         <div class="bps-form-row">
             <label><input type="checkbox" name="<?php echo esc_attr($key); ?>" value="1" <?php checked($checked, true); ?>> <?php echo esc_html($label); ?></label>
@@ -939,7 +970,7 @@ class BPS_Page_Settings {
 
     /* -------- New tabs -------- */
 
-    private static function tab_schema() {
+    private static function tab_schema(): void {
         BPS_Admin_UI::help_card(
             'settings_schema',
             __('Schema markup', 'binaryph-ai-seo'),
@@ -975,7 +1006,7 @@ class BPS_Page_Settings {
         if (!is_array($locations)) $locations = [];
 
         ?>
-        <h3 style="margin-top:32px"><?php esc_html_e('LocalBusiness — locations', 'binaryph-ai-seo'); ?></h3>
+        <h3 style="margin-top:32px"><?php esc_html_e('LocalBusiness: locations', 'binaryph-ai-seo'); ?></h3>
         <p class="description" style="margin-bottom:12px"><?php esc_html_e('Add one row per physical location. Output as LocalBusiness schema on your homepage.', 'binaryph-ai-seo'); ?></p>
 
         <div class="bps-repeater" id="bps-locations-list">
@@ -998,13 +1029,13 @@ class BPS_Page_Settings {
                 'bps_faq_display',
                 get_option('bps_faq_display', '0') === '1',
                 __('Show the FAQ from the SEO box at the end of each post', 'binaryph-ai-seo'),
-                __('Question headings with the answer right below — the answer-first format AI Overviews and assistants quote. Or place [bps_faq] where you want it. FAQ schema is only output when the FAQ is visible.', 'binaryph-ai-seo')
+                __('Question headings with the answer right below: the answer-first format AI Overviews and assistants quote. Or place [bps_faq] where you want it. FAQ schema is only output when the FAQ is visible.', 'binaryph-ai-seo')
             ); ?>
         </div>
 
         <h3 style="margin-top:24px"><?php esc_html_e('Orphan auto-link', 'binaryph-ai-seo'); ?></h3>
         <p class="bps-card-meta" style="margin-top:0">
-            <?php esc_html_e('Turns the "Orphan pages" feature on the Optimize button into a real fix. When the optimizer finds a relevant source post for an orphan, it appends a small "Related:" link block at the bottom of that source post. Search engines see the link, the orphan is no longer an orphan. Your post content in the database is never modified — toggle off and the block disappears.', 'binaryph-ai-seo'); ?>
+            <?php esc_html_e('Turns the "Orphan pages" feature on the Optimize button into a real fix. When the optimizer finds a relevant source post for an orphan, it appends a small "Related:" link block at the bottom of that source post. Search engines see the link, the orphan is no longer an orphan. Your post content in the database is never modified: toggle off and the block disappears.', 'binaryph-ai-seo'); ?>
         </p>
         <div class="bps-form-row">
             <?php BPS_Admin_UI::switch_input(
@@ -1018,7 +1049,7 @@ class BPS_Page_Settings {
             <label for="bps_orphan_autolink_count"><?php esc_html_e('Source posts per orphan', 'binaryph-ai-seo'); ?></label>
             <select id="bps_orphan_autolink_count" name="bps_orphan_autolink_count">
                 <?php $count_opt = (int) get_option('bps_orphan_autolink_count', 1); ?>
-                <option value="1" <?php selected($count_opt, 1); ?>><?php esc_html_e('1 (recommended — single contextual link per orphan)', 'binaryph-ai-seo'); ?></option>
+                <option value="1" <?php selected($count_opt, 1); ?>><?php esc_html_e('1 (recommended: single contextual link per orphan)', 'binaryph-ai-seo'); ?></option>
                 <option value="3" <?php selected($count_opt, 3); ?>><?php esc_html_e('3 (more robust; some orphans get linked from 3 source posts)', 'binaryph-ai-seo'); ?></option>
             </select>
             <p class="description"><?php esc_html_e('Each source post is capped at 5 outbound auto-links to keep the block compact.', 'binaryph-ai-seo'); ?></p>
@@ -1026,7 +1057,12 @@ class BPS_Page_Settings {
         <?php
     }
 
-    private static function render_location_row($loc, $i, $hidden_remove = false) {
+    /**
+     * @param bool $hidden_remove
+     * @param int|(int|string) $i
+     * @param mixed $loc
+     */
+    private static function render_location_row($loc, $i, $hidden_remove = false): void {
         $types = ['LocalBusiness','Restaurant','Store','Hotel','MedicalBusiness','AutomotiveBusiness','HealthAndBeautyBusiness','HomeAndConstructionBusiness','LegalService','Plumber','RealEstateAgent','TravelAgency'];
         $name    = $loc['name'] ?? '';
         $type    = $loc['type'] ?? 'LocalBusiness';
@@ -1074,11 +1110,11 @@ class BPS_Page_Settings {
         <?php
     }
 
-    private static function tab_ai_visibility() {
+    private static function tab_ai_visibility(): void {
         BPS_Admin_UI::help_card(
             'settings_ai_visibility',
-            __('Get found — and quoted — by AI assistants', 'binaryph-ai-seo'),
-            __('ChatGPT, Claude, Perplexity, Copilot and Google AI Overviews answer questions by reading and citing web pages. These settings make your content easy for them to find, read and attribute — or keep it out of AI model training if you prefer.', 'binaryph-ai-seo')
+            __('Get found (and quoted) by AI assistants', 'binaryph-ai-seo'),
+            __('ChatGPT, Claude, Perplexity, Copilot and Google AI Overviews answer questions by reading and citing web pages. These settings make your content easy for them to find, read and attribute: or keep it out of AI model training if you prefer.', 'binaryph-ai-seo')
         );
         $policy = BPS_Robots::policy();
         ?>
@@ -1087,7 +1123,7 @@ class BPS_Page_Settings {
             <label for="bps_ai_crawler_policy"><?php esc_html_e('Which AI bots may read your site?', 'binaryph-ai-seo'); ?></label>
             <select id="bps_ai_crawler_policy" name="bps_ai_crawler_policy">
                 <option value="allow" <?php selected($policy, 'allow'); ?>><?php esc_html_e('All AI bots (best visibility)', 'binaryph-ai-seo'); ?></option>
-                <option value="no_training" <?php selected($policy, 'no_training'); ?>><?php esc_html_e('AI search & assistants only — block model training', 'binaryph-ai-seo'); ?></option>
+                <option value="no_training" <?php selected($policy, 'no_training'); ?>><?php esc_html_e('AI search & assistants only: block model training', 'binaryph-ai-seo'); ?></option>
                 <option value="block_all" <?php selected($policy, 'block_all'); ?>><?php esc_html_e('Block all AI bots', 'binaryph-ai-seo'); ?></option>
             </select>
             <p class="description"><?php
@@ -1102,13 +1138,13 @@ class BPS_Page_Settings {
             <p class="description"><a href="<?php echo esc_url(home_url('/robots.txt')); ?>" target="_blank" rel="noopener"><?php esc_html_e('View robots.txt', 'binaryph-ai-seo'); ?></a></p>
         </div>
 
-        <h3 style="margin-top:24px"><?php esc_html_e('IndexNow — instant indexing', 'binaryph-ai-seo'); ?></h3>
+        <h3 style="margin-top:24px"><?php esc_html_e('IndexNow: instant indexing', 'binaryph-ai-seo'); ?></h3>
         <div class="bps-form-row">
             <?php BPS_Admin_UI::switch_input(
                 'bps_indexnow_enabled',
                 BPS_IndexNow::enabled(),
                 __('Notify search engines the moment you publish, update or delete', 'binaryph-ai-seo'),
-                __('Sends changed URLs to IndexNow (Bing, Yandex, Seznam, Naver, Yep). Bing powers ChatGPT search and Copilot, so new posts can show up there within hours. Google does not use IndexNow — it reads your sitemap.', 'binaryph-ai-seo')
+                __('Sends changed URLs to IndexNow (Bing, Yandex, Seznam, Naver, Yep). Bing powers ChatGPT search and Copilot, so new posts can show up there within hours. Google does not use IndexNow: it reads your sitemap.', 'binaryph-ai-seo')
             ); ?>
         </div>
         <?php if (BPS_IndexNow::enabled()):
@@ -1121,10 +1157,10 @@ class BPS_Page_Settings {
                 <?php elseif (!empty($last['time'])): ?>
                     <?php
                     /* translators: 1: human time difference, 2: number of URLs, 3: result description */
-                    printf(esc_html__('Last submission %1$s ago: %2$d URL(s) — %3$s', 'binaryph-ai-seo'), esc_html(human_time_diff((int) $last['time'])), (int) $last['count'], esc_html(BPS_IndexNow::describe_code((int) $last['code']) . (!empty($last['error']) ? ' ' . $last['error'] : '')));
+                    printf(esc_html__('Last submission %1$s ago: %2$d URL(s): %3$s', 'binaryph-ai-seo'), esc_html(human_time_diff((int) $last['time'])), (int) $last['count'], esc_html(BPS_IndexNow::describe_code((int) $last['code']) . (!empty($last['error']) ? ' ' . $last['error'] : '')));
                     ?>
                 <?php else: ?>
-                    <?php esc_html_e('No submissions yet — they start with your next publish or update.', 'binaryph-ai-seo'); ?>
+                    <?php esc_html_e('No submissions yet: they start with your next publish or update.', 'binaryph-ai-seo'); ?>
                 <?php endif; ?>
             </p>
             <p><button type="submit" name="bps_indexnow_submit_all" value="1" class="bps-btn"><?php esc_html_e('Submit my latest URLs now', 'binaryph-ai-seo'); ?></button></p>
@@ -1136,7 +1172,7 @@ class BPS_Page_Settings {
                 'bps_markdown_enabled',
                 BPS_Markdown::enabled(),
                 __('Serve a clean Markdown copy of every post and page', 'binaryph-ai-seo'),
-                __('Add .md to any post URL (e.g. /my-post.md) to get the text without theme clutter — cheaper and more accurate for AI agents to read. Marked noindex with a canonical link to the real page, so it never competes in search.', 'binaryph-ai-seo')
+                __('Add .md to any post URL (e.g. /my-post.md) to get the text without theme clutter: cheaper and more accurate for AI agents to read. Marked noindex with a canonical link to the real page, so it never competes in search.', 'binaryph-ai-seo')
             ); ?>
         </div>
 
@@ -1146,7 +1182,7 @@ class BPS_Page_Settings {
                 'bps_llms_txt_enabled',
                 get_option('bps_llms_txt_enabled', '1') === '1',
                 __('Serve /llms.txt for AI crawlers', 'binaryph-ai-seo'),
-                __('A Markdown guide to your site at /llms.txt (llmstxt.org) listing your key pages, posts and topics with short descriptions. Noindexed and password-protected content is left out.', 'binaryph-ai-seo')
+                __('A Markdown guide to your site at /llms.txt (llmstxt.org) listing your key pages, posts and topics with short descriptions. Noindexed and password-protected content is left out. Google Search ignores this file and it does not affect rankings; some AI agents and coding tools read it. Harmless either way.', 'binaryph-ai-seo')
             ); ?>
         </div>
         <div class="bps-form-row">
@@ -1163,7 +1199,7 @@ class BPS_Page_Settings {
     }
 
     /** One IndexNow request with the homepage and the most recently modified public URLs. */
-    private static function indexnow_submit_all() {
+    private static function indexnow_submit_all(): void {
         if (!BPS_IndexNow::can_submit()) return;
         $types = class_exists('BPS_Sitemap') ? BPS_Sitemap::types() : ['post', 'page'];
         $ids = get_posts([
@@ -1179,11 +1215,11 @@ class BPS_Page_Settings {
         BPS_IndexNow::submit(array_values(array_filter($urls)));
     }
 
-    private static function tab_tracking() {
+    private static function tab_tracking(): void {
         BPS_Admin_UI::help_card(
             'settings_tracking',
             __('Verifications & tracking', 'binaryph-ai-seo'),
-            __('Drop in your verification codes and Google Analytics ID. These insert the right meta tags / scripts on the front end. Tracking data goes directly from visitors to Google / Bing / etc — BinaryPH never sees it.', 'binaryph-ai-seo')
+            __('Drop in your verification codes and Google Analytics ID. These insert the right meta tags / scripts on the front end. Tracking data goes directly from visitors to Google / Bing / etc: BinaryPH never sees it.', 'binaryph-ai-seo')
         );
 
         $verifies = [
@@ -1197,7 +1233,7 @@ class BPS_Page_Settings {
         ];
         ?>
         <h3 style="margin-top:8px"><?php esc_html_e('Search engine verification', 'binaryph-ai-seo'); ?></h3>
-        <p class="description" style="margin-bottom:12px"><?php esc_html_e('Paste either the verification code OR the full <meta> tag — we strip the wrapper automatically.', 'binaryph-ai-seo'); ?></p>
+        <p class="description" style="margin-bottom:12px"><?php esc_html_e('Paste either the verification code OR the full <meta> tag: we strip the wrapper automatically.', 'binaryph-ai-seo'); ?></p>
 
         <?php foreach ($verifies as $key => $info):
             $val   = get_option('bps_verify_' . $key, '');
@@ -1231,7 +1267,7 @@ class BPS_Page_Settings {
         <?php
     }
 
-    private static function tab_links() {
+    private static function tab_links(): void {
         BPS_Admin_UI::help_card(
             'settings_links',
             __('Links, titles, archives', 'binaryph-ai-seo'),

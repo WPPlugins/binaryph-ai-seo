@@ -7,15 +7,18 @@ if (!defined('ABSPATH')) exit;
  * caching API.
  */
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
-// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 // phpcs:disable PluginCheck.Security.DirectDB.UnescapedDBParameter
 
 class BPS_AIOSEO_Adapter implements BPS_SEO_Adapter {
-    public function id() { return 'aioseo'; }
-    public function label() { return 'All in One SEO'; }
-    public function is_active() { return defined('AIOSEO_VERSION') || function_exists('aioseo'); }
+    public function id(): string { return 'aioseo'; }
+    public function label(): string { return 'All in One SEO'; }
+    public function is_active(): bool { return defined('AIOSEO_VERSION') || function_exists('aioseo'); }
 
+    /**
+     * @param mixed $post_id
+     * @return mixed
+     */
     private function row($post_id) {
         global $wpdb;
         $table = $wpdb->prefix . 'aioseo_posts';
@@ -23,7 +26,12 @@ class BPS_AIOSEO_Adapter implements BPS_SEO_Adapter {
         return $wpdb->get_row($wpdb->prepare("SELECT * FROM $table WHERE post_id = %d", $post_id), ARRAY_A);
     }
 
-    private function update($post_id, $field, $value) {
+    /**
+     * @param string $field
+     * @param mixed $post_id
+     * @param bool|string|int $value
+     */
+    private function update($post_id, $field, $value): void {
         global $wpdb;
         $table = $wpdb->prefix . 'aioseo_posts';
         $existing = $this->row($post_id);
@@ -74,13 +82,21 @@ class BPS_AIOSEO_Adapter implements BPS_SEO_Adapter {
         }
     }
 
+    /**
+     * @param int $post_id
+     * @return mixed
+     */
     public function get_focus_kw($post_id) {
         $r = $this->row($post_id);
         if (!$r || empty($r['keyphrases'])) return '';
         $data = json_decode($r['keyphrases'], true);
         return $data['focus']['keyphrase'] ?? '';
     }
-    public function set_focus_kw($post_id, $v) {
+    /**
+     * @param int $post_id
+     * @param mixed $v
+     */
+    public function set_focus_kw($post_id, $v): void {
         // Merge into the existing keyphrases JSON: rewriting the whole column dropped the
         // user's additional[] keyphrases (and focus score/analysis) on every save.
         $r = $this->row($post_id);
@@ -91,21 +107,52 @@ class BPS_AIOSEO_Adapter implements BPS_SEO_Adapter {
         $this->update($post_id, 'keyphrases', wp_json_encode($data));
     }
 
+    /**
+     * @param int $post_id
+     * @return mixed
+     */
     public function get_meta_desc($post_id)   { $r = $this->row($post_id); return $r['description'] ?? ''; }
-    public function set_meta_desc($post_id, $v) { $this->update($post_id, 'description', sanitize_text_field($v)); }
+    /**
+     * @param int $post_id
+     * @param mixed $v
+     */
+    public function set_meta_desc($post_id, $v): void { $this->update($post_id, 'description', sanitize_text_field($v)); }
 
+    /**
+     * @param int $post_id
+     * @return mixed
+     */
     public function get_seo_title($post_id)   { $r = $this->row($post_id); return $r['title'] ?? ''; }
-    public function set_seo_title($post_id, $v) { $this->update($post_id, 'title', sanitize_text_field($v)); }
+    /**
+     * @param int $post_id
+     * @param mixed $v
+     */
+    public function set_seo_title($post_id, $v): void { $this->update($post_id, 'title', sanitize_text_field($v)); }
 
+    /**
+     * @param int $post_id
+     * @return mixed
+     */
     public function get_canonical($post_id)   { $r = $this->row($post_id); return $r['canonical_url'] ?? ''; }
-    public function set_canonical($post_id, $v) { $this->update($post_id, 'canonical_url', esc_url_raw($v)); }
+    /**
+     * @param int $post_id
+     * @param mixed $v
+     */
+    public function set_canonical($post_id, $v): void { $this->update($post_id, 'canonical_url', esc_url_raw($v)); }
 
-    public function get_noindex($post_id)   { $r = $this->row($post_id); return !empty($r['robots_noindex']); }
-    public function set_noindex($post_id, $v) { $this->update($post_id, 'robots_noindex', $v ? 1 : 0); }
+    /**
+     * @param int $post_id
+     */
+    public function get_noindex($post_id): bool   { $r = $this->row($post_id); return !empty($r['robots_noindex']); }
+    /**
+     * @param int $post_id
+     * @param mixed $v
+     */
+    public function set_noindex($post_id, $v): void { $this->update($post_id, 'robots_noindex', $v ? 1 : 0); }
 
-    public function handles_schema()    { return true; }
-    public function handles_sitemap()   { return true; }
-    public function handles_robots()    { return false; }
-    public function handles_canonical() { return true; }
-    public function handles_og()        { return true; }
+    public function handles_schema(): bool    { return true; }
+    public function handles_sitemap(): bool   { return true; }
+    public function handles_robots(): bool    { return false; }
+    public function handles_canonical(): bool { return true; }
+    public function handles_og(): bool        { return true; }
 }

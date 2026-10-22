@@ -4,12 +4,18 @@
 
     var i18n = (window.bpsCore && window.bpsCore.i18n) || {};
 
+    /**
+     * @param {string | null} s
+     */
     function esc(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-            return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (/** @type {string} */ c) {
+            return /** @type {Record<string, string>} */ ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
         });
     }
 
+    /**
+     * @param {{ posts_with_kw: any; posts_with_desc: any; posts_with_title: any; posts_with_canonical: any; posts_with_noindex: any; posts_with_primary_cat: number; term_meta_present: number; redirects: string; unsupported_redirects: string; logs_404: string | number; schema_customizations: { [x: string]: string; }; }} s
+     */
     function summaryHtml(s) {
         var lines = [];
         lines.push('<li>' + (i18n.scan_seo_fields || 'SEO fields:') + ' <strong>' + (s.posts_with_kw || 0) + '</strong> ' + (i18n.scan_keyword || 'keyword') + ' · <strong>' + (s.posts_with_desc || 0) + '</strong> ' + (i18n.scan_snippet || 'snippet') + ' · <strong>' + (s.posts_with_title || 0) + '</strong> ' + (i18n.scan_title || 'title') + ' · <strong>' + (s.posts_with_canonical || 0) + '</strong> ' + (i18n.scan_canonical || 'canonical') + '</li>');
@@ -30,12 +36,15 @@
             var schemaTypes = Object.keys(s.schema_customizations);
             if (schemaTypes.length > 0) {
                 var parts = schemaTypes.map(function (t) { return esc(t) + ' ×' + s.schema_customizations[t]; });
-                lines.push('<li style="color:var(--bps-warn,#a16207)"><strong>' + (i18n.scan_schema_headsup || 'Heads-up — not migrated:') + '</strong> ' + parts.join(', ') + '. <span class="bps-card-meta">' + (i18n.scan_schema_note || 'These per-post schema customizations stay in the source plugin\'s data; you will need to re-enter them in the BinaryPH metabox after switching to Standalone, or leave the source plugin active in Defer mode.') + '</span></li>');
+                lines.push('<li style="color:var(--bps-warn,#a16207)"><strong>' + (i18n.scan_schema_headsup || 'Heads-up, not migrated:') + '</strong> ' + parts.join(', ') + '. <span class="bps-card-meta">' + (i18n.scan_schema_note || 'These per-post schema customizations stay in the source plugin\'s data; you will need to re-enter them in the BinaryPH metabox after switching to Standalone, or leave the source plugin active in Defer mode.') + '</span></li>');
             }
         }
         return '<ul style="margin:8px 0 0;padding-left:20px;font-size:12px">' + lines.join('') + '</ul>';
     }
 
+    /**
+     * @param {{ meta_copied: any; noindex_copied: any; term_meta_copied: number; redirects_copied: any; redirects_skipped: string; logs_404_copied: any; errors: any[]; }} r
+     */
     function runResultHtml(r) {
         var lines = [];
         lines.push('<li>' + (i18n.run_meta_copied || 'SEO fields copied:') + ' <strong>' + (r.meta_copied || 0) + '</strong></li>');
@@ -52,12 +61,12 @@
     }
 
     document.addEventListener('click', function (e) {
-        var preview = e.target.closest('.bps-import-preview');
-        var run = e.target.closest('.bps-import-run');
+        var preview = /** @type {HTMLElement} */ (e.target).closest('.bps-import-preview');
+        var run = /** @type {HTMLElement} */ (e.target).closest('.bps-import-run');
         if (!preview && !run) return;
 
-        var btn = preview || run;
-        var source = btn.dataset.source;
+        var btn = /** @type {HTMLInputElement} */ (preview || run);
+        var source = /** @type {string} */ (btn.dataset.source);
         var card = btn.closest('.bps-import-card');
         var scanHost = card ? card.querySelector('.bps-import-scan') : null;
 
@@ -84,6 +93,11 @@
                     btn.disabled = true; btn.setAttribute('aria-busy', 'true');
 
                     var importState = { cancelled: false, finished: false };
+                    /**
+                     * @param {string | null} html
+                     * @param {string} message
+                     * @param {string} type
+                     */
                     function finalize(html, message, type) {
                         if (importState.finished) return;
                         importState.finished = true;
@@ -100,7 +114,7 @@
                             +   '<span class="bps-spacer" style="flex:1"></span>'
                             +   '<button type="button" class="bps-btn bps-btn-danger bps-import-stop">' + esc(i18n.stop || 'Stop') + '</button>'
                             + '</div>';
-                        var stopBtn = scanHost.querySelector('.bps-import-stop');
+                        var stopBtn = /** @type {HTMLInputElement} */ (scanHost.querySelector('.bps-import-stop'));
                         if (stopBtn) stopBtn.addEventListener('click', function () {
                             if (importState.cancelled || importState.finished) return;
                             importState.cancelled = true;
@@ -108,7 +122,7 @@
                             stopBtn.textContent = i18n.stopping || 'Stopping…';
                             // Tell the server to abort at the next checkpoint.
                             BPS.rest('/migrate/cancel', { method: 'POST' }).catch(function () {});
-                            // Surface stopped state immediately — the in-flight /migrate/run
+                            // Surface stopped state immediately - the in-flight /migrate/run
                             // will eventually return; its result is then ignored.
                             finalize(
                                 '<div class="bps-card-meta">Stopped. Partial data may have been imported. Re-run later to finish.</div>',
@@ -121,7 +135,7 @@
                     BPS.rest('/migrate/run', { method: 'POST', data: { source: source, dry_run: false } }).then(function (r) {
                         if (importState.finished) return; // user cancelled, ignore late result
                         if (r && r.cancelled) {
-                            finalize(runResultHtml(r), 'Import stopped — partial data imported', 'info');
+                            finalize(runResultHtml(r), 'Import stopped: partial data imported', 'info');
                         } else {
                             finalize(runResultHtml(r), 'Import complete', 'success');
                             BPS.confetti();
@@ -141,12 +155,16 @@
 
     // ----- Find & Replace -----
     function frCollect() {
-        var find    = (document.getElementById('bps-fr-find') || {}).value || '';
-        var replace = (document.getElementById('bps-fr-replace') || {}).value || '';
-        var regex   = !!(document.getElementById('bps-fr-regex') || {}).checked;
-        var scopes  = Array.from(document.querySelectorAll('.bps-fr-scope:checked')).map(function (c) { return c.value; });
+        var find    = /** @type {HTMLInputElement} */ (document.getElementById('bps-fr-find') || {}).value || '';
+        var replace = /** @type {HTMLInputElement} */ (document.getElementById('bps-fr-replace') || {}).value || '';
+        var regex   = !!/** @type {HTMLInputElement} */ (document.getElementById('bps-fr-regex') || {}).checked;
+        var scopes  = Array.from(document.querySelectorAll('.bps-fr-scope:checked')).map(function (c) { return /** @type {HTMLInputElement} */ (c).value; });
         return { find: find, replace: replace, regex: regex, scopes: scopes };
     }
+    /**
+     * @param {{ error: any; matched_posts: any; replacements: any; samples: any[]; }} r
+     * @param {any} dry
+     */
     function frResultHtml(r, dry) {
         if (r && r.error) {
             return '<div style="color:var(--bps-error)">' + esc(r.error) + '</div>';
@@ -158,12 +176,12 @@
             '<div><div class="bps-stat-num">' + (r.samples ? r.samples.length : 0) + '</div><div class="bps-stat-name">Sample diffs</div></div>' +
             '</div>';
         var pillType = dry ? 'idle' : 'saved';
-        var pillText = dry ? 'Dry-run — no changes made' : 'Applied';
+        var pillText = dry ? 'Dry-run: no changes made' : 'Applied';
         html += '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px"><span class="bps-pill" data-state="' + pillType + '"><span class="bps-dot"></span>' + pillText + '</span></div>';
         html += banner;
         if (r.samples && r.samples.length) {
             html += '<table class="bps-fr-result-table"><thead><tr><th style="width:120px">Field</th><th>Before</th><th>After</th></tr></thead><tbody>';
-            r.samples.forEach(function (s) {
+            r.samples.forEach(function (/** @type {{ field: any; before: any; after: any; }} */ s) {
                 html += '<tr><td><code>' + esc(s.field) + '</code></td>' +
                         '<td><span class="bps-fr-before">' + esc(s.before) + '</span></td>' +
                         '<td><span class="bps-fr-after">' + esc(s.after) + '</span></td></tr>';
@@ -172,13 +190,16 @@
         }
         return html;
     }
+    /**
+     * @param {boolean} dry
+     */
     function frRun(dry) {
         var p = frCollect();
         if (!p.find) return BPS.toast('Enter something to find', 'warning');
         if (!p.scopes.length) return BPS.toast('Pick at least one place to look', 'warning');
-        var btn = document.getElementById(dry ? 'bps-fr-preview' : 'bps-fr-apply');
+        var btn = /** @type {HTMLInputElement} */ (document.getElementById(dry ? 'bps-fr-preview' : 'bps-fr-apply'));
         btn.disabled = true; btn.setAttribute('aria-busy', 'true');
-        var host = document.getElementById('bps-fr-result');
+        var host = /** @type {HTMLElement} */ (document.getElementById('bps-fr-result'));
         host.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> Working…</div>';
         BPS.rest('/tools/find-replace', { method: 'POST', data: Object.assign({ dry_run: dry }, p) })
             .then(function (r) { host.innerHTML = frResultHtml(r, dry); })
@@ -186,8 +207,8 @@
             .then(function () { btn.disabled = false; btn.removeAttribute('aria-busy'); });
     }
     document.addEventListener('click', function (e) {
-        if (e.target.id === 'bps-fr-preview') frRun(true);
-        if (e.target.id === 'bps-fr-apply') {
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-fr-preview') frRun(true);
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-fr-apply') {
             BPS.modal({
                 title: i18n.fr_confirm_title || 'Apply find & replace?',
                 body: '<p>' + (i18n.fr_confirm_body || 'This will modify your database. Run a dry-run first if you have not. Continue?') + '</p>',
@@ -200,13 +221,13 @@
 
     // ----- CSV redirect import -----
     document.addEventListener('click', function (e) {
-        if (e.target.id !== 'bps-csv-import-btn') return;
-        var ta = document.getElementById('bps-csv-textarea');
+        if (/** @type {HTMLElement} */ (e.target).id !== 'bps-csv-import-btn') return;
+        var ta = /** @type {HTMLInputElement} */ (document.getElementById('bps-csv-textarea'));
         var csv = ta ? ta.value : '';
         if (!csv.trim()) return BPS.toast('Paste CSV first', 'warning');
-        var code = parseInt((document.getElementById('bps-csv-default-code') || {}).value || '301', 10);
-        e.target.disabled = true; e.target.setAttribute('aria-busy', 'true');
-        var host = document.getElementById('bps-csv-result');
+        var code = parseInt(/** @type {HTMLInputElement} */ (document.getElementById('bps-csv-default-code') || {}).value || '301', 10);
+        /** @type {HTMLInputElement} */ (e.target).disabled = true; /** @type {HTMLElement} */ (e.target).setAttribute('aria-busy', 'true');
+        var host = /** @type {HTMLElement} */ (document.getElementById('bps-csv-result'));
         host.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> Importing…</div>';
         BPS.rest('/tools/redirects/import-csv', { method: 'POST', data: { csv: csv, default_code: code } })
             .then(function (r) {
@@ -214,17 +235,17 @@
                 BPS.toast('Imported ' + (r.ok || 0) + ' redirects', 'success');
             })
             .catch(function (err) { host.innerHTML = '<div style="color:var(--bps-error)">' + esc(err.message || 'Failed') + '</div>'; })
-            .then(function () { e.target.disabled = false; e.target.removeAttribute('aria-busy'); });
+            .then(function () { /** @type {HTMLInputElement} */ (e.target).disabled = false; /** @type {HTMLElement} */ (e.target).removeAttribute('aria-busy'); });
     });
 
     // ----- Settings IO -----
     document.addEventListener('click', function (e) {
-        if (e.target.id !== 'bps-settings-import-btn') return;
-        var ta = document.getElementById('bps-settings-json');
+        if (/** @type {HTMLElement} */ (e.target).id !== 'bps-settings-import-btn') return;
+        var ta = /** @type {HTMLInputElement} */ (document.getElementById('bps-settings-json'));
         var json = ta ? ta.value : '';
         if (!json.trim()) return BPS.toast('Paste settings JSON first', 'warning');
-        e.target.disabled = true; e.target.setAttribute('aria-busy', 'true');
-        var host = document.getElementById('bps-settings-import-result');
+        /** @type {HTMLInputElement} */ (e.target).disabled = true; /** @type {HTMLElement} */ (e.target).setAttribute('aria-busy', 'true');
+        var host = /** @type {HTMLElement} */ (document.getElementById('bps-settings-import-result'));
         host.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> Importing…</div>';
         BPS.rest('/tools/settings/import', { method: 'POST', data: { json: json } })
             .then(function (r) {
@@ -236,20 +257,28 @@
                 }
             })
             .catch(function (err) { host.innerHTML = '<div style="color:var(--bps-error)">' + esc(err.message || 'Failed') + '</div>'; })
-            .then(function () { e.target.disabled = false; e.target.removeAttribute('aria-busy'); });
+            .then(function () { /** @type {HTMLInputElement} */ (e.target).disabled = false; /** @type {HTMLElement} */ (e.target).removeAttribute('aria-busy'); });
     });
 
     // ----- Drop-zone wiring -----
+    /**
+     * @param {string} zoneId
+     * @param {string} fileId
+     * @param {string} targetTextareaId
+     */
     function bindDropzone(zoneId, fileId, targetTextareaId) {
-        var zone = document.getElementById(zoneId);
-        var file = document.getElementById(fileId);
-        var ta   = document.getElementById(targetTextareaId);
+        var zone = /** @type {HTMLElement} */ (document.getElementById(zoneId));
+        var file = /** @type {HTMLInputElement} */ (document.getElementById(fileId));
+        var ta   = /** @type {HTMLInputElement} */ (document.getElementById(targetTextareaId));
         if (!zone || !file || !ta) return;
+        /**
+         * @param {File | null | undefined} f
+         */
         function readFile(f) {
             if (!f) return;
             var reader = new FileReader();
             reader.onload = function (ev) {
-                ta.value = String(ev.target.result || '');
+                ta.value = String(/** @type {FileReader} */ (ev.target).result || '');
                 BPS.toast('File loaded: ' + f.name, 'success');
             };
             reader.readAsText(f);
@@ -271,17 +300,24 @@
 
     // ----- Orphans + link suggestions -----
     // Renders the suggestion list with a per-row "Apply" button + a status banner above.
-    //   meta.autolinked  — number of source posts the SERVER already wired during the call
+    //   meta.autolinked  - number of source posts the SERVER already wired during the call
     //                      (only > 0 when the global Orphan auto-link toggle is on)
-    //   meta.autolink_on — current state of the global Orphan auto-link toggle
-    //   meta.orphanId    — the orphan post id, threaded into per-row Apply buttons so they
+    //   meta.autolink_on - current state of the global Orphan auto-link toggle
+    //   meta.orphanId    - the orphan post id, threaded into per-row Apply buttons so they
     //                      know which orphan↔source pair to wire
+    /**
+     * @param {HTMLTableCellElement | null} cell
+     * @param {any[]} sugs
+     * @param {string} headingHtml
+     * @param {string} emptyMsg
+     * @param {{ orphanId?: any; autolinked?: any; autolink_on?: any; }} meta
+     */
     function renderSuggestions(cell, sugs, headingHtml, emptyMsg, meta) {
         meta = meta || {};
-        if (!sugs.length) { cell.innerHTML = '<em class="bps-card-meta">' + emptyMsg + '</em>'; return; }
+        if (!sugs.length) { /** @type {HTMLTableCellElement} */ (cell).innerHTML = '<em class="bps-card-meta">' + emptyMsg + '</em>'; return; }
         var html = '';
 
-        // Status banner — make the silent server-side wiring visible to the user.
+        // Status banner - make the silent server-side wiring visible to the user.
         if (meta.autolinked > 0) {
             html += '<div class="bps-orphan-apply-banner" data-state="success">'
                 +    '<strong>✓ Auto-linked from ' + meta.autolinked + ' source post' + (meta.autolinked === 1 ? '' : 's') + '.</strong> '
@@ -299,9 +335,9 @@
         }
 
         html += '<div class="bps-card-meta">' + headingHtml + '</div><ul class="bps-orphan-sug-list">';
-        sugs.forEach(function (s) {
+        sugs.forEach(function (/** @type {{ id: string; anchor: any; reason: any; url: any; title: any; }} */ s) {
             var sid = parseInt(s.id, 10) || 0;
-            var anchor = s.anchor ? ' — anchor: <strong>' + esc(s.anchor) + '</strong>' : '';
+            var anchor = s.anchor ? ', anchor: <strong>' + esc(s.anchor) + '</strong>' : '';
             var reason = s.reason ? ' <span class="bps-card-meta">(' + esc(s.reason) + ')</span>' : '';
             var applyBtn = (sid > 0 && meta.orphanId > 0)
                 ? '<button type="button" class="bps-btn bps-orphan-apply-one" data-source-id="' + sid + '" data-orphan-id="' + meta.orphanId + '">Apply</button>'
@@ -314,27 +350,43 @@
                 +   '</li>';
         });
         html += '</ul>';
-        cell.innerHTML = html;
+        /** @type {HTMLTableCellElement} */ (cell).innerHTML = html;
     }
 
+    /**
+     * @param {Element} row
+     * @param {string} state
+     * @param {string} label
+     */
     function setRowPill(row, state, label) {
-        var pill = row.querySelector('.bps-orphan-row-pill');
+        var pill = /** @type {HTMLElement} */ (row.querySelector('.bps-orphan-row-pill'));
         if (!pill) return;
         pill.dataset.state = state;
         pill.textContent = label;
         pill.hidden = false;
     }
 
+    /**
+     * @param {string | number} id
+     */
     function showResultRow(id) {
-        var resultRow = document.querySelector('.bps-orphan-results[data-for="' + id + '"]');
+        var resultRow = /** @type {HTMLElement} */ (document.querySelector('.bps-orphan-results[data-for="' + id + '"]'));
         if (!resultRow) return null;
         resultRow.hidden = false;
         return resultRow.querySelector('td');
     }
 
+    /**
+     * @param {HTMLButtonElement} btn
+     * @param {string} endpoint
+     * @param {string} busyMsg
+     * @param {string} headingHtml
+     * @param {string} emptyMsg
+     * @param {{ mode: string; } | undefined} [data]
+     */
     function runOrphanSuggestions(btn, endpoint, busyMsg, headingHtml, emptyMsg, data) {
-        var id = parseInt(btn.dataset.id, 10) || 0;
-        var cell = showResultRow(id);
+        var id = parseInt(/** @type {string} */ (btn.dataset.id), 10) || 0;
+        var cell = /** @type {HTMLTableCellElement} */ (showResultRow(id));
         if (!cell) return;
         btn.disabled = true; btn.setAttribute('aria-busy', 'true');
         cell.innerHTML = '<div class="bps-card-meta"><span class="bps-spin"></span> ' + busyMsg + '</div>';
@@ -358,15 +410,15 @@
             .then(function () { btn.disabled = false; btn.removeAttribute('aria-busy'); });
     }
 
-    // Per-suggestion Apply — wires the source→orphan auto-link via the /orphans/wire-one
+    // Per-suggestion Apply - wires the source→orphan auto-link via the /orphans/wire-one
     // endpoint. Also enables the global toggle on first click so the rendered output actually
     // shows up on the front-end (otherwise the meta would be written but the_content filter
     // would skip it).
     document.addEventListener('click', function (e) {
-        var applyBtn = e.target.closest('.bps-orphan-apply-one');
+        var applyBtn = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('.bps-orphan-apply-one'));
         if (!applyBtn) return;
-        var sourceId = parseInt(applyBtn.dataset.sourceId, 10) || 0;
-        var orphanId = parseInt(applyBtn.dataset.orphanId, 10) || 0;
+        var sourceId = parseInt(/** @type {string} */ (applyBtn.dataset.sourceId), 10) || 0;
+        var orphanId = parseInt(/** @type {string} */ (applyBtn.dataset.orphanId), 10) || 0;
         if (!sourceId || !orphanId) return;
         applyBtn.disabled = true; applyBtn.setAttribute('aria-busy', 'true');
         var origText = applyBtn.textContent;
@@ -385,7 +437,7 @@
                     if (row) setRowPill(row, 'saved', '✓ wired');
                 } else if (r && r.source_at_cap) {
                     applyBtn.textContent = 'Source full';
-                    BPS.toast('That source post is already at its 5-target cap — try another suggestion.', 'warning');
+                    BPS.toast('That source post is already at its 5-target cap: try another suggestion.', 'warning');
                 } else {
                     applyBtn.textContent = origText;
                     applyBtn.disabled = false;
@@ -401,9 +453,9 @@
     });
 
     document.addEventListener('click', function (e) {
-        var aiBtn = e.target.closest('.bps-orphan-suggest');
+        var aiBtn = /** @type {HTMLElement} */ (e.target).closest('.bps-orphan-suggest');
         if (aiBtn) {
-            runOrphanSuggestions(aiBtn,
+            runOrphanSuggestions(/** @type {HTMLButtonElement} */ (aiBtn),
                 '/ai/internal-links/',
                 'Asking AI for link suggestions…',
                 'AI-suggested source posts to link FROM:',
@@ -412,12 +464,12 @@
             );
             return;
         }
-        var simBtn = e.target.closest('.bps-orphan-similar');
+        var simBtn = /** @type {HTMLElement} */ (e.target).closest('.bps-orphan-similar');
         if (simBtn) {
-            runOrphanSuggestions(simBtn,
+            runOrphanSuggestions(/** @type {HTMLButtonElement} */ (simBtn),
                 '/orphans/similar/',
                 'Scanning your posts for keyword matches…',
-                'Posts that mention this orphan\'s title — link FROM these:',
+                'Posts that mention this orphan\'s title. Link FROM these:',
                 'No keyword matches found. Try AI suggestions instead.'
             );
         }
@@ -428,12 +480,15 @@
     // AI mode falls back to per-orphan calls because each call hits a third-party API.
     var orphanBulkState = { running: false, cancelled: false };
 
+    /**
+     * @param {{ disable: any; showProgress: any; showWired?: any; }} opts
+     */
     function setBulkUiState(opts) {
         ['bps-orphan-bulk-similar','bps-orphan-bulk-ai','bps-orphan-bulk-wire','bps-orphan-expand-all','bps-orphan-collapse-all'].forEach(function (id) {
-            var b = document.getElementById(id);
+            var b = /** @type {HTMLInputElement} */ (document.getElementById(id));
             if (b) b.disabled = !!opts.disable;
         });
-        var stopBtn = document.getElementById('bps-orphan-bulk-stop');
+        var stopBtn = /** @type {HTMLInputElement} */ (document.getElementById('bps-orphan-bulk-stop'));
         if (stopBtn) {
             stopBtn.hidden = !opts.disable;
             // Reset to fresh state at run start; finish() leaves it hidden.
@@ -445,6 +500,12 @@
         if (wiredWrap) wiredWrap.hidden = !opts.showWired;
     }
 
+    /**
+     * @param {number} done
+     * @param {number} total
+     * @param {number} found
+     * @param {number} empty
+     */
     function updateBulkProgress(done, total, found, empty) {
         var pct = total > 0 ? Math.round((done / total) * 100) : 0;
         var fill = document.getElementById('bps-orphan-bulk-bar-fill');
@@ -457,10 +518,17 @@
         if (emptyEl) emptyEl.textContent = String(empty);
     }
 
-    // Bulk renderer — threads the orphan id (and autolink state read from the table data
+    // Bulk renderer - threads the orphan id (and autolink state read from the table data
     // attribute) through so per-suggestion Apply buttons still work for rows populated by
     // bulk runs. Bulk endpoints don't return per-orphan autolinked count, so we leave that
-    // as 0 — the banner will say "click Apply" or "auto-link on" accordingly.
+    // as 0 - the banner will say "click Apply" or "auto-link on" accordingly.
+    /**
+     * @param {string | number} id
+     * @param {any[]} sugs
+     * @param {string} heading
+     * @param {string} emptyMsg
+     * @param {{ autolinked: number; autolink_on: boolean; } | undefined} [extra]
+     */
     function applyResultToRow(id, sugs, heading, emptyMsg, extra) {
         var row = document.querySelector('#bps-orphans-table tbody tr[data-id="' + id + '"]');
         var cell = showResultRow(id);
@@ -490,16 +558,16 @@
         orphanBulkState.cancelled = false;
         setBulkUiState({ disable: true, showProgress: true });
 
-        var ids = rows.map(function (r) { return parseInt(r.dataset.id, 10); }).filter(Boolean);
+        var ids = rows.map(function (r) { return parseInt(/** @type {string} */ (/** @type {HTMLElement} */ (r).dataset.id), 10); }).filter(Boolean);
         var total = ids.length;
         var done = 0, found = 0, emptyCount = 0;
         var batchSize = 25;
-        var heading = 'Posts that mention this orphan\'s title — link FROM these:';
+        var heading = 'Posts that mention this orphan\'s title. Link FROM these:';
         var emptyMsg = 'No keyword matches found.';
 
         updateBulkProgress(0, total, 0, 0);
 
-        // When auto-link is ON this button is labeled "Preview suggestions only" — it must
+        // When auto-link is ON this button is labeled "Preview suggestions only" - it must
         // never write live auto-links (the dedicated Wire button does that). wire:false
         // tells the endpoint to compute + cache suggestions without touching targets.
         var bulkBar = document.getElementById('bps-orphan-bulk-bar');
@@ -533,11 +601,11 @@
             if (statusEl) {
                 statusEl.textContent = orphanBulkState.cancelled
                     ? 'Stopped at ' + done + ' / ' + total
-                    : 'Done — scanned ' + done + ' orphan' + (done === 1 ? '' : 's');
+                    : 'Done: scanned ' + done + ' orphan' + (done === 1 ? '' : 's');
             }
             BPS.toast(orphanBulkState.cancelled
-                ? ('Stopped — ' + found + ' had suggestions')
-                : ('Done — ' + found + ' had suggestions, ' + emptyCount + ' had no keyword match'),
+                ? ('Stopped: ' + found + ' had suggestions')
+                : ('Done: ' + found + ' had suggestions, ' + emptyCount + ' had no keyword match'),
                 orphanBulkState.cancelled ? 'info' : 'success', 6000);
         }
 
@@ -562,8 +630,8 @@
 
         function next() {
             if (orphanBulkState.cancelled || i >= total) return finish();
-            var row = rows[i++];
-            var id = row.dataset.id;
+            var row = /** @type {HTMLElement} */ (rows[i++]);
+            var id = /** @type {string} */ (row.dataset.id);
             // Only scroll when the row is actually offscreen; scrolling on every iteration
             // fights the user (especially on mobile where the smooth scroll takes ~300 ms).
             try {
@@ -601,18 +669,18 @@
             if (statusEl) {
                 statusEl.textContent = orphanBulkState.cancelled
                     ? 'Stopped at ' + i + ' / ' + total
-                    : 'Done — ' + i + ' orphans queried';
+                    : 'Done: ' + i + ' orphans queried';
             }
             BPS.toast(orphanBulkState.cancelled
-                ? ('Stopped — ' + found + ' had suggestions')
-                : ('Done — ' + found + ' had suggestions, ' + emptyCount + ' had no good match'),
+                ? ('Stopped: ' + found + ' had suggestions')
+                : ('Done: ' + found + ' had suggestions, ' + emptyCount + ' had no good match'),
                 orphanBulkState.cancelled ? 'info' : 'success', 6000);
         }
 
         next();
     }
 
-    // "Wire up all orphans" — operates on the FULL server-side orphan list (not just the
+    // "Wire up all orphans" - operates on the FULL server-side orphan list (not just the
     // 500-row visible slice). Polls /orphans/wire-step until done. Each batch caches
     // suggestions and (when the autolink toggle is on) writes `_bps_autolink_targets`,
     // which is what actually drops the dashboard orphan count.
@@ -626,7 +694,7 @@
         var batchSize = 25;
         var total = 0;
         var found = 0, emptyCount = 0, wired = 0;
-        // Initial UI — total fills in after the first response.
+        // Initial UI - total fills in after the first response.
         updateBulkProgress(0, 0, 0, 0);
         var wiredEl = document.getElementById('bps-orphan-bulk-wired');
         if (wiredEl) wiredEl.textContent = '0';
@@ -659,20 +727,23 @@
             if (statusEl) {
                 statusEl.textContent = orphanBulkState.cancelled
                     ? 'Stopped at ' + offset + ' / ' + total
-                    : 'Done — wired ' + wired + ' / ' + total + ' orphans (' + emptyCount + ' had no keyword match)';
+                    : 'Done: wired ' + wired + ' / ' + total + ' orphans (' + emptyCount + ' had no keyword match)';
             }
             BPS.toast(orphanBulkState.cancelled
-                ? ('Stopped — ' + wired + ' orphans wired so far')
-                : ('Done — ' + wired + ' orphans now have inbound auto-links. Reload the dashboard to see the updated count.'),
+                ? ('Stopped: ' + wired + ' orphans wired so far')
+                : ('Done: ' + wired + ' orphans now have inbound auto-links. Reload the dashboard to see the updated count.'),
                 orphanBulkState.cancelled ? 'info' : 'success', 7000);
         }
 
         next();
     }
 
+    /**
+     * @param {boolean} show
+     */
     function toggleAllResultRows(show) {
         document.querySelectorAll('#bps-orphans-table tbody tr.bps-orphan-results').forEach(function (tr) {
-            tr.hidden = !show;
+            /** @type {HTMLElement} */ (tr).hidden = !show;
         });
         var ex = document.getElementById('bps-orphan-expand-all');
         var co = document.getElementById('bps-orphan-collapse-all');
@@ -681,9 +752,9 @@
     }
 
     document.addEventListener('click', function (e) {
-        var stopHit = e.target.closest('#bps-orphan-bulk-stop');
+        var stopHit = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('#bps-orphan-bulk-stop'));
         if (stopHit) {
-            // Acknowledge the click immediately — heuristic batches resume in 60 ms but the
+            // Acknowledge the click immediately - heuristic batches resume in 60 ms but the
             // per-orphan AI request can take 30+ seconds, during which the button used to
             // look frozen.
             orphanBulkState.cancelled = true;
@@ -693,28 +764,28 @@
             if (statusEl) statusEl.textContent = 'Stopping after current request…';
             return;
         }
-        if (e.target.closest('#bps-orphan-expand-all'))   { toggleAllResultRows(true);  return; }
-        if (e.target.closest('#bps-orphan-collapse-all')) { toggleAllResultRows(false); return; }
-        if (e.target.closest('#bps-orphan-bulk-wire')) {
+        if (/** @type {HTMLElement} */ (e.target).closest('#bps-orphan-expand-all'))   { toggleAllResultRows(true);  return; }
+        if (/** @type {HTMLElement} */ (e.target).closest('#bps-orphan-collapse-all')) { toggleAllResultRows(false); return; }
+        if (/** @type {HTMLElement} */ (e.target).closest('#bps-orphan-bulk-wire')) {
             var bar = document.getElementById('bps-orphan-bulk-bar');
             var totalCount = bar ? parseInt(bar.dataset.total || '0', 10) : 0;
             BPS.modal({
                 title: 'Wire up auto-links for every orphan?',
-                body: '<p>For each of your <strong>' + totalCount + '</strong> orphans we\'ll find similar source posts (heuristic — no AI calls) and write the auto-link metadata so search engines see them as no longer orphaned.</p><p>This is safe: nothing is written into your post content. Auto-links render via <code>the_content</code> and disappear if you toggle the feature off.</p>',
+                body: '<p>For each of your <strong>' + totalCount + '</strong> orphans we\'ll find similar source posts (heuristic: no AI calls) and write the auto-link metadata so search engines see them as no longer orphaned.</p><p>This is safe: nothing is written into your post content. Auto-links render via <code>the_content</code> and disappear if you toggle the feature off.</p>',
                 okLabel: 'Wire up all orphans',
                 cancelLabel: 'Cancel',
                 onOk: function (close) { close(true); bulkRunWire(); },
             });
             return;
         }
-        if (e.target.closest('#bps-orphan-bulk-similar')) {
+        if (/** @type {HTMLElement} */ (e.target).closest('#bps-orphan-bulk-similar')) {
             bulkRunHeuristic();
             return;
         }
-        if (e.target.closest('#bps-orphan-bulk-ai')) {
+        if (/** @type {HTMLElement} */ (e.target).closest('#bps-orphan-bulk-ai')) {
             BPS.modal({
                 title: 'Run AI suggestions for every orphan?',
-                body: '<p>This will make <strong>one AI call per orphan page</strong> using your configured provider. Cost depends on your provider\'s pricing — most providers charge per token.</p><p>Continue?</p>',
+                body: '<p>This will make <strong>one AI call per orphan page</strong> using your configured provider. Cost depends on your provider\'s pricing: most providers charge per token.</p><p>Continue?</p>',
                 okLabel: 'Yes, run AI for all',
                 cancelLabel: 'Cancel',
                 onOk: function (close) {

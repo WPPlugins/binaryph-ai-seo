@@ -8,17 +8,20 @@ if (!defined('ABSPATH')) exit;
  * Defers entirely if a third-party SEO plugin (Yoast/RM/AIOSEO) is the primary adapter.
  *
  * Robots directives go through core's wp_robots API (one merged <meta name="robots">)
- * instead of extra echoed tags — core already prints max-image-preview:large, and the
+ * instead of extra echoed tags - core already prints max-image-preview:large, and the
  * old echo produced two conflicting robots tags on every noindexed page.
  */
 class BPS_Native_Output {
-    public static function init() {
+    public static function init(): void {
         add_action('wp_head', [__CLASS__, 'output'], 1);
         add_filter('document_title_parts', [__CLASS__, 'filter_title']);
         add_filter('pre_get_document_title', [__CLASS__, 'pre_title'], 9);
         add_filter('wp_robots', [__CLASS__, 'robots'], 20);
     }
 
+    /**
+     * @return bool
+     */
     public static function active() {
         // Fail-safe: if the user picked Standalone but a third-party SEO plugin is
         // also active, both would emit canonical/OG/robots/description tags on the
@@ -35,6 +38,8 @@ class BPS_Native_Output {
      * Single source of robots directives. Archive toggles (Settings → Links & Archives)
      * apply in every mode, as before; per-post / per-term noindex and the snippet
      * directives only when we own the head.
+     * @param array<string, bool|string> $robots
+     * @return array<string, bool|string>
      */
     public static function robots($robots) {
         $noindex = self::archive_noindex();
@@ -54,7 +59,7 @@ class BPS_Native_Output {
             if (empty($robots['nofollow'])) $robots['follow'] = true;
             unset($robots['max-snippet'], $robots['max-video-preview']);
         } elseif (self::active() && empty($robots['noindex'])) {
-            // Allow full-length text snippets and large previews — what Google's AI
+            // Allow full-length text snippets and large previews - what Google's AI
             // Overviews / featured snippets and Bing's answers draw from.
             $robots['max-snippet'] = '-1';
             $robots['max-image-preview'] = 'large';
@@ -63,7 +68,7 @@ class BPS_Native_Output {
         return $robots;
     }
 
-    private static function archive_noindex() {
+    private static function archive_noindex(): bool {
         if (is_admin()) return false;
         if (is_author() && get_option('bps_noindex_author', '0') === '1') return true;
         if (is_date()   && get_option('bps_noindex_date',   '1') === '1') return true;
@@ -74,14 +79,23 @@ class BPS_Native_Output {
 
     /* ------------------------------------------------------------------ values */
 
-    /** SEO title for a post with imported template variables resolved ('' when unset). */
+    /**
+     * SEO title for a post with imported template variables resolved ('' when unset).
+     * @param mixed $post
+     * @return string
+     */
     public static function seo_title($post) {
         $post = get_post($post);
         if (!$post) return '';
         return self::expand_vars((string) BPS_Adapter_Factory::primary()->get_seo_title($post->ID), $post);
     }
 
-    /** Meta description for a post: stored snippet, else a trimmed excerpt. */
+    /**
+     * Meta description for a post: stored snippet, else a trimmed excerpt.
+     * @param bool $fallback
+     * @param mixed $post
+     * @return string
+     */
     public static function meta_desc($post, $fallback = true) {
         $post = get_post($post);
         if (!$post) return '';
@@ -92,8 +106,12 @@ class BPS_Native_Output {
         return $desc;
     }
 
-    /** Plain text, entities decoded, cut at a word boundary. */
-    public static function trim_text($text, $max) {
+    /**
+     * Plain text, entities decoded, cut at a word boundary.
+     * @param int $max
+     * @param string $text
+     */
+    public static function trim_text($text, $max): string {
         $text = wp_strip_all_tags(excerpt_remove_blocks((string) $text), true);
         $text = trim(preg_replace('/\s+/u', ' ', html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8')));
         if (mb_strlen($text) <= $max) return $text;
@@ -106,8 +124,10 @@ class BPS_Native_Output {
      * Resolves title/description template variables that the Yoast (%%title%%), Rank Math
      * (%title%) and AIOSEO (#post_title) importers copied verbatim. Unknown variables are
      * removed rather than shown to searchers as literal "%%sep%%".
+     * @param WP_Post|null $post
+     * @param string $text
      */
-    public static function expand_vars($text, $post = null) {
+    public static function expand_vars($text, $post = null): string {
         $text = (string) $text;
         if ($text === '' || (strpos($text, '%') === false && strpos($text, '#') === false)) return $text;
         $post = $post ? get_post($post) : null;
@@ -130,7 +150,7 @@ class BPS_Native_Output {
             'currentmonth'     => wp_date('F'),
             'date'             => $post ? get_the_date('', $post) : '',
             'modified'         => $post ? get_the_modified_date('', $post) : '',
-            'name'             => $post ? get_the_author_meta('display_name', $post->post_author) : '',
+            'name'             => $post ? get_the_author_meta('display_name', (int) $post->post_author) : '',
             'page'             => '',
         ];
         $aliases = [
@@ -146,7 +166,7 @@ class BPS_Native_Output {
         // Yoast %%var%% then Rank Math %var% / %var(arg)%.
         $text = preg_replace_callback('/%%([a-z0-9_]+)%%/i', function ($m) use ($lookup) { return $lookup($m[1]); }, $text);
         $text = preg_replace_callback('/%([a-z][a-z0-9_]*)(?:\([^)]*\))?%/i', function ($m) use ($lookup) { return $lookup($m[1]); }, $text);
-        // AIOSEO #tags — only known names, so real hashtags survive.
+        // AIOSEO #tags - only known names, so real hashtags survive.
         $known = implode('|', array_map('preg_quote', array_merge(array_keys($vals), array_keys($aliases))));
         $text = preg_replace_callback('/#(' . $known . ')\b/i', function ($m) use ($lookup) { return $lookup($m[1]); }, $text);
         // Tidy separators left dangling by empty variables.
@@ -156,7 +176,11 @@ class BPS_Native_Output {
         return trim(preg_replace('/^\s*' . $q . '\s*|\s*' . $q . '\s*$/u', '', $text));
     }
 
-    /** Share image: featured image → default share image → org logo → site icon. */
+    /**
+     * Share image: featured image → default share image → org logo → site icon.
+     * @param WP_Post|int|null $post
+     * @return array<string, mixed>|null
+     */
     public static function share_image($post = null) {
         $id = 0;
         if ($post && has_post_thumbnail($post)) $id = (int) get_post_thumbnail_id($post);
@@ -173,20 +197,28 @@ class BPS_Native_Output {
     }
 
     /** "@handle" from an x.com / twitter.com URL in the social profiles list. */
-    public static function twitter_handle() {
+    public static function twitter_handle(): string {
         foreach (self::social_profiles() as $url) {
             if (preg_match('#^https?://(?:www\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/?$#', $url, $m)) return '@' . $m[1];
         }
         return '';
     }
 
-    public static function social_profiles() {
+    /**
+     * @return array<mixed>
+     */
+    public static function social_profiles(): array {
         $raw = (string) get_option('bps_social_profiles', '');
         $urls = array_filter(array_map('trim', preg_split('/[\r\n]+/', $raw)));
         return array_values(array_filter(array_map('esc_url_raw', $urls)));
     }
 
-    /** Page N of a paginated listing, using the site's permalink style. */
+    /**
+     * Page N of a paginated listing, using the site's permalink style.
+     * @param mixed $base
+     * @param int $page
+     * @return mixed
+     */
     public static function paged_url($base, $page) {
         if ($page < 2) return $base;
         global $wp_rewrite;
@@ -196,13 +228,13 @@ class BPS_Native_Output {
         return add_query_arg('paged', $page, $base);
     }
 
-    private static function current_page() {
+    private static function current_page(): int {
         return max(1, (int) get_query_var('paged'), (int) get_query_var('page'));
     }
 
     /* ------------------------------------------------------------------ head */
 
-    public static function output() {
+    public static function output(): void {
         if (!self::active()) return;
 
         // We emit our own canonical on every page type we handle. Core's rel_canonical()
@@ -261,7 +293,10 @@ class BPS_Native_Output {
         echo "<!-- /BinaryPH AI SEO -->\n";
     }
 
-    public static function output_homepage($url = '') {
+    /**
+     * @param bool|string $url
+     */
+    public static function output_homepage($url = ''): void {
         $front_id = (int) get_option('page_on_front');
         $static   = is_front_page() && get_option('show_on_front') === 'page' && $front_id;
         // A static front page's own SEO fields (metabox) win over the site tagline.
@@ -282,7 +317,7 @@ class BPS_Native_Output {
     }
 
     /** Author and post-type archives: self-referencing (page-aware) canonical + OG. */
-    private static function output_archive() {
+    private static function output_archive(): void {
         if (is_author()) {
             $author = get_queried_object();
             if (!$author instanceof WP_User) return;
@@ -308,8 +343,15 @@ class BPS_Native_Output {
         echo "<!-- /BinaryPH AI SEO -->\n";
     }
 
-    /** Open Graph + Twitter Card tags shared by every page type. */
-    public static function og_common($type, $title, $desc, $url, $img) {
+    /**
+     * Open Graph + Twitter Card tags shared by every page type.
+     * @param mixed $desc
+     * @param mixed $img
+     * @param mixed $title
+     * @param string $type
+     * @param mixed $url
+     */
+    public static function og_common($type, $title, $desc, $url, $img): void {
         echo '<meta property="og:locale" content="' . esc_attr(get_locale()) . '">' . "\n";
         echo '<meta property="og:type" content="' . esc_attr($type) . '">' . "\n";
         echo '<meta property="og:title" content="' . esc_attr($title) . '">' . "\n";
@@ -334,6 +376,10 @@ class BPS_Native_Output {
 
     /* ------------------------------------------------------------------ title */
 
+    /**
+     * @param mixed $parts
+     * @return mixed
+     */
     public static function filter_title($parts) {
         if (!self::active() || !is_singular()) return $parts;
         $custom = self::seo_title(get_queried_object());
@@ -341,6 +387,10 @@ class BPS_Native_Output {
         return $parts;
     }
 
+    /**
+     * @param string $title
+     * @return mixed
+     */
     public static function pre_title($title) {
         if (!self::active() || !is_singular()) return $title;
         $custom = self::seo_title(get_queried_object());

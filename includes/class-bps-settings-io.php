@@ -5,8 +5,11 @@ if (!defined('ABSPATH')) exit;
 
 class BPS_Settings_IO {
 
-    /** Whitelist of options that can be exported/imported (no API keys — those are encrypted per-site). */
-    public static function exportable_keys() {
+    /**
+     * Whitelist of options that can be exported/imported (no API keys - those are encrypted per-site).
+     * @return array<mixed>
+     */
+    public static function exportable_keys(): array {
         return [
             // General
             'bps_org_name', 'bps_org_logo', 'bps_org_address', 'bps_org_phone', 'bps_org_type',
@@ -15,7 +18,7 @@ class BPS_Settings_IO {
             // AI provider preferences (NOT keys)
             'bps_default_ai', 'bps_ai_model', 'bps_fallback_chain', 'bps_monthly_budget_cents',
             'bps_openwebui_instance_url',
-            // v2.8 load balancer + search (still no keys — brave/pse/provider keys are
+            // v2.8 load balancer + search (still no keys - brave/pse/provider keys are
             // encrypted per-site and excluded)
             'bps_lb_ai', 'bps_lb_search', 'bps_lb_cooldown_secs', 'bps_ai_call_delay',
             'bps_google_pse_cx', 'bps_mistral_search_agent_id',
@@ -55,7 +58,10 @@ class BPS_Settings_IO {
         ];
     }
 
-    public static function export_array() {
+    /**
+     * @return array<mixed>
+     */
+    public static function export_array(): array {
         $data = ['plugin' => 'binaryph-ai-seo', 'version' => BINARYPH_AI_SEO_VERSION, 'exported_at' => current_time('mysql'), 'options' => []];
         foreach (self::exportable_keys() as $k) {
             // Use a sentinel so we can distinguish "option doesn't exist" from "exists but empty".
@@ -68,11 +74,18 @@ class BPS_Settings_IO {
         return $data;
     }
 
+    /**
+     * @return bool|string
+     */
     public static function export_json() {
         return wp_json_encode(self::export_array(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
     }
 
-    public static function import_json($json) {
+    /**
+     * @param string $json
+     * @return array<mixed>
+     */
+    public static function import_json($json): array {
         $data = json_decode($json, true);
         if (!is_array($data) || empty($data['options']) || !is_array($data['options'])) {
             return ['ok' => false, 'imported' => 0, 'error' => 'Invalid file'];
@@ -84,7 +97,7 @@ class BPS_Settings_IO {
         foreach ($data['options'] as $k => $v) {
             if (!isset($allowed[$k])) continue;
             $clean = self::sanitize_imported_value($k, $v);
-            if ($clean === null) continue; // type mismatch — skip rather than corrupt the option
+            if ($clean === null) continue; // type mismatch - skip rather than corrupt the option
             update_option($k, $clean);
             $imported++;
             if (in_array($k, ['bps_schedule_enabled', 'bps_schedule_frequency', 'bps_schedule_time'], true)) {
@@ -94,12 +107,12 @@ class BPS_Settings_IO {
                 $routing_touched = true;
             }
         }
-        // Routing/search config changes what a prompt returns — bust the AI response
+        // Routing/search config changes what a prompt returns - bust the AI response
         // cache exactly like the settings tab does (via BPS_AI_Router::save_config).
         if ($routing_touched) {
             update_option('bps_ai_cache_ver', (int) get_option('bps_ai_cache_ver', 1) + 1);
         }
-        // Imported schedule settings must actually take effect — the recurring event keeps
+        // Imported schedule settings must actually take effect - the recurring event keeps
         // its registered interval/time until cleared and re-registered.
         if ($schedule_touched) {
             wp_clear_scheduled_hook('binaryph_ai_seo_cron_hook');
@@ -120,8 +133,11 @@ class BPS_Settings_IO {
 
     /**
      * Coerce/sanitize an imported value to the type the rest of the plugin expects for that key.
-     * Returns null if the value can't be made safe — caller skips that option rather than writing
+     * Returns null if the value can't be made safe - caller skips that option rather than writing
      * a malformed type that would break feature toggles or admin UI.
+     * @param (int|string) $key
+     * @param mixed $value
+     * @return array<string, int|list<array<string, bool|string>>|string>|int|string|null
      */
     private static function sanitize_imported_value($key, $value) {
         // Boolean-style toggles stored as '1' or '0' strings.
@@ -149,7 +165,7 @@ class BPS_Settings_IO {
         }
 
         // Integer settings, clamped to the same bounds the Settings page's save_int()
-        // enforces — an out-of-range import is harmful (a huge bps_ai_call_delay stalls
+        // enforces - an out-of-range import is harmful (a huge bps_ai_call_delay stalls
         // every cron run; an unbounded bps_max_api_calls_per_run lifts the AI spend cap).
         $int_keys = ['bps_max_api_calls_per_run', 'bps_monthly_budget_cents', 'bps_optimizer_click_max', 'bps_lb_cooldown_secs', 'bps_ai_call_delay', 'bps_daily_ai_call_cap', 'bps_audit_max_rows'];
         if (in_array($key, $int_keys, true)) {
@@ -161,8 +177,7 @@ class BPS_Settings_IO {
             if ($key === 'bps_ai_call_delay') return max(0, min(30, $v));
             if ($key === 'bps_lb_cooldown_secs') return max(30, min(3600, $v));
             if ($key === 'bps_daily_ai_call_cap') return max(1, min(1000, $v));
-            if ($key === 'bps_audit_max_rows') return max(0, min(1000000, $v));
-            return $v;
+            return max(0, min(1000000, $v)); // bps_audit_max_rows, the last key in $int_keys
         }
 
         // v2.8 load-balancer configs: run through the same normalizers the router and
@@ -212,7 +227,7 @@ class BPS_Settings_IO {
             $valid = ['heuristic', 'ai', 'off'];
             // Use the optimizer's own feature list as the source of truth (includes seo_title)
             // and default a missing/invalid feature to the same per-feature default
-            // resolve_features() uses — 'off' for orphans, 'heuristic' otherwise — so importing
+            // resolve_features() uses - 'off' for orphans, 'heuristic' otherwise - so importing
             // a config can't silently re-enable orphan auto-linking or drop seo_title.
             $feats = class_exists('BPS_Optimizer') ? BPS_Optimizer::FEATURES : ['focus_kw','meta_desc','seo_title','image_alt','orphans'];
             $out = [];
@@ -242,7 +257,7 @@ class BPS_Settings_IO {
 
         // Enumerated keys (slugs/identifiers).
         $key_keys = ['bps_default_ai', 'bps_coexistence_mode', 'bps_seo_target', 'bps_schedule_frequency'];
-        // Schema @type — case-sensitive, so sanitize_key() (which lowercases) would break it.
+        // Schema @type - case-sensitive, so sanitize_key() (which lowercases) would break it.
         if ($key === 'bps_org_type') {
             return in_array($value, ['Organization', 'LocalBusiness', 'Person', 'Restaurant', 'Store'], true) ? $value : null;
         }
@@ -253,7 +268,7 @@ class BPS_Settings_IO {
             return is_string($value) ? sanitize_key($value) : null;
         }
 
-        // Default: short string — covers org name, verification codes, GA4 ID, schedule time, fallback chain, ai_model.
+        // Default: short string - covers org name, verification codes, GA4 ID, schedule time, fallback chain, ai_model.
         if (is_string($value) || is_numeric($value)) {
             return sanitize_text_field((string) $value);
         }

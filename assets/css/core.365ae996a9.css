@@ -1,4 +1,4 @@
-/* BinaryPH AI SEO — Core component styles (refined light) */
+/* BinaryPH AI SEO - Core component styles (refined light) */
 
 /* === Root scoping === */
 .bps-admin .wrap.bps-page,
@@ -101,7 +101,7 @@
 .bps-card .description { color: var(--bps-text-muted); font-size: var(--bps-fs-sm); margin: 4px 0 0 0; }
 
 /* === Stat tile === */
-/* Five-up stat row (dashboard): flex, not the 12-col grid — an odd card count
+/* Five-up stat row (dashboard): flex, not the 12-col grid - an odd card count
    would otherwise leave a hole; cards share the row equally and wrap on phones. */
 .bps-stat-row { display: flex; gap: 16px; flex-wrap: wrap; }
 .bps-stat-row > div { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; }
@@ -158,6 +158,13 @@
 }
 .bps-btn:hover { background: var(--bps-surface-2); border-color: var(--bps-border-strong); color: var(--bps-text); }
 .bps-btn:active { transform: translateY(1px); }
+
+/* Secret field: the input with its show/hide toggle beside it. */
+.bps-secret-field { display: flex; gap: 6px; align-items: center; }
+.bps-secret-field input { flex: 1 1 auto; min-width: 0; }
+.bps-secret-toggle { flex: 0 0 auto; min-width: 36px; min-height: 32px; padding: 0 8px; }
+.bps-secret-toggle .dashicons { line-height: 1; }
+.bps-secret-toggle:focus-visible { outline: 2px solid var(--bps-primary, #2271b1); outline-offset: 2px; }
 .bps-btn:focus-visible { box-shadow: var(--bps-focus-ring); }
 .bps-btn[disabled], .bps-btn[aria-busy="true"] { opacity: .5; cursor: not-allowed; }
 /* The `hidden` HTML attribute uses the UA-stylesheet `display: none`, which loses to our own
@@ -212,7 +219,7 @@
 /* === URL category pills (404 list + redirects table + review modal) ===
  * Colour-coded so the user can scan a list of dozens of redirects/404s and tell at a
  * glance: red = bot scan (probably ignore), grey = unknown file/asset, blue = post or page,
- * green = product, purple = taxonomy/CPT, amber = home/feed/archive. Pure visual aid —
+ * green = product, purple = taxonomy/CPT, amber = home/feed/archive. Pure visual aid  - 
  * the data-type attribute carries the machine key for future styling/filtering hooks.
  */
 .bps-pill-type {
@@ -234,7 +241,7 @@
 .bps-pill-type[data-type="asset"]        { background: #f3f4f6; color: #374151; border-color: #e5e7eb; }
 .bps-pill-type[data-type="bot-scan"]     { background: #fee2e2; color: #991b1b; border-color: #fecaca; }
 .bps-pill-type[data-type="regex"]        { background: #ede9fe; color: #5b21b6; border-color: #ddd6fe; font-family: var(--bps-mono, ui-monospace, SFMono-Regular, Menlo, monospace); }
-/* Match-type pills (Contains / Starts / Ends / Regex) — distinct from URL category pills.
+/* Match-type pills (Contains / Starts / Ends / Regex) - distinct from URL category pills.
  * Same colour as `regex` so they read as "this is a pattern rule, not a fixed path". */
 .bps-pill-type[data-type="contains"],
 .bps-pill-type[data-type="starts"],
@@ -262,7 +269,7 @@
 .bps-redirects-table .bps-col-cb { width: 28px; text-align: center; }
 .bps-redirects-table th, .bps-redirects-table td { vertical-align: middle; }
 
-/* iOS-style mini switch — per-row Active toggle in the Redirects table. Scoped via the
+/* iOS-style mini switch - per-row Active toggle in the Redirects table. Scoped via the
    inner `.bps-switch-slider` element so it does not clobber the v2.1 `.bps-switch` (which
    carries a `.bps-switch-track` plus inline text). Without this scoping the legacy 36×20
    inline-block sizing crushes every toggle in Settings → Schema / Tracking / Links and
@@ -323,7 +330,7 @@
 .bps-checkbox-row { display: inline-flex !important; align-items: center; gap: 8px; cursor: pointer; font-weight: 500 !important; }
 .bps-checkbox-row input[type="checkbox"] { margin: 0; }
 
-/* datetime-local input — match the look of other text inputs. */
+/* datetime-local input - match the look of other text inputs. */
 .bps-form-row input[type="datetime-local"] {
     padding: 8px 10px;
     border: 1px solid var(--bps-border, #d1d5db);
@@ -333,7 +340,7 @@
     color: var(--bps-text, #111);
 }
 
-/* Edit-redirect modal sizing — same min-width pattern as the review modal so URL
+/* Edit-redirect modal sizing - same min-width pattern as the review modal so URL
  * inputs don't get squished on a 1080p display. */
 .bps-edit-modal { min-width: min(560px, 90vw); font-size: var(--bps-fs-sm, 13px); }
 .bps-edit-modal .bps-form-row { margin-bottom: 12px; }
@@ -400,7 +407,7 @@
 .bps-modal-actions { display: flex; gap: var(--bps-s-2); justify-content: flex-end; margin-top: var(--bps-s-5); }
 @keyframes bps-fade { from { opacity: 0; } to { opacity: 1; } }
 
-/* === Progress bar — always animated (indeterminate by default) === */
+/* === Progress bar - always animated (indeterminate by default) === */
 .bps-progress {
     position: relative;
     background: var(--bps-surface-3);
@@ -411,7 +418,7 @@
     box-shadow: inset 0 1px 2px rgba(15, 23, 42, .04);
     isolation: isolate;
 }
-/* Sliding gradient — always running, drives the "loading" feel */
+/* Sliding gradient - always running, drives the "loading" feel */
 .bps-progress::before {
     content: "";
     position: absolute;
@@ -447,7 +454,7 @@
     pointer-events: none;
     mix-blend-mode: overlay;
 }
-/* Determinate fill (when width is set by JS) — sits underneath the slide */
+/* Determinate fill (when width is set by JS) - sits underneath the slide */
 .bps-progress-bar {
     position: absolute;
     inset: 0 auto 0 0;
@@ -564,7 +571,7 @@
     margin-bottom: -1px;
 }
 /* PHP emits aria-current="page" on link-tabs (settings/tools); aria-selected covers
-   true tab-role widgets. Both must highlight — matching only one left the settings
+   true tab-role widgets. Both must highlight - matching only one left the settings
    page with no visible active tab. */
 .bps-tab[aria-selected="true"],
 .bps-tab[aria-current="page"] { color: var(--bps-primary); border-bottom-color: var(--bps-primary); font-weight: 600; }
@@ -778,7 +785,7 @@
     background: #fff;
 }
 /* slate-500, not --bps-text-subtle (#94a3b8): that's 2.56:1 on the white
-   input background — placeholder hints were effectively unreadable. */
+   input background - placeholder hints were effectively unreadable. */
 .bps-form-row input::placeholder,
 .bps-form-row textarea::placeholder { color: #64748b; }
 .bps-form-row input[type="checkbox"] { margin-right: 6px; width: auto; min-height: 0; }
@@ -841,7 +848,7 @@
 .bps-page .bps-card-meta a { color: var(--bps-primary); }
 .bps-page hr { border: 0; border-top: 1px solid var(--bps-divider); margin: var(--bps-s-5) 0; }
 
-/* WP notices inside our pages — soften so they match */
+/* WP notices inside our pages - soften so they match */
 .bps-page .notice { border-radius: var(--bps-radius-md); border-width: 1px 1px 1px 4px; box-shadow: var(--bps-shadow-1); }
 
 /* === Button readability hardening ===
@@ -882,13 +889,13 @@
 .bps-page button.bps-btn-danger:hover,
 .bps-wizard a.bps-btn-danger:hover,
 .bps-wizard button.bps-btn-danger:hover { color: var(--bps-error); background: var(--bps-error-soft); border-color: var(--bps-error); }
-/* Preset cards are <button>s — guarantee dark text on white surface across the wizard. */
+/* Preset cards are <button>s - guarantee dark text on white surface across the wizard. */
 .bps-wizard button.bps-preset-card { color: var(--bps-text); background: var(--bps-surface); }
 .bps-wizard button.bps-preset-card h3 { color: var(--bps-text); }
 .bps-wizard button.bps-preset-card p { color: var(--bps-text-muted); }
 
 /* ============================================================== */
-/* === Responsive — tablet & mobile (WP admin breakpoint 782px) == */
+/* === Responsive - tablet & mobile (WP admin breakpoint 782px) == */
 /* ============================================================== */
 
 /* Tablet */
@@ -931,7 +938,7 @@
     .bps-hero h2 { font-size: var(--bps-fs-md); }
     .bps-hero .bps-hero-cta-sub { font-size: var(--bps-fs-xs); }
 
-    /* Hero CTA — full width, slightly tighter */
+    /* Hero CTA - full width, slightly tighter */
     .bps-btn-hero {
         width: 100%;
         font-size: var(--bps-fs-lg);
@@ -939,12 +946,12 @@
         justify-content: center;
     }
 
-    /* Stats — readable size on mobile */
+    /* Stats - readable size on mobile */
     .bps-stat { padding: var(--bps-s-4); }
     .bps-stat .bps-stat-value { font-size: 28px; }
     .bps-stat .bps-stat-label { font-size: var(--bps-fs-xs); }
 
-    /* Buttons — bigger tap target */
+    /* Buttons - bigger tap target */
     .bps-btn {
         min-height: 40px;
         padding: 9px 14px;
@@ -952,7 +959,7 @@
     }
     .bps-btn-large { min-height: 48px; padding: 12px 18px; }
 
-    /* Tabs — horizontal scroll instead of wrapping awkwardly */
+    /* Tabs - horizontal scroll instead of wrapping awkwardly */
     .bps-tabs {
         overflow-x: auto;
         flex-wrap: nowrap;
@@ -966,7 +973,7 @@
         padding: var(--bps-s-3);
     }
 
-    /* Toolbar — stack & full-width inputs */
+    /* Toolbar - stack & full-width inputs */
     .bps-toolbar { gap: var(--bps-s-2); }
     .bps-toolbar select,
     .bps-toolbar input[type="search"],
@@ -977,7 +984,7 @@
     .bps-toolbar .bps-spacer { display: none; }
     .bps-toolbar .bps-btn { flex: 1 1 calc(50% - var(--bps-s-2)); justify-content: center; }
 
-    /* Forms — comfortable tap targets */
+    /* Forms - comfortable tap targets */
     .bps-form-row input[type="text"],
     .bps-form-row input[type="time"],
     .bps-form-row input[type="number"],
@@ -1021,7 +1028,7 @@
         justify-content: center;
     }
 
-    /* Tables — tighter padding, smaller text on mobile */
+    /* Tables - tighter padding, smaller text on mobile */
     .bps-table th,
     .bps-table td {
         padding: var(--bps-s-2) var(--bps-s-3);
@@ -1037,7 +1044,7 @@
         -webkit-overflow-scrolling: touch;
     }
 
-    /* Score components — wrap label above bar so values stay readable */
+    /* Score components - wrap label above bar so values stay readable */
     .bps-score-components li { flex-wrap: wrap; }
     .bps-score-components li > span:first-child { flex: 1 1 100%; min-width: 0 !important; font-weight: 500; }
 
@@ -1055,7 +1062,7 @@
     .bps-modal-actions { flex-direction: column-reverse; }
     .bps-modal-actions .bps-btn { width: 100%; justify-content: center; }
 
-    /* Toast — centered + edge-padded */
+    /* Toast - centered + edge-padded */
     .bps-toast-host {
         right: var(--bps-s-2);
         left: var(--bps-s-2);
@@ -1063,14 +1070,14 @@
     }
     .bps-toast { min-width: 0; max-width: 100%; }
 
-    /* Help-card — keep dismiss accessible */
+    /* Help-card - keep dismiss accessible */
     .bps-help-card { padding: var(--bps-s-3); gap: var(--bps-s-2); }
     .bps-help-card .bps-dismiss { font-size: 24px; padding: 4px 8px; }
 
-    /* Redirects/audit code blocks — wrap so URLs don't blow out the row */
+    /* Redirects/audit code blocks - wrap so URLs don't blow out the row */
     .bps-page code { word-break: break-all; }
 
-    /* Hero score ring — slightly smaller to leave room */
+    /* Hero score ring - slightly smaller to leave room */
     #bps-score-mount svg { max-width: 140px; height: auto; }
 }
 
@@ -1087,7 +1094,7 @@
     /* Toolbar buttons full-width on tiny screens */
     .bps-toolbar .bps-btn { flex: 1 1 100%; }
 
-    /* Wizard preset card grid already collapses to 1 col at 720px — ensure padding */
+    /* Wizard preset card grid already collapses to 1 col at 720px - ensure padding */
     .bps-preset-card { padding: var(--bps-s-3); }
 }
 
@@ -1097,7 +1104,7 @@
 
 /* === Toggle switch === */
 /* Width/height auto + vertical-align baseline overrides the legacy `.bps-switch` block
-   above (36×20px, inline-block) on browsers that don't support :has() — that block was
+   above (36×20px, inline-block) on browsers that don't support :has() - that block was
    sized for a track-only label, but this label also carries inline text. Without the
    explicit reset, the text and the track collided inside Settings → Schema / Tracking /
    Links. */
@@ -1351,7 +1358,7 @@
     background: var(--bps-success-soft); color: var(--bps-success);
     border-color: var(--bps-success); cursor: default;
 }
-/* Apply banner — surfaces the silent server-side wiring so users know whether their click
+/* Apply banner - surfaces the silent server-side wiring so users know whether their click
    already fixed the orphan or whether they still need to hit Apply on a row. */
 .bps-orphan-apply-banner {
     margin: 0 0 10px; padding: 8px 12px;
@@ -1373,8 +1380,8 @@
     border-color: var(--bps-primary);
 }
 
-/* === Optimize modal — per-feature picker === */
-/* Modal height was ~800px on the dashboard's per-feature picker — users had to zoom out
+/* === Optimize modal - per-feature picker === */
+/* Modal height was ~800px on the dashboard's per-feature picker - users had to zoom out
    to see the bottom controls. Tightened: horizontal radios, reduced row padding,
    smaller meta text. Each row drops from ~120px to ~64px (~50% shorter modal). */
 .bps-feature-list {
@@ -1459,7 +1466,7 @@
 }
 
 /* Auto-link toggle: stacks under the AI toggle. The 1/3-source picker only shows
-   when the toggle is on (hidden via the [hidden] HTML attribute — re-asserted with
+   when the toggle is on (hidden via the [hidden] HTML attribute - re-asserted with
    !important per critical-fix #24 because .bps-autolink-count uses inline-flex). */
 .bps-autolink-toggle { margin-top: 10px; }
 .bps-autolink-count {
@@ -1532,7 +1539,7 @@
     line-height: 1.4;
 }
 .bps-review-type {
-    /* compact pill tucked between the checkbox and the source URL — same colour scheme
+    /* compact pill tucked between the checkbox and the source URL - same colour scheme
      * as the inline page pills, just smaller so it doesn't crowd the URL columns */
     max-width: 110px;
     overflow: hidden;
@@ -1602,7 +1609,7 @@
 .bps-ai-cost-warn ul { margin: 6px 0 0; padding-left: 20px; }
 
 /* === Setup Wizard re-run "Fill missing options" button === */
-/* Re-run isn't the loud first-run hero — but the plain `.bps-btn` was bland and the
+/* Re-run isn't the loud first-run hero - but the plain `.bps-btn` was bland and the
    user lost the "this is the recommended action" cue. This card-style button is
    visually distinct without pulsing/shouting. */
 .bps-quick-setup-rerun {
@@ -1698,7 +1705,7 @@
    Chrome/Safari keep the author's text color and paint a light-blue default
    highlight (~#b4d5fe): white text (buttons, badges, active wizard steps)
    drops to 1.51:1 when drag-selected, and the light llms.txt code text to
-   1.23:1 — invisible exactly when the user selects it to copy. Define an
+   1.23:1 - invisible exactly when the user selects it to copy. Define an
    explicit selection palette so highlighted text always stays readable. */
 .bps-page ::selection,
 .bps-metabox ::selection {
@@ -1711,7 +1718,7 @@
     color: #0f172a;
 }
 
-/* === Settings/Tools tabs — wrap and scroll on narrow screens === */
+/* === Settings/Tools tabs - wrap and scroll on narrow screens === */
 .bps-page > .bps-tabs { flex-wrap: wrap; }
 @media (max-width: 1024px) {
     .bps-page > .bps-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -1719,7 +1726,7 @@
     .bps-page > .bps-tabs .bps-tab { white-space: nowrap; flex-shrink: 0; }
 }
 
-/* === Tracking tab — verification rows === */
+/* === Tracking tab - verification rows === */
 .bps-verify-row {
     display: flex; align-items: center; gap: var(--bps-s-3);
     padding: var(--bps-s-3); margin-bottom: var(--bps-s-2);

@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 /**
- * Detects orphan pages — published posts/pages with zero incoming internal links
+ * Detects orphan pages - published posts/pages with zero incoming internal links
  * from other published posts/pages. Caches the result.
  */
 class BPS_Orphan_Detector {
@@ -16,34 +16,40 @@ class BPS_Orphan_Detector {
     // again every day and re-processed the same ~25 orphans forever, starving the tail.
     const SUGGESTION_TTL = WEEK_IN_SECONDS;
     // Shorter TTL for UNPRODUCTIVE attempts (no suggestions found, or autolink attempted
-    // but zero links wired — e.g. every candidate source at its per-source cap). The full
+    // but zero links wired - e.g. every candidate source at its per-source cap). The full
     // week TTL parked those orphans as "done" while the dashboard count never moved; daily
     // retries give new content a chance to unblock them without regressing the
     // tail-starvation problem the week TTL was introduced to fix.
     const SUGGESTION_RETRY_TTL = DAY_IN_SECONDS;
 
-    public static function init() {
+    public static function init(): void {
         // Invalidate cache when a post is saved/deleted.
         add_action('save_post',     [__CLASS__, 'invalidate']);
         add_action('deleted_post',  [__CLASS__, 'invalidate']);
         add_action('trashed_post',  [__CLASS__, 'invalidate']);
 
-        // Drop per-orphan suggestion cache when the orphan post is edited — otherwise the
+        // Drop per-orphan suggestion cache when the orphan post is edited - otherwise the
         // user can manually add the recommended link, edit the orphan, and still see the
         // same stale suggestion for up to 24 h.
         add_action('save_post',    [__CLASS__, 'drop_post_suggestions']);
         add_action('deleted_post', [__CLASS__, 'drop_post_suggestions']);
     }
 
-    public static function invalidate($post_id = 0) {
-        // Autosaves/revisions fire save_post constantly while someone types in the editor —
+    /**
+     * @param int $post_id
+     */
+    public static function invalidate($post_id = 0): void {
+        // Autosaves/revisions fire save_post constantly while someone types in the editor  - 
         // each one used to throw away the whole scan, forcing a 5000-post rebuild on the
         // next dashboard load. Only a real save should invalidate.
         if ($post_id && (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id))) return;
         delete_transient(self::CACHE_KEY);
     }
 
-    public static function drop_post_suggestions($post_id) {
+    /**
+     * @param int $post_id
+     */
+    public static function drop_post_suggestions($post_id): void {
         if (wp_is_post_autosave($post_id) || wp_is_post_revision($post_id)) return;
         delete_post_meta((int) $post_id, '_bps_orphan_suggestions');
     }
@@ -51,15 +57,15 @@ class BPS_Orphan_Detector {
     /**
      * Single writer for the per-orphan suggestion cache. Every producer (cron pass,
      * inline optimizer, Tools bulk wire, REST per-row clicks) must go through this so
-     * the wired count is recorded uniformly — the freshness check keys off it.
+     * the wired count is recorded uniformly - the freshness check keys off it.
      *
      * @param int    $post_id   Orphan post.
-     * @param string $mode      'ai'|'heuristic' — which engine produced the list.
-     * @param array  $sugs      Suggestion rows (may be empty).
+     * @param string $mode      'ai'|'heuristic' - which engine produced the list.
+     * @param array<mixed> $sugs      Suggestion rows (may be empty).
      * @param bool   $attempted Autolink wiring was attempted (toggle was on).
      * @param int    $wired     Links actually wired by ensure_targets this attempt.
      */
-    public static function cache_suggestions($post_id, $mode, array $sugs, $attempted, $wired = 0) {
+    public static function cache_suggestions($post_id, $mode, array $sugs, $attempted, $wired = 0): void {
         // Consecutive-unproductive counter drives the retry backoff in
         // suggestions_fresh(): a permanently-unwireable orphan (every candidate source
         // at its per-source cap) doubles its retry interval each failed attempt until
@@ -89,11 +95,14 @@ class BPS_Orphan_Detector {
 
     /**
      * Is a cached suggestion entry still authoritative for $mode? Productive entries
-     * (found suggestions, and — when wiring was attempted — wired at least one link)
+     * (found suggestions, and - when wiring was attempted - wired at least one link)
      * hold for SUGGESTION_TTL; unproductive ones retry after SUGGESTION_RETRY_TTL,
      * doubling per consecutive failure up to the full TTL (see cache_suggestions).
      * Legacy entries without a 'wired' key count as unwired, which is safe: an orphan
      * that was successfully wired stops being an orphan and never reaches this check.
+     * @param mixed $cached
+     * @param string $mode
+     * @return bool
      */
     public static function suggestions_fresh($cached, $mode) {
         if (!is_array($cached) || ($cached['mode'] ?? '') !== $mode || empty($cached['ts'])) return false;
@@ -109,10 +118,10 @@ class BPS_Orphan_Detector {
     /**
      * Total orphan count. Reads from cache when available; otherwise computes once
      * (which also primes the cache). Use this for displays that show a count without
-     * needing the list itself — avoids the dashboard-vs-tools-page count mismatch where
+     * needing the list itself - avoids the dashboard-vs-tools-page count mismatch where
      * one path counted a sliced list and the other counted the full cached array.
      */
-    public static function count() {
+    public static function count(): int {
         $cached = get_transient(self::CACHE_KEY);
         if (is_array($cached)) return count($cached);
         // Compute (and cache) the full list, then return its size.
@@ -130,7 +139,7 @@ class BPS_Orphan_Detector {
         if (is_array($cached)) return $cached;
 
         global $wpdb;
-        // 1) All published posts/pages — direct query is needed for the bulk scan;
+        // 1) All published posts/pages - direct query is needed for the bulk scan;
         // result is cached in a transient (see CACHE_KEY/CACHE_TTL above). Cap is
         // filterable so larger sites can opt in to scanning more (cost: more memory
         // + a longer first-paint scan; result still ends up in the same cache row).
@@ -145,7 +154,7 @@ class BPS_Orphan_Detector {
         ));
 
         if (!$posts) {
-            // Cache the empty result too — otherwise the dashboard re-runs this scan on
+            // Cache the empty result too - otherwise the dashboard re-runs this scan on
             // every pageview for sites with zero published posts.
             set_transient(self::CACHE_KEY, [], self::CACHE_TTL);
             return [];
@@ -155,7 +164,7 @@ class BPS_Orphan_Detector {
         $home_host = wp_parse_url($home, PHP_URL_HOST);
         $linked = [];
         // url_to_postid() re-parses rewrite rules per call and dominates scan time. Persist
-        // the URL→ID map across scans — hrefs rarely change, so subsequent rebuilds resolve
+        // the URL→ID map across scans - hrefs rarely change, so subsequent rebuilds resolve
         // almost entirely from this cache.
         $url_cache = get_transient('bps_url_postid_map');
         if (!is_array($url_cache)) $url_cache = [];
@@ -182,7 +191,7 @@ class BPS_Orphan_Detector {
                     $url_cache[$clean_url] = $target_id;
                     $url_cache_dirty = true;
                 }
-                // A post linking to itself is not an inbound link — counting it hid
+                // A post linking to itself is not an inbound link - counting it hid
                 // self-linking orphans forever.
                 if ($target_id && $target_id !== (int) $p->ID) $linked[$target_id] = true;
             }
@@ -192,7 +201,7 @@ class BPS_Orphan_Detector {
             set_transient('bps_url_postid_map', $url_cache, DAY_IN_SECONDS);
         }
 
-        // 2.4) Navigation menus count as inbound links — a page in the site's main menu is
+        // 2.4) Navigation menus count as inbound links - a page in the site's main menu is
         // reachable from every page, so flagging it as an orphan was a false positive that
         // made users distrust the whole feature.
         // phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -208,14 +217,14 @@ class BPS_Orphan_Detector {
         }
 
         // 2.5) Auto-link targets count as inbound links too. The "Related:" block is rendered by
-        // BPS_Orphan_Autolink::maybe_append_related on the_content — it never lands in
+        // BPS_Orphan_Autolink::maybe_append_related on the_content - it never lands in
         // wp_posts.post_content, so the href=... regex above misses it. Without merging these
         // IDs in, every successfully auto-linked orphan would keep showing up as an orphan
         // forever and the Optimize → Orphans count would never drop.
         if (class_exists('BPS_Orphan_Autolink') && BPS_Orphan_Autolink::enabled()) {
             $autolink_key = BPS_Orphan_Autolink::META_KEY;
             // Only count targets stored on posts whose type is currently configured as a
-            // source — an autolink meta left over on a page (from before the post-only
+            // source - an autolink meta left over on a page (from before the post-only
             // default) doesn't render anymore, so it shouldn't count as inbound either.
             $source_types = BPS_Orphan_Autolink::source_post_types();
             if (empty($source_types)) $source_types = ['post'];
@@ -265,22 +274,25 @@ class BPS_Orphan_Detector {
 
     /**
      * Public: returns up to $limit orphans. Counts displayed in the UI must come from
-     * count() instead — slicing here would misrepresent the total.
+     * count() instead - slicing here would misrepresent the total.
      *
      * @return array<int, array{id:int,title:string,url:string,date:string}>
+     * @param int $limit
      */
-    public static function find($limit = 200) {
+    public static function find($limit = 200): array {
         return array_slice(self::find_all(), 0, max(1, (int) $limit));
     }
 
     /**
      * Heuristic counterpart to AI link suggestions. For an orphan post, returns up to 5 published
      * posts/pages whose content mentions any of the orphan's significant title words. Ranks by
-     * match count, then recency. Cheap multi-LIKE query — no external calls.
+     * match count, then recency. Cheap multi-LIKE query - no external calls.
      *
      * @return array<int, array{id:int,title:string,url:string,anchor:string,reason:string,matches:int}>
+     * @param mixed $limit
+     * @param int $orphan_id
      */
-    public static function similar_pages($orphan_id, $limit = 5) {
+    public static function similar_pages($orphan_id, $limit = 5): array {
         $orphan = get_post((int) $orphan_id);
         if (!$orphan || $orphan->post_status !== 'publish') return [];
 
@@ -307,7 +319,7 @@ class BPS_Orphan_Detector {
         $where_clause = implode(' OR ', $where_or);
         // scan_limit ceiling raised from 50 → 200 so the SQL surfaces a wider pool of
         // matching candidates. With $limit up to 50 (autolink path), we now scan up to
-        // 250 candidate rows. The cost is small — LIKE '%kw%' is already a non-indexed
+        // 250 candidate rows. The cost is small - LIKE '%kw%' is already a non-indexed
         // scan of the posts table, so the bottleneck is the WHERE clause, not LIMIT.
         // What changes is how many rows survive into PHP-side ranking, giving more
         // diversity for ensure_targets to fall through when popular sources are at cap.
@@ -353,7 +365,7 @@ class BPS_Orphan_Detector {
             $suggestions[] = [
                 'id'      => (int) $row->ID,
                 'title'   => (string) $row->post_title,
-                // Public permalink, matching the AI path's shape — the metabox
+                // Public permalink, matching the AI path's shape - the metabox
                 // "Copy link" feature pastes this URL into post content, so an
                 // edit_post_link here would publish a wp-admin URL to visitors.
                 'url'      => (string) get_permalink($row->ID),
@@ -369,7 +381,7 @@ class BPS_Orphan_Detector {
             ];
         }
 
-        // Primary: more matches first. Tiebreaker: more recent first. usort is not stable —
+        // Primary: more matches first. Tiebreaker: more recent first. usort is not stable  - 
         // without an explicit tiebreaker, equal-match candidates would shuffle between calls.
         usort($suggestions, function ($a, $b) {
             if ($a['matches'] !== $b['matches']) return $b['matches'] - $a['matches'];
@@ -392,8 +404,9 @@ class BPS_Orphan_Detector {
      *
      * @param  array<int> $ids
      * @return array<int, array<int, array{id:int,title:string,url:string,anchor:string,reason:string,matches:int}>>
+     * @param int $per_orphan_limit
      */
-    public static function similar_pages_bulk(array $ids, $per_orphan_limit = 5) {
+    public static function similar_pages_bulk(array $ids, $per_orphan_limit = 5): array {
         $out = [];
         $count = 0;
         foreach ($ids as $id) {
@@ -416,12 +429,14 @@ class BPS_Orphan_Detector {
      *  - if BPS_Orphan_Autolink::enabled(), write the reverse map onto top-N source posts
      *
      * Cache invalidation is suspended during the slice and busted ONCE when the final
-     * batch completes — without that, every add_target inside the loop would trigger a
+     * batch completes - without that, every add_target inside the loop would trigger a
      * full orphan-list rebuild (5000-post scan), turning a fast bulk into minutes of work.
      *
      * @return array{done:int,total:int,processed:int,with_suggestions:int,no_matches:int,newly_wired:int,autolink_on:bool}
+     * @param int $offset
+     * @param int $size
      */
-    public static function wire_step($offset = 0, $size = 25) {
+    public static function wire_step($offset = 0, $size = 25): array {
         $orphans = self::find(5000); // returns up to 5000 from the cached list
         $total = count($orphans);
         $offset = max(0, (int) $offset);
@@ -440,7 +455,7 @@ class BPS_Orphan_Detector {
             // capped server-side at min(200, limit*5) inside similar_pages.
             $pool_limit = $autolink_on ? 50 : 5;
             $sugs = self::similar_pages($id, $pool_limit);
-            $sugs = is_array($sugs) ? array_values($sugs) : [];
+            $sugs = array_values($sugs);
             if (!empty($sugs)) $with++; else $without++;
             $n = 0;
             if ($autolink_on && !empty($sugs)) {

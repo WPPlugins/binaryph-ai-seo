@@ -4,27 +4,65 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Assets {
-    public static function init() {
+    public static function init(): void {
         add_action('admin_enqueue_scripts', [__CLASS__, 'enqueue_admin']);
-        add_action('admin_body_class', [__CLASS__, 'body_class']);
+        add_filter('admin_body_class', [__CLASS__, 'body_class']);
     }
 
+    /** @var array<string, string>|null */
+    private static ?array $manifest = null;
+
+    /**
+     * The file that ships for a source asset path. The release build (tools/build.php) puts
+     * a content hash in every CSS/JS file name and writes includes/asset-manifest.php, so a
+     * changed file always has a new URL and no cache can serve a stale copy. A development
+     * checkout has no manifest and serves the source names.
+     */
+    public static function file(string $rel): string {
+        if (self::$manifest === null) {
+            $m = BINARYPH_AI_SEO_PATH . 'includes/asset-manifest.php';
+            $loaded = is_file($m) ? include $m : [];
+            self::$manifest = is_array($loaded) ? $loaded : [];
+        }
+        return self::$manifest[$rel] ?? $rel;
+    }
+
+    public static function url(string $rel): string {
+        return BINARYPH_AI_SEO_URL . self::file($rel);
+    }
+
+    public static function exists(string $rel): bool {
+        return file_exists(BINARYPH_AI_SEO_PATH . self::file($rel));
+    }
+
+    /**
+     * Version argument for wp_enqueue_*: null (no query string) when the file name already
+     * carries its content hash, else the file's mtime for development checkouts.
+     *
+     * @param string $file
+     * @return int|string|null
+     */
     public static function v($file) {
-        $path = BINARYPH_AI_SEO_PATH . ltrim($file, '/');
-        return file_exists($path) ? filemtime($path) : BINARYPH_AI_SEO_VERSION;
+        $rel = ltrim($file, '/');
+        if (self::file($rel) !== $rel) return null;
+        $path = BINARYPH_AI_SEO_PATH . $rel;
+        return file_exists($path) ? (int) filemtime($path) : BINARYPH_AI_SEO_VERSION;
     }
 
-    public static function enqueue_admin($hook) {
+    /**
+     * @param string $hook
+     */
+    public static function enqueue_admin($hook): void {
         $screen = function_exists('get_current_screen') ? get_current_screen() : null;
         $on_plugin_page = $screen && (strpos($screen->id, 'binaryph-seo') !== false || strpos($screen->id, 'binaryph-ai-seo') !== false);
         $on_post_edit  = in_array($hook, ['post.php', 'post-new.php'], true);
 
         if (!$on_plugin_page && !$on_post_edit) return;
 
-        wp_enqueue_style('bps-tokens', BINARYPH_AI_SEO_URL . 'assets/css/tokens.css', [], self::v('assets/css/tokens.css'));
-        wp_enqueue_style('bps-core', BINARYPH_AI_SEO_URL . 'assets/css/core.css', ['bps-tokens'], self::v('assets/css/core.css'));
+        wp_enqueue_style('bps-tokens', self::url('assets/css/tokens.css'), [], self::v('assets/css/tokens.css'));
+        wp_enqueue_style('bps-core', self::url('assets/css/core.css'), ['bps-tokens'], self::v('assets/css/core.css'));
 
-        wp_enqueue_script('bps-core', BINARYPH_AI_SEO_URL . 'assets/js/core.js', ['wp-api-fetch'], self::v('assets/js/core.js'), true);
+        wp_enqueue_script('bps-core', self::url('assets/js/core.js'), ['wp-api-fetch'], self::v('assets/js/core.js'), true);
         wp_localize_script('bps-core', 'bpsCore', [
             'rest_url'  => esc_url_raw(rest_url('bps/v1/')),
             'nonce'     => wp_create_nonce('wp_rest'),
@@ -58,7 +96,7 @@ class BPS_Assets {
                 'add_api_key' => __('Add an API key', 'binaryph-ai-seo'),
                 'add_localbusiness_locations' => __('Add LocalBusiness locations', 'binaryph-ai-seo'),
                 'add_tracking_codes' => __('Add Search Console / Bing / GA4 codes', 'binaryph-ai-seo'),
-                'ai_off_kept_skips' => __('AI switched off — features you set to Skip stay skipped.', 'binaryph-ai-seo'),
+                'ai_off_kept_skips' => __('AI switched off: features you set to Skip stay skipped.', 'binaryph-ai-seo'),
                 'all_caught_up_body' => __('No matching content found. Try a different filter.', 'binaryph-ai-seo'),
                 'all_caught_up_title' => __('You are all caught up', 'binaryph-ai-seo'),
                 'all_set' => __('You\'re all set 🎉', 'binaryph-ai-seo'),
@@ -66,17 +104,17 @@ class BPS_Assets {
                 'applied_defaults' => __('We applied the best defaults for your site.', 'binaryph-ai-seo'),
                 'apply' => __('Apply', 'binaryph-ai-seo'),
                 'auto_daily_ai' => __('Daily automation (using your AI key)', 'binaryph-ai-seo'),
-                'auto_daily_heuristic' => __('Daily automation (heuristic mode now — add a key to upgrade to AI)', 'binaryph-ai-seo'),
+                'auto_daily_heuristic' => __('Daily automation (heuristic mode now: add a key to upgrade to AI)', 'binaryph-ai-seo'),
                 'auto_llms' => __('<code>/llms.txt</code> for AI crawlers · attachment redirects · noindex on date/search archives', 'binaryph-ai-seo'),
                 'auto_schema' => __('Article, Breadcrumb, Organization, FAQ, HowTo, Product, Recipe, Event, Course &amp; Job Posting schema', 'binaryph-ai-seo'),
                 'auto_sitemap' => __('XML sitemap, robots.txt, OpenGraph &amp; Twitter cards', 'binaryph-ai-seo'),
                 'autolink_off' => __('Auto-link off.', 'binaryph-ai-seo'),
-                'autolink_on' => __('Auto-link on — the daily automation will wire orphan pages up.', 'binaryph-ai-seo'),
+                'autolink_on' => __('Auto-link on: the daily automation will wire orphan pages up.', 'binaryph-ai-seo'),
                 'basics_covered' => __('Your content already has the basics covered.', 'binaryph-ai-seo'),
                 'bulk_already_running' => __('A bulk action is already running', 'binaryph-ai-seo'),
                 'bulk_failed_suffix' => __(' (%n% failed)', 'binaryph-ai-seo'),
                 /* translators: %done%: number of rows completed before stopping; %total%: total rows selected. Keep both tokens as-is. */
-                'bulk_stopped' => __('Stopped — %done% / %total% done', 'binaryph-ai-seo'),
+                'bulk_stopped' => __('Stopped: %done% / %total% done', 'binaryph-ai-seo'),
                 'cancelled' => __('Cancelled', 'binaryph-ai-seo'),
                 'close' => __('Close', 'binaryph-ai-seo'),
                 'could_not_resume' => __('Could not resume', 'binaryph-ai-seo'),
@@ -116,7 +154,7 @@ class BPS_Assets {
                 'dry_run' => __('dry-run', 'binaryph-ai-seo'),
                 'clear_log' => __('Clear log', 'binaryph-ai-seo'),
                 'clear_log_title' => __('Clear audit log', 'binaryph-ai-seo'),
-                'clear_log_body' => __('Delete audit entries permanently? AI usage statistics are kept — only the change log is cleared.', 'binaryph-ai-seo'),
+                'clear_log_body' => __('Delete audit entries permanently? AI usage statistics are kept: only the change log is cleared.', 'binaryph-ai-seo'),
                 'clear_log_scope' => __('What to delete', 'binaryph-ai-seo'),
                 'clear_all' => __('Everything', 'binaryph-ai-seo'),
                 'clear_30' => __('Entries older than 30 days', 'binaryph-ai-seo'),
@@ -124,8 +162,8 @@ class BPS_Assets {
                 /* translators: %d: number of deleted audit entries */
                 'cleared_n' => __('%d entries deleted.', 'binaryph-ai-seo'),
                 /* translators: %d: number of deleted audit entries; %r: number still remaining */
-                'cleared_partial' => __('%d entries deleted — %r remain. Run Clear log again to continue.', 'binaryph-ai-seo'),
-                // Redirects page (redirects.js — extracted from the old inline script)
+                'cleared_partial' => __('%d entries deleted: %r remain. Run Clear log again to continue.', 'binaryph-ai-seo'),
+                // Redirects page (redirects.js - extracted from the old inline script)
                 'computing_suggestions' => __('Computing suggestions…', 'binaryph-ai-seo'),
                 'no_unresolved_404s' => __('No unresolved 404s.', 'binaryph-ai-seo'),
                 'suggestions_failed' => __('Could not compute suggestions', 'binaryph-ai-seo'),
@@ -136,8 +174,8 @@ class BPS_Assets {
                 'type_label' => __('Type:', 'binaryph-ai-seo'),
                 'code_301' => __('301 permanent', 'binaryph-ai-seo'),
                 'code_302' => __('302 temporary', 'binaryph-ai-seo'),
-                'review_legend' => __('≥85% pre-checked  ·  60–74% needs review (unchecked)  ·  ⚠ low confidence', 'binaryph-ai-seo'),
-                'nothing_selected' => __('Nothing selected — pick at least one row or click Cancel.', 'binaryph-ai-seo'),
+                'review_legend' => __('≥85% pre-checked  ·  60-74% needs review (unchecked)  ·  ⚠ low confidence', 'binaryph-ai-seo'),
+                'nothing_selected' => __('Nothing selected: pick at least one row or click Cancel.', 'binaryph-ai-seo'),
                 'apply_failed' => __('Apply failed', 'binaryph-ai-seo'),
                 'clean_noise_title' => __('Clear bot-scan noise from the 404 log?', 'binaryph-ai-seo'),
                 'clean_noise_body' => __('This deletes 404 entries whose URL matches a known attack / scanner pattern (/.env, /wp-config.bak, /xmlrpc.php, etc.). Real 404s from missing pages are not touched.', 'binaryph-ai-seo'),
@@ -153,8 +191,8 @@ class BPS_Assets {
                 'bulk_failed' => __('Bulk action failed', 'binaryph-ai-seo'),
                 'delete_redirects_body' => __('This cannot be undone. Visitors hitting these source URLs will get a 404 again.', 'binaryph-ai-seo'),
                 'delete_label' => __('Delete', 'binaryph-ai-seo'),
-                'active_click_pause' => __('Active — click to pause', 'binaryph-ai-seo'),
-                'paused_click_activate' => __('Paused — click to activate', 'binaryph-ai-seo'),
+                'active_click_pause' => __('Active: click to pause', 'binaryph-ai-seo'),
+                'paused_click_activate' => __('Paused: click to activate', 'binaryph-ai-seo'),
                 'activated' => __('Activated', 'binaryph-ai-seo'),
                 'deactivated' => __('Deactivated', 'binaryph-ai-seo'),
                 'update_failed' => __('Could not update', 'binaryph-ai-seo'),
@@ -178,19 +216,19 @@ class BPS_Assets {
                 'no_provider_body' => __('You picked AI mode but no provider is configured, so this row was filled with the heuristic instead. Add a provider to use AI.', 'binaryph-ai-seo'),
                 'no_provider_title' => __('Add an AI provider for AI mode', 'binaryph-ai-seo'),
                 // AI & Search tab (settings.js)
-                'pick_model' => __('— pick from the list —', 'binaryph-ai-seo'),
+                'pick_model' => __('Pick from the list', 'binaryph-ai-seo'),
                 'free_group' => __('Free', 'binaryph-ai-seo'),
                 'paid_group' => __('Paid / metered', 'binaryph-ai-seo'),
                 'free_suffix' => __('(free)', 'binaryph-ai-seo'),
-                'no_models' => __('No models returned — check the API key.', 'binaryph-ai-seo'),
-                'models_loaded' => __('models loaded — free ones first.', 'binaryph-ai-seo'),
+                'no_models' => __('No models returned: check the API key.', 'binaryph-ai-seo'),
+                'models_loaded' => __('models loaded: free ones first.', 'binaryph-ai-seo'),
                 'no_agents' => __('No agents found on this Mistral account.', 'binaryph-ai-seo'),
                 'agents_loaded' => __('agents loaded.', 'binaryph-ai-seo'),
                 'results_in' => __('results in', 'binaryph-ai-seo'),
                 'fetch_failed' => __('Fetch failed', 'binaryph-ai-seo'),
                 'test_failed' => __('Test failed', 'binaryph-ai-seo'),
                 'no_title' => __('(no title)', 'binaryph-ai-seo'),
-                'nothing_now' => __('Nothing to fix now — mode still applies to new content.', 'binaryph-ai-seo'),
+                'nothing_now' => __('Nothing to fix now: mode still applies to new content.', 'binaryph-ai-seo'),
                 'off' => __('Off', 'binaryph-ai-seo'),
                 'ok' => __('OK', 'binaryph-ai-seo'),
                 'on' => __('On', 'binaryph-ai-seo'),
@@ -215,8 +253,8 @@ class BPS_Assets {
                 'reset_defaults_title' => __('Reset to defaults?', 'binaryph-ai-seo'),
                 'reset_failed' => __('Reset failed', 'binaryph-ai-seo'),
                 'resumed' => __('Resumed', 'binaryph-ai-seo'),
-                'retrying' => __('Connection hiccup — retrying…', 'binaryph-ai-seo'),
-                'run_capped' => __('This run hit the per-run cap — click Optimize again to keep going.', 'binaryph-ai-seo'),
+                'retrying' => __('Connection hiccup: retrying…', 'binaryph-ai-seo'),
+                'run_capped' => __('This run hit the per-run cap: click Optimize again to keep going.', 'binaryph-ai-seo'),
                 'run_errors' => __('Errors:', 'binaryph-ai-seo'),
                 'run_logs_copied' => __('404 log entries copied:', 'binaryph-ai-seo'),
                 'run_meta_copied' => __('SEO fields copied:', 'binaryph-ai-seo'),
@@ -233,7 +271,7 @@ class BPS_Assets {
                 'scan_noindex_flags' => __('Hide-from-Google flags:', 'binaryph-ai-seo'),
                 'scan_primary_categories' => __('Primary categories:', 'binaryph-ai-seo'),
                 'scan_redirects' => __('Redirects:', 'binaryph-ai-seo'),
-                'scan_schema_headsup' => __('Heads-up — not migrated:', 'binaryph-ai-seo'),
+                'scan_schema_headsup' => __('Heads-up, not migrated:', 'binaryph-ai-seo'),
                 'scan_schema_note' => __('These per-post schema customizations stay in the source plugin\'s data; you will need to re-enter them in the BinaryPH metabox after switching to Standalone, or leave the source plugin active in Defer mode.', 'binaryph-ai-seo'),
                 'scan_seo_fields' => __('SEO fields:', 'binaryph-ai-seo'),
                 'scan_snippet' => __('snippet', 'binaryph-ai-seo'),
@@ -248,14 +286,14 @@ class BPS_Assets {
                 'stop' => __('Stop', 'binaryph-ai-seo'),
                 'stopping' => __('Stopping…', 'binaryph-ai-seo'),
                 /* translators: %s: name of the detected third-party SEO plugin (Yoast, Rank Math, AIOSEO) */
-                'third_party_notice' => __('We noticed <strong>%s</strong> is active — we will work alongside it.', 'binaryph-ai-seo'),
+                'third_party_notice' => __('We noticed <strong>%s</strong> is active: we will work alongside it.', 'binaryph-ai-seo'),
                 'tweak_link_rules' => __('Tweak link rules', 'binaryph-ai-seo'),
                 'working' => __('Working…', 'binaryph-ai-seo'),
             ],
         ]);
 
         // Page-specific. Resolve by URL ?page= slug rather than $screen->id, because WordPress
-        // derives the submenu screen-ID prefix from sanitize_title( $menu_title ) — renaming the
+        // derives the submenu screen-ID prefix from sanitize_title( $menu_title ) - renaming the
         // menu label silently breaks any page_map keyed on the old screen_id.
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only asset routing.
         $page_slug = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
@@ -275,30 +313,33 @@ class BPS_Assets {
         if ($page) {
             $css = "assets/css/pages/{$page}.css";
             $js  = "assets/js/pages/{$page}.js";
-            if (file_exists(BINARYPH_AI_SEO_PATH . $css)) {
-                wp_enqueue_style("bps-{$page}", BINARYPH_AI_SEO_URL . $css, ['bps-core'], self::v($css));
+            if (self::exists($css)) {
+                wp_enqueue_style("bps-{$page}", self::url($css), ['bps-core'], self::v($css));
             }
-            if (file_exists(BINARYPH_AI_SEO_PATH . $js)) {
-                wp_enqueue_script("bps-{$page}", BINARYPH_AI_SEO_URL . $js, ['bps-core'], self::v($js), true);
+            if (self::exists($js)) {
+                wp_enqueue_script("bps-{$page}", self::url($js), ['bps-core'], self::v($js), true);
             }
         }
 
         if ($on_post_edit) {
             $css = 'assets/css/pages/metabox.css';
             $js  = 'assets/js/pages/metabox.js';
-            // Same existence guard as the page assets above — the CSS file ships
+            // Same existence guard as the page assets above - the CSS file ships
             // only when the metabox needs styles beyond core.css; enqueueing it
             // blindly produced a 404 stylesheet request on every post edit.
-            if (file_exists(BINARYPH_AI_SEO_PATH . $css)) {
-                wp_enqueue_style('bps-metabox', BINARYPH_AI_SEO_URL . $css, ['bps-core'], self::v($css));
+            if (self::exists($css)) {
+                wp_enqueue_style('bps-metabox', self::url($css), ['bps-core'], self::v($css));
             }
-            if (file_exists(BINARYPH_AI_SEO_PATH . $js)) {
-                wp_enqueue_script('bps-metabox', BINARYPH_AI_SEO_URL . $js, ['bps-core'], self::v($js), true);
+            if (self::exists($js)) {
+                wp_enqueue_script('bps-metabox', self::url($js), ['bps-core'], self::v($js), true);
             }
         }
     }
 
-    public static function body_class($classes) {
+    /**
+     * @param mixed $classes
+     */
+    public static function body_class($classes): string {
         $classes .= ' bps-admin';
         return $classes;
     }

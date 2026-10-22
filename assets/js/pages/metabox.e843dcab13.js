@@ -2,17 +2,17 @@
     'use strict';
     if (!window.BPS) return;
 
-    var box = document.querySelector('.bps-metabox');
+    var box = /** @type {HTMLElement} */ (document.querySelector('.bps-metabox'));
     if (!box) return;
 
     var postId = box.dataset.postId;
-    var titleInput = document.getElementById('bps_seo_title');
-    var descInput = document.getElementById('bps_meta_desc');
+    var titleInput = /** @type {HTMLInputElement} */ (document.getElementById('bps_seo_title'));
+    var descInput = /** @type {HTMLInputElement} */ (document.getElementById('bps_meta_desc'));
     var serpTitle = document.getElementById('bps-serp-title');
     var serpDesc = document.getElementById('bps-serp-desc');
 
     // Block editor: the post title lives in the core/editor store, not in a #title
-    // input. Gate on the body class — selecting core/editor on a classic screen where
+    // input. Gate on the body class - selecting core/editor on a classic screen where
     // the store isn't registered logs errors in recent WP.
     function blockEditor() {
         return !!(document.body && document.body.classList.contains('block-editor-page')
@@ -27,7 +27,7 @@
                 if (typeof t === 'string') return t;
             }
         }
-        var el = document.getElementById('title');
+        var el = /** @type {HTMLInputElement} */ (document.getElementById('title'));
         return el ? el.value : '';
     }
 
@@ -44,21 +44,21 @@
             if (t !== lastTitle) { lastTitle = t; updateSerp(); }
         });
     } else if (document.getElementById('title')) {
-        document.getElementById('title').addEventListener('input', updateSerp);
+        /** @type {HTMLElement} */ (document.getElementById('title')).addEventListener('input', updateSerp);
     }
 
     if (titleInput) {
         titleInput.addEventListener('input', updateSerp);
-        BPS.bindCounter(titleInput, document.getElementById('bps_seo_title_count'), 30, 60);
+        BPS.bindCounter(titleInput, /** @type {HTMLElement} */ (document.getElementById('bps_seo_title_count')), 30, 60);
     }
     if (descInput) {
         descInput.addEventListener('input', updateSerp);
-        BPS.bindCounter(descInput, document.getElementById('bps_meta_desc_count'), 120, 160);
+        BPS.bindCounter(descInput, /** @type {HTMLElement} */ (document.getElementById('bps_meta_desc_count')), 120, 160);
     }
     updateSerp();
 
     box.addEventListener('click', function (e) {
-        var btn = e.target.closest('.bps-regen');
+        var btn = /** @type {HTMLElement} */ /** @type {HTMLInputElement} */ ((/** @type {HTMLElement} */ (e.target)).closest('.bps-regen'));
         if (!btn) return;
         var field = btn.dataset.field;
         var origText = btn.textContent;
@@ -80,15 +80,15 @@
                     return;
                 }
                 if (!r.ok) { BPS.toast('No suggestion produced', 'warning'); return; }
-                var input = box.querySelector('[name="bps_' + field + '"]');
+                var input = /** @type {HTMLInputElement} */ (box.querySelector('[name="bps_' + field + '"]'));
                 if (input) {
                     input.value = r.value;
                     input.dispatchEvent(new Event('input', { bubbles: true }));
                 }
                 if (r.fallback) {
-                    BPS.toast('AI was unavailable — used the built-in heuristic instead', 'info', 5000);
+                    BPS.toast('AI was unavailable: used the built-in heuristic instead', 'info', 5000);
                 } else if (r.downgraded) {
-                    BPS.toast('No AI provider configured — used the built-in heuristic', 'info', 5000);
+                    BPS.toast('No AI provider configured: used the built-in heuristic', 'info', 5000);
                 } else {
                     BPS.toast('Suggestion ready', 'success');
                 }
@@ -101,12 +101,20 @@
             });
     });
 
+    /**
+     * @param {unknown} s
+     */
     function escHtml(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; });
+        return String(s == null ? '' : s).replace(/[&<>"']/g, function (/** @type {string} */ c) { return /** @type {Record<string, string>} */ ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; });
     }
 
     // ---- AI helper buttons ----
     var aiResult = document.getElementById('bps-ai-result');
+    /**
+     * @param {HTMLButtonElement} btn
+     * @param {boolean} busy
+     * @param {string | undefined} [busyText]
+     */
     function aiBusy(btn, busy, busyText) {
         btn.disabled = !!busy;
         if (busy) {
@@ -118,10 +126,19 @@
             if (btn.dataset.origText) { btn.textContent = btn.dataset.origText; delete btn.dataset.origText; }
         }
     }
+    /**
+     * @param {string} html
+     */
     function showAi(html) { if (aiResult) aiResult.innerHTML = html; }
+    /**
+     * @param {string} label
+     */
     function aiThinking(label) {
         showAi('<span class="bps-loading-dots"><span></span><span></span><span></span></span> &nbsp;<span class="bps-card-meta">' + escHtml(label) + '</span>');
     }
+    /**
+     * @param {{ message: any; code: any; data: { settings_url: any; }; }} err
+     */
     function handleAiError(err) {
         var msg = (err && err.message) || 'AI call failed';
         var code = err && err.code;
@@ -143,7 +160,7 @@
 
     box.addEventListener('click', function (e) {
         // Generate FAQs
-        var faqBtn = e.target.closest('.bps-ai-faq');
+        var faqBtn = /** @type {HTMLButtonElement} */ (/** @type {HTMLElement} */ (e.target).closest('.bps-ai-faq'));
         if (faqBtn) {
             aiBusy(faqBtn, true, 'Asking AI'); aiThinking('Asking AI for FAQs based on this post\'s content…');
             BPS.rest('/ai/faq/' + faqBtn.dataset.id, { method: 'POST', data: { mode: (window.bpsCore && window.bpsCore.opt_mode) || 'heuristic' } }).then(function (r) {
@@ -151,7 +168,7 @@
                 if (!list.length) { showAi('<em>AI did not return any FAQs. Make sure the post has substantive content.</em>'); return; }
                 var listEl = document.getElementById('bps-faq-list');
                 if (listEl) listEl.innerHTML = '';
-                list.forEach(function (f) {
+                list.forEach(function (/** @type {{ q: any; a: any; }} */ f) {
                     var row = document.createElement('div');
                     row.className = 'bps-faq-row';
                     row.style.cssText = 'border:1px solid var(--bps-border);border-radius:8px;padding:10px;margin-bottom:8px';
@@ -169,27 +186,27 @@
         }
 
         // Slug
-        var slugBtn = e.target.closest('.bps-ai-slug');
+        var slugBtn = /** @type {HTMLButtonElement} */ (/** @type {HTMLElement} */ (e.target).closest('.bps-ai-slug'));
         if (slugBtn) {
             aiBusy(slugBtn, true, 'Asking AI'); aiThinking('Asking AI for a better slug…');
             BPS.rest('/ai/slug/' + slugBtn.dataset.id, { method: 'POST', data: { mode: (window.bpsCore && window.bpsCore.opt_mode) || 'heuristic' } }).then(function (r) {
                 var slug = (r && r.slug) || '';
                 if (!slug) { showAi('<em>AI returned no slug.</em>'); return; }
                 // Block editor: the slug is post state in core/editor (there is no
-                // post_name input) — editPost marks it dirty and the next save persists it.
+                // post_name input) - editPost marks it dirty and the next save persists it.
                 var useStore = blockEditor() && typeof wp.data.dispatch === 'function';
-                var slugInput = useStore ? null : (document.getElementById('post_name') || document.querySelector('input[name="post_name"]'));
+                var slugInput = /** @type {HTMLInputElement} */ (useStore ? null : (document.getElementById('post_name') || document.querySelector('input[name="post_name"]')));
                 var html = '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
                            '<span>Suggested slug:</span> <code>' + escHtml(slug) + '</code>';
                 if (useStore || slugInput) html += '<button type="button" class="bps-btn bps-btn-primary" id="bps-apply-slug">Use it</button>';
-                else html += '<span class="bps-card-meta">— open the Slug panel (Screen Options) to apply it</span>';
+                else html += '<span class="bps-card-meta">(open the Slug panel in Screen Options to apply it)</span>';
                 html += '</div>';
                 showAi(html);
                 var apply = document.getElementById('bps-apply-slug');
                 if (apply) apply.addEventListener('click', function () {
                     if (useStore) {
                         wp.data.dispatch('core/editor').editPost({ slug: slug });
-                        BPS.toast('Slug updated — save the post to apply it', 'success');
+                        BPS.toast('Slug updated: save the post to apply it', 'success');
                     } else if (slugInput) {
                         slugInput.value = slug;
                         BPS.toast('Slug updated', 'success');
@@ -200,7 +217,7 @@
         }
 
         // Readability
-        var rBtn = e.target.closest('.bps-ai-readability');
+        var rBtn = /** @type {HTMLButtonElement} */ (/** @type {HTMLElement} */ (e.target).closest('.bps-ai-readability'));
         if (rBtn) {
             aiBusy(rBtn, true, 'Scoring'); aiThinking('Scoring readability and gathering tips…');
             BPS.rest('/ai/readability/' + rBtn.dataset.id, { method: 'POST', data: { mode: (window.bpsCore && window.bpsCore.opt_mode) || 'heuristic' } }).then(function (r) {
@@ -215,7 +232,7 @@
                   '</div>';
                 if (r.tips && r.tips.length) {
                     html += '<ul style="margin:10px 0 0">';
-                    r.tips.forEach(function (t) { html += '<li>' + escHtml(t) + '</li>'; });
+                    r.tips.forEach(function (/** @type {any} */ t) { html += '<li>' + escHtml(t) + '</li>'; });
                     html += '</ul>';
                 }
                 showAi(html);
@@ -223,11 +240,11 @@
             return;
         }
 
-        // Internal links — each suggestion gets a "Copy link HTML" button that puts
+        // Internal links - each suggestion gets a "Copy link HTML" button that puts
         // <a href="URL">anchor</a> on the clipboard. Editor-agnostic apply path: works for
-        // Gutenberg, Classic Editor, page builders, anything — the user pastes wherever
+        // Gutenberg, Classic Editor, page builders, anything - the user pastes wherever
         // they want the link to live in the post body.
-        var iBtn = e.target.closest('.bps-ai-internal');
+        var iBtn = /** @type {HTMLButtonElement} */ (/** @type {HTMLElement} */ (e.target).closest('.bps-ai-internal'));
         if (iBtn) {
             aiBusy(iBtn, true, 'Searching'); aiThinking('Searching your content for relevant links…');
             BPS.rest('/ai/internal-links/' + iBtn.dataset.id, { method: 'POST', data: { mode: (window.bpsCore && window.bpsCore.opt_mode) || 'heuristic' } }).then(function (r) {
@@ -236,11 +253,11 @@
                 var html = '<strong>Suggested links to add:</strong>'
                     + '<p class="bps-card-meta" style="margin:4px 0 6px">Click <strong>Copy link</strong> on a row, then paste into the post body where the anchor text fits naturally.</p>'
                     + '<ul class="bps-ai-internal-list" style="list-style:none;padding-left:0;margin:6px 0 0">';
-                sugs.forEach(function (s, idx) {
+                sugs.forEach(function (/** @type {{ url: any; title: any; anchor: any; reason: any; }} */ s, /** @type {any} */ idx) {
                     html += '<li style="display:flex;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--bps-border);border-radius:6px;margin-bottom:4px">'
                         +     '<div style="flex:1;min-width:0;line-height:1.45">'
                         +       '<a href="' + escHtml(s.url) + '" target="_blank">' + escHtml(s.title) + '</a>'
-                        +       ' — anchor <code>' + escHtml(s.anchor) + '</code>'
+                        +       ', anchor <code>' + escHtml(s.anchor) + '</code>'
                         +       ' <span class="bps-card-meta">(' + escHtml(s.reason) + ')</span>'
                         +     '</div>'
                         +     '<button type="button" class="bps-btn bps-ai-internal-copy" '
@@ -255,17 +272,17 @@
         }
 
         // Copy-link buttons (delegated inside the AI result container).
-        var copyBtn = e.target.closest('.bps-ai-internal-copy');
+        var copyBtn = /** @type {HTMLElement} */ (/** @type {HTMLElement} */ (e.target).closest('.bps-ai-internal-copy'));
         if (copyBtn) {
             var url = copyBtn.dataset.url || '';
             var anchor = copyBtn.dataset.anchor || url;
             var snippet = '<a href="' + url + '">' + anchor + '</a>';
-            var done = function (ok) {
+            var done = function (/** @type {boolean} */ ok) {
                 var orig = copyBtn.dataset.origText || copyBtn.textContent;
                 copyBtn.dataset.origText = orig;
                 copyBtn.textContent = ok ? '✓ Copied' : '✗ Copy failed';
-                if (ok) BPS.toast('Link HTML copied — paste into the post body', 'success');
-                else BPS.toast('Could not copy — your browser blocked clipboard access', 'error');
+                if (ok) BPS.toast('Link HTML copied: paste into the post body', 'success');
+                else BPS.toast('Could not copy: your browser blocked clipboard access', 'error');
                 setTimeout(function () { copyBtn.textContent = orig; }, 1800);
             };
             if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -287,8 +304,8 @@
 
     // ---- Live JSON-LD validation ----
     (function () {
-        var ta = document.getElementById('bps_custom_jsonld');
-        var badge = document.getElementById('bps-jsonld-badge');
+        var ta = /** @type {HTMLInputElement} */ (document.getElementById('bps_custom_jsonld'));
+        var badge = /** @type {HTMLElement} */ (document.getElementById('bps-jsonld-badge'));
         if (!ta || !badge) return;
         function validate() {
             var v = (ta.value || '').trim();
@@ -303,7 +320,7 @@
 
     // FAQ add/remove
     document.addEventListener('click', function (e) {
-        if (e.target.id === 'bps-faq-add') {
+        if (/** @type {HTMLElement} */ (e.target).id === 'bps-faq-add') {
             var listEl = document.getElementById('bps-faq-list');
             if (!listEl) return;
             var row = document.createElement('div');
@@ -314,9 +331,9 @@
                             '<button type="button" class="bps-btn bps-faq-remove" style="margin-top:6px">Remove</button>';
             listEl.appendChild(row);
         }
-        if (e.target.classList.contains('bps-faq-remove')) {
-            var row = e.target.closest('.bps-faq-row');
-            if (row) row.remove();
+        if (/** @type {HTMLElement} */ (e.target).classList.contains('bps-faq-remove')) {
+            var faqRow = /** @type {HTMLElement} */ (e.target).closest('.bps-faq-row');
+            if (faqRow) faqRow.remove();
         }
     });
 })();

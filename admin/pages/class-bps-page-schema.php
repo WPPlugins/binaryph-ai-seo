@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Page_Schema {
-    public static function render() {
+    public static function render(): void {
         if (!BPS_Capabilities::user_can()) wp_die(esc_html__('Insufficient permissions.', 'binaryph-ai-seo'));
         ?>
         <div class="wrap bps-page">
@@ -30,7 +30,7 @@ class BPS_Page_Schema {
                     <div class="bps-card">
                         <h2><?php esc_html_e('Organization', 'binaryph-ai-seo'); ?></h2>
                         <p class="bps-card-meta"><?php esc_html_e('Tells Google your business name, logo, contact info.', 'binaryph-ai-seo'); ?></p>
-                        <p><strong><?php echo esc_html(get_option('bps_org_name', '—')); ?></strong></p>
+                        <p><strong><?php echo esc_html(get_option('bps_org_name', '-')); ?></strong></p>
                         <a class="bps-btn" href="<?php echo esc_url(admin_url('admin.php?page=binaryph-seo-settings&tab=general')); ?>"><?php esc_html_e('Edit organization info', 'binaryph-ai-seo'); ?></a>
                     </div>
                 </div>
