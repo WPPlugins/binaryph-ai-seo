@@ -243,6 +243,7 @@ class BPS_Page_Tools {
     /* -------- llms.txt preview -------- */
     private static function tab_llms(): void {
         BPS_Admin_UI::help_card('tools_llms', __('llms.txt: for AI crawlers', 'binaryph-ai-seo'), __('A markdown index of your site for LLM crawlers. Available at <code>/llms.txt</code> when enabled in Settings → Schema. Below is a live preview.', 'binaryph-ai-seo'));
+        echo wp_kses_post(BPS_LLMS_Txt::static_file_notice());
         $url = home_url('/llms.txt');
         $enabled = get_option('bps_llms_txt_enabled', '1') === '1';
         $md = BPS_LLMS_Txt::build_markdown();

@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, llms.txt
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.1.0
+Stable tag: 3.1.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -124,6 +124,14 @@ No. "AI search & assistants only" blocks crawlers that collect training data (GP
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 3.1.1 =
+Cleaner indexing reports, correct canonicals for block-theme post lists.
+
+* New: feeds (the site feed, each post's comment feed, category and tag feeds) send X-Robots-Tag: noindex, follow, so they stop piling up under "Crawled - currently not indexed" in Search Console. Feed readers are unaffected. Skipped when another plugin already set robots rules for the feed; turn it off with the bps_noindex_feeds filter.
+* Fix: on block themes, a Query Loop that paginates on its own (for example a "latest posts" grid with ?query-3-page=2) now keeps its page number in the canonical and og:url. Before, page 2 and later pointed back to page 1 although they list different posts. Loops that follow the main pagination are unchanged.
+* Fix: when a static llms.txt in the site root is served instead of ours (for example by Hostinger's LLM Optimization or another plugin), the plugin no longer adds a second link to it and says so under Settings and Tools.
+* Tested: every "Force SEO data target" choice and coexistence mode against Yoast SEO 28.7, Rank Math 1.0.280 and All in One SEO 5.0.3: one set of SEO tags per page, and values written through BinaryPH show up in whichever plugin renders the page.
 
 = 3.1.0 =
 Honest scoring, cleaner schema and hidden API keys.
@@ -396,6 +404,9 @@ Install-and-forget release: a full audit of the four dashboard features (missing
 * WooCommerce, Yoast, and Rank Math optimization.
 
 == Upgrade Notice ==
+
+= 3.1.1 =
+Feeds are marked noindex, block-theme post lists keep correct canonicals on page 2 and later, and a host-provided llms.txt is detected.
 
 = 3.1.0 =
 The SEO Health Score now counts only what it can measure, so your score may change after updating. Also: API key show/hide toggles, schema checks for custom JSON-LD, and sitemap and alt-text fixes.

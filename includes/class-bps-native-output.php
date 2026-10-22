@@ -17,6 +17,82 @@ class BPS_Native_Output {
         add_filter('document_title_parts', [__CLASS__, 'filter_title']);
         add_filter('pre_get_document_title', [__CLASS__, 'pre_title'], 9);
         add_filter('wp_robots', [__CLASS__, 'robots'], 20);
+        add_filter('query_loop_block_query_vars', [__CLASS__, 'note_query_loop'], 10, 2);
+        add_action('template_redirect', [__CLASS__, 'feed_noindex']);
+    }
+
+    /**
+     * Feeds (the site feed, every post's comment feed, term feeds) are for feed readers, not
+     * search results: without a robots signal they pile up as "Crawled - currently not indexed"
+     * or duplicates. noindex keeps them out of the index; follow and feed readers are unaffected.
+     */
+    public static function feed_noindex(): void {
+        if (!is_feed() || headers_sent() || !self::active()) return;
+        if (!apply_filters('bps_noindex_feeds', true)) return;
+        // Another plugin already set robots rules for this feed: leave its header alone.
+        foreach (headers_list() as $h) {
+            if (stripos($h, 'x-robots-tag:') === 0) return;
+        }
+        header('X-Robots-Tag: noindex, follow', false);
+    }
+
+    /** @var array<string, true> Page parameters of Query Loops that paginate their own query. */
+    private static array $own_query_pages = [];
+
+    /**
+     * WordPress calls this filter only for a Query Loop that runs its own query (not one that
+     * inherits the main query), so it tells us which ?query-N-page= parameters really change
+     * the list. In block themes the whole template renders before wp_head, in time for the
+     * canonical.
+     *
+     * @param array<mixed> $query
+     * @param mixed $block
+     * @return array<mixed>
+     */
+    public static function note_query_loop($query, $block) {
+        $id = ($block instanceof WP_Block && isset($block->context['queryId'])) ? 'query-' . $block->context['queryId'] . '-page' : 'query-page';
+        self::$own_query_pages[$id] = true;
+        return $query;
+    }
+
+    /**
+     * Classic themes render the post content after wp_head: read its Query Loop blocks instead.
+     *
+     * @param array<mixed> $blocks
+     */
+    private static function note_content_query_loops(array $blocks): void {
+        foreach ($blocks as $b) {
+            if (!is_array($b)) continue;
+            if (($b['blockName'] ?? '') === 'core/query') {
+                // No query attribute means the block default, which inherits; a stored query
+                // object without "inherit" runs its own query (as core renders it).
+                $q = $b['attrs']['query'] ?? null;
+                $inherits = !is_array($q) || !empty($q['inherit']);
+                if (!$inherits) {
+                    $id = isset($b['attrs']['queryId']) ? 'query-' . (int) $b['attrs']['queryId'] . '-page' : 'query-page';
+                    self::$own_query_pages[$id] = true;
+                }
+            }
+            if (!empty($b['innerBlocks']) && is_array($b['innerBlocks'])) self::note_content_query_loops($b['innerBlocks']);
+        }
+    }
+
+    /**
+     * Keeps the page number of a Query Loop that paginates on its own: page 2 of that list
+     * shows different posts, so it is its own page, not a copy of page 1. The parameter of a
+     * loop that follows the main query changes nothing and stays out of the canonical.
+     */
+    public static function with_query_loop_page(string $url): string {
+        if (is_singular()) {
+            $post = get_queried_object();
+            if ($post instanceof WP_Post && has_block('core/query', $post)) self::note_content_query_loops(parse_blocks($post->post_content));
+        }
+        foreach (array_keys(self::$own_query_pages) as $key) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only pagination parameter.
+            $n = isset($_GET[$key]) ? absint(wp_unslash($_GET[$key])) : 0;
+            if ($n > 1) $url = add_query_arg($key, $n, $url);
+        }
+        return $url;
     }
 
     /**
@@ -273,6 +349,7 @@ class BPS_Native_Output {
                 ? trailingslashit($url) . user_trailingslashit((string) $page, 'single_paged')
                 : add_query_arg('page', $page, $url);
         }
+        $url = self::with_query_loop_page((string) $url);
         $title = self::seo_title($post) ?: html_entity_decode(get_the_title($post->ID), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $img = self::share_image($post);
 
@@ -305,7 +382,7 @@ class BPS_Native_Output {
         if ($desc === '') $desc = get_bloginfo('description');
         if ($title === '') $title = get_bloginfo('name');
         if (!$url) $url = home_url('/');
-        $url = self::paged_url($url, self::current_page());
+        $url = self::with_query_loop_page((string) self::paged_url($url, self::current_page()));
 
         echo "\n<!-- BinaryPH AI SEO -->\n";
         if ($desc) echo '<meta name="description" content="' . esc_attr($desc) . '">' . "\n";
@@ -333,7 +410,7 @@ class BPS_Native_Output {
             $title = $obj->labels->name;
             $desc  = self::trim_text($obj->description, 155);
         }
-        $url = self::paged_url($base, self::current_page());
+        $url = self::with_query_loop_page((string) self::paged_url($base, self::current_page()));
         echo "\n<!-- BinaryPH AI SEO -->\n";
         if ($desc) echo '<meta name="description" content="' . esc_attr($desc) . '">' . "\n";
         echo '<link rel="canonical" href="' . esc_url($url) . '">' . "\n";

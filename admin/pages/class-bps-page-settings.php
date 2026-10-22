@@ -1184,6 +1184,7 @@ class BPS_Page_Settings {
                 __('Serve /llms.txt for AI crawlers', 'binaryph-ai-seo'),
                 __('A Markdown guide to your site at /llms.txt (llmstxt.org) listing your key pages, posts and topics with short descriptions. Noindexed and password-protected content is left out. Google Search ignores this file and it does not affect rankings; some AI agents and coding tools read it. Harmless either way.', 'binaryph-ai-seo')
             ); ?>
+            <?php echo wp_kses_post(BPS_LLMS_Txt::static_file_notice()); ?>
         </div>
         <div class="bps-form-row">
             <label for="bps_llms_txt_intro"><?php esc_html_e('Intro paragraph', 'binaryph-ai-seo'); ?></label>

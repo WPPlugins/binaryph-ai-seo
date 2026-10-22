@@ -157,7 +157,7 @@ class BPS_Term_SEO {
         if ($can === '') {
             // Self-referencing, page-aware canonical (page 2 canonicalises to page 2, not page 1).
             $link = get_term_link($term);
-            if (!is_wp_error($link)) $can = BPS_Native_Output::paged_url($link, max(1, (int) get_query_var('paged')));
+            if (!is_wp_error($link)) $can = BPS_Native_Output::with_query_loop_page((string) BPS_Native_Output::paged_url($link, max(1, (int) get_query_var('paged'))));
         }
         $title = (string) get_term_meta($term->term_id, self::META_TITLE, true);
         if ($title === '') $title = $term->name;

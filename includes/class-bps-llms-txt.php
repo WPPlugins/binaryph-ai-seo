@@ -27,7 +27,38 @@ class BPS_LLMS_Txt {
     }
 
     public static function head_link(): void {
-        if (is_front_page()) echo '<link rel="describedby" type="text/markdown" href="' . esc_url(home_url('/llms.txt')) . '">' . "\n";
+        // A static llms.txt (a host feature or another plugin) is what the server answers with;
+        // pointing at it a second time would only duplicate that tool's own link.
+        if (is_front_page() && self::static_file() === '') echo '<link rel="describedby" type="text/markdown" href="' . esc_url(home_url('/llms.txt')) . '">' . "\n";
+    }
+
+    /**
+     * Path of an llms.txt file in the site root, or ''. The web server serves such a file
+     * before WordPress runs, so it replaces ours (Hostinger's LLM Optimization writes one).
+     */
+    public static function static_file(): string {
+        static $found = null;
+        if ($found !== null) return $found;
+        $roots = [ABSPATH];
+        $doc = isset($_SERVER['DOCUMENT_ROOT']) ? sanitize_text_field(wp_unslash($_SERVER['DOCUMENT_ROOT'])) : '';
+        if ($doc !== '') $roots[] = trailingslashit($doc) . ltrim((string) wp_parse_url(home_url('/'), PHP_URL_PATH), '/');
+        $found = '';
+        foreach ($roots as $root) {
+            $file = trailingslashit($root) . 'llms.txt';
+            if (is_file($file)) {
+                $found = $file;
+                break;
+            }
+        }
+        return $found;
+    }
+
+    /** Admin notice markup for when a static llms.txt replaces ours ('' when none). */
+    public static function static_file_notice(): string {
+        if (self::static_file() === '') return '';
+        return '<p class="description bps-llms-static" style="color:var(--bps-warning)">'
+            . esc_html__('A file named llms.txt in your site\'s root folder is served instead of this one. It is usually created by your host (for example Hostinger\'s LLM Optimization) or another plugin. While that file exists, this plugin\'s llms.txt and its link in your pages stay off; remove the file or switch off the tool that creates it to use this one.', 'binaryph-ai-seo')
+            . '</p>';
     }
 
     public static function maybe_serve(): void {
