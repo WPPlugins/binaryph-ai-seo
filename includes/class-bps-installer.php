@@ -4,7 +4,7 @@ if (!defined('ABSPATH')) exit;
 // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals -- BPS_/bps_/binaryph_ai_seo are intentional plugin prefixes; sniffer does not auto-detect them.
 
 class BPS_Installer {
-    const DB_VERSION = '3.0.0';
+    const DB_VERSION = '3.1.2';
     const DB_VERSION_OPTION = 'bps_db_version';
 
     public static function activate(): void {
@@ -236,6 +236,7 @@ class BPS_Installer {
             completion_tokens INT UNSIGNED NOT NULL DEFAULT 0,
             est_cost_cents DECIMAL(10,4) NOT NULL DEFAULT 0,
             success TINYINT(1) NOT NULL DEFAULT 1,
+            error VARCHAR(191) NULL,
             created_at DATETIME NOT NULL,
             PRIMARY KEY  (id),
             KEY created_at (created_at)

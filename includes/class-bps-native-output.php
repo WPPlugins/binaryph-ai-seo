@@ -96,6 +96,98 @@ class BPS_Native_Output {
     }
 
     /**
+     * True when the address being served is not the queried post's own address: a forum topic,
+     * a member profile or any other screen that another plugin draws inside a host page (forum,
+     * community and membership plugins route their own URLs to one WordPress page). The host
+     * page's title, description, canonical and schema describe a different page there, and a
+     * canonical to the host tells search engines that every such URL is a copy of it. On these
+     * views we print nothing and leave the head to WordPress and the plugin that owns the screen.
+     *
+     * WordPress's own variations of a post's address still count as the post itself: page
+     * numbers, comment pages, feeds and registered endpoints (/amp/, account tabs).
+     */
+    public static function is_virtual_view(): bool {
+        if (!is_singular()) return false;
+        $post = get_queried_object();
+        if (!$post instanceof WP_Post) return false;
+        return (bool) apply_filters('bps_is_virtual_view', self::request_leaves_permalink($post), $post);
+    }
+
+    /**
+     * Compares the path WordPress matched against its rewrite rules with the post's permalink.
+     * Only pretty permalinks can route a foreign path to a post; without a matched rule the
+     * answer is always "own address".
+     *
+     * @param WP_Post $post
+     */
+    private static function request_leaves_permalink($post): bool {
+        global $wp, $wp_rewrite;
+        if (!$wp instanceof WP || !$wp_rewrite instanceof WP_Rewrite) return false;
+        if (empty($wp->did_permalink) || !$wp_rewrite->using_permalinks()) return false;
+        $request = trim(rawurldecode((string) $wp->request), '/');
+        if ($request === '') return false;
+        $permalink = get_permalink($post);
+        if (!$permalink) return false;
+
+        // The permalink both as a full path and relative to the home path: WordPress strips the
+        // home path (and "index.php/") from the request, but a language or proxy layer can leave
+        // its prefix in. Either form matching means the request is this post.
+        $full = trim(rawurldecode((string) wp_parse_url($permalink, PHP_URL_PATH)), '/');
+        $home = trim(rawurldecode((string) wp_parse_url(home_url('/'), PHP_URL_PATH)), '/');
+        $rel  = $full;
+        if ($home !== '') {
+            if (strcasecmp($rel, $home) === 0) $rel = '';
+            elseif (stripos($rel, $home . '/') === 0) $rel = substr($rel, strlen($home) + 1);
+        }
+        $index = (string) $wp_rewrite->index;
+        if ($index !== '') {
+            if ($rel === $index) $rel = '';
+            elseif (strpos($rel, $index . '/') === 0) $rel = substr($rel, strlen($index) + 1);
+        }
+
+        foreach (array_unique([$rel, $full]) as $own) {
+            if ($own === '') {
+                // Static front page: only WordPress's own suffixes (/page/2/) are still the page.
+                if (self::is_core_suffix($request)) return false;
+                continue;
+            }
+            if (strcasecmp($request, $own) === 0) return false;
+            if (stripos($request, $own . '/') === 0 && self::is_core_suffix(substr($request, strlen($own) + 1))) return false;
+            // A prefix in front of the post's own path (a language folder): still this post.
+            if (strlen($request) > strlen($own) && strcasecmp(substr($request, -strlen($own) - 1), '/' . $own) === 0) return false;
+        }
+        return true;
+    }
+
+    /**
+     * What WordPress itself appends to a post's address: /2/, /page/2/, /comment-page-2/,
+     * /feed/, /embed/, /trackback/ and any endpoint registered with add_rewrite_endpoint().
+     */
+    private static function is_core_suffix(string $extra): bool {
+        global $wp_rewrite;
+        $pag  = preg_quote((string) $wp_rewrite->pagination_base, '#');
+        $cpag = preg_quote((string) $wp_rewrite->comments_pagination_base, '#');
+        if (preg_match('#^(?:\d+|' . $pag . '/\d+|' . $cpag . '-\d+|feed(?:/[a-z0-9_-]+)?|embed|trackback)$#i', $extra)) return true;
+        foreach ((array) $wp_rewrite->endpoints as $endpoint) {
+            $name = isset($endpoint[1]) ? (string) $endpoint[1] : '';
+            if ($name !== '' && ($extra === $name || strpos($extra, $name . '/') === 0)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Taxonomies the owner keeps out of search (Settings → Links): their term archives are
+     * noindex and left out of the sitemap.
+     *
+     * @return list<string>
+     */
+    public static function noindex_taxonomies(): array {
+        $stored = get_option('bps_noindex_taxonomies', []);
+        if (!is_array($stored)) return [];
+        return array_values(array_unique(array_filter(array_map('sanitize_key', array_map('strval', $stored)))));
+    }
+
+    /**
      * @return bool
      */
     public static function active() {
@@ -150,6 +242,10 @@ class BPS_Native_Output {
         if (is_date()   && get_option('bps_noindex_date',   '1') === '1') return true;
         if (is_search() && get_option('bps_noindex_search', '1') === '1') return true;
         if (is_paged()  && get_option('bps_noindex_paged',  '0') === '1') return true;
+        if (is_category() || is_tag() || is_tax()) {
+            $term = get_queried_object();
+            if ($term instanceof WP_Term && in_array($term->taxonomy, self::noindex_taxonomies(), true)) return true;
+        }
         return false;
     }
 
@@ -312,6 +408,8 @@ class BPS_Native_Output {
 
     public static function output(): void {
         if (!self::active()) return;
+        // Another plugin's screen inside a host page (forum topic, member profile): not ours.
+        if (self::is_virtual_view()) return;
 
         // We emit our own canonical on every page type we handle. Core's rel_canonical()
         // (wp_head @ 10, singular only) would otherwise print a second, possibly
@@ -458,7 +556,7 @@ class BPS_Native_Output {
      * @return mixed
      */
     public static function filter_title($parts) {
-        if (!self::active() || !is_singular()) return $parts;
+        if (!self::active() || !is_singular() || self::is_virtual_view()) return $parts;
         $custom = self::seo_title(get_queried_object());
         if ($custom) $parts['title'] = $custom;
         return $parts;
@@ -469,7 +567,7 @@ class BPS_Native_Output {
      * @return mixed
      */
     public static function pre_title($title) {
-        if (!self::active() || !is_singular()) return $title;
+        if (!self::active() || !is_singular() || self::is_virtual_view()) return $title;
         $custom = self::seo_title(get_queried_object());
         if ($custom) {
             // An imported template that already carries the site name stands alone.

@@ -26,6 +26,8 @@ class BPS_Schema_Extra {
         $post_id = get_queried_object_id();
         if (!$post_id) return;
         if (!class_exists('BPS_Schema') || !BPS_Schema::should_emit()) return;
+        // A forum topic or member profile drawn inside this page is not the page itself.
+        if (BPS_Native_Output::is_virtual_view()) return;
 
         $blocks = [];
         if (self::on('faq')) self::push($blocks, self::faq($post_id));

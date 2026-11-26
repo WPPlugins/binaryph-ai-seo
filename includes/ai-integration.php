@@ -505,17 +505,6 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []): ar
         }
     }
 
-    // Recompute after the gate - its model-list fetch may have consumed budget.
-    $timeout = 30;
-    if ($deadline > 0) {
-        $remaining = $deadline - time();
-        if ($remaining <= 3) {
-            bps_ai_note_deadline_skip($ai_platform);
-            return [];
-        }
-        $timeout = min(30, max(5, $remaining));
-    }
-
     // ---- Search decoration ----
     $search_query = trim((string) ($opts['search_query'] ?? ''));
     $search_mode = ($search_query !== '' && class_exists('BPS_AI_Router')) ? BPS_AI_Router::search_mode($ai_platform) : '';
@@ -525,6 +514,19 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []): ar
         if (!empty($results)) {
             $prompt = BPS_Search::format_for_prompt($results, $search_query) . $prompt;
         }
+    }
+
+    // Recompute after the gate and the search - the model-list fetch and an external
+    // search are network calls too (a search agent can take 10s+). Working the timeout
+    // out before them let the attempt run past the caller's deadline.
+    $timeout = 30;
+    if ($deadline > 0) {
+        $remaining = $deadline - time();
+        if ($remaining <= 3) {
+            bps_ai_note_deadline_skip($ai_platform);
+            return [];
+        }
+        $timeout = min(30, max(5, $remaining));
     }
 
     $endpoint = $def['endpoint'];
@@ -618,6 +620,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []): ar
     }
 
     bps_ai_note_dispatch();
+    $sent_at = microtime(true);
     $response = wp_remote_post($endpoint, [
         'headers' => $headers,
         'body'    => $body,
@@ -629,8 +632,18 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []): ar
         if (defined('WP_DEBUG') && WP_DEBUG) {
             error_log("[binaryph-ai-seo] {$ai_platform} request failed: $msg"); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
         }
+        // The caller's deadline cut this attempt short (under the normal 30s) and it then
+        // ran out of time: the run's time budget ended, the provider did not fail. Booking
+        // it as a provider failure put healthy but slow providers on cooldown every night.
+        if ($timeout < 30 && (microtime(true) - $sent_at) >= $timeout - 1) {
+            /* translators: %d: seconds the AI provider was given to answer */
+            $msg = sprintf(__('no answer in the %ds left of the run time budget', 'binaryph-ai-seo'), $timeout);
+            bps_ai_note_error($ai_platform, $msg);
+            bps_log_ai_call($ai_platform, $model, 0, 0, 0, false, $msg);
+            return [];
+        }
         bps_ai_note_error($ai_platform, $msg);
-        bps_log_ai_call($ai_platform, $model, 0, 0, 0, false);
+        bps_log_ai_call($ai_platform, $model, 0, 0, 0, false, $msg);
         if (class_exists('BPS_AI_Router')) BPS_AI_Router::record_failure($ai_platform);
         return [];
     }
@@ -672,7 +685,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []): ar
             $msg = sprintf(__('%1$s error: %2$s', 'binaryph-ai-seo'), $ai_platform, $msg);
         }
         bps_ai_note_error($ai_platform, $msg);
-        bps_log_ai_call($ai_platform, $model, 0, 0, 0, false);
+        bps_log_ai_call($ai_platform, $model, 0, 0, 0, false, "HTTP $code: $msg");
         if (class_exists('BPS_AI_Router')) {
             // 429s carry Retry-After; honoring it makes the cooldown match the
             // provider's own back-off expectation instead of a blind default.
@@ -773,7 +786,7 @@ function binaryph_ai_seo_execute_api_call($prompt, $ai_platform, $opts = []): ar
         } else {
             bps_ai_note_error($ai_platform, __('unparseable response', 'binaryph-ai-seo'));
         }
-        bps_log_ai_call($ai_platform, $model, $prompt_tokens, $completion_tokens, 0, false);
+        bps_log_ai_call($ai_platform, $model, $prompt_tokens, $completion_tokens, 0, false, bps_ai_last_call_errors()[(string) $ai_platform] ?? '');
         if (class_exists('BPS_AI_Router')) BPS_AI_Router::record_failure($ai_platform);
         return [];
     }
@@ -915,15 +928,15 @@ function bps_estimate_cost($provider, $model, $prompt_tokens, $completion_tokens
  * @param mixed $provider
  * @param mixed $pt
  * @param bool $success
+ * @param string $error Why a failed call failed (shown on the Audit Log page).
  */
-function bps_log_ai_call($provider, $model, $pt, $ct, $cents, $success): void {
+function bps_log_ai_call($provider, $model, $pt, $ct, $cents, $success, $error = ''): void {
     // Cost-accounting MUST persist regardless of the audit-log toggle: `bps_within_budget`
     // sums this same table to enforce the monthly cap. Earlier versions short-circuited
     // here when audit-log was off, which silently turned off the budget gate.
     global $wpdb;
     $table = $wpdb->prefix . 'bps_ai_calls';
-    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-    $wpdb->insert($table, [
+    $row = [
         'provider' => $provider,
         'model' => (string) $model,
         'prompt_tokens' => (int) $pt,
@@ -931,5 +944,28 @@ function bps_log_ai_call($provider, $model, $pt, $ct, $cents, $success): void {
         'est_cost_cents' => (float) $cents,
         'success' => $success ? 1 : 0,
         'created_at' => current_time('mysql'),
-    ]);
+    ];
+    // The error column arrives with the 3.1.2 table upgrade. Until that upgrade has run on
+    // this site, naming the column would fail the whole insert, and the budget gate above
+    // would stop seeing spend.
+    if (!$success && (string) $error !== '' && version_compare((string) get_option('bps_db_version', '0'), '3.1.2', '>=')) {
+        $row['error'] = bps_ai_error_for_log($error);
+    }
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+    $wpdb->insert($table, $row);
+}
+
+/**
+ * A failure reason as it is stored: one line, at most 190 characters, with anything that
+ * looks like a key or token removed (providers sometimes echo part of the key back).
+ * @param mixed $error
+ */
+function bps_ai_error_for_log($error): string {
+    $text = (string) preg_replace('/\s+/', ' ', wp_strip_all_tags((string) $error));
+    // A long unbroken run of letters and digits (24+, with at least one digit) is a key or
+    // token. Hyphens end a run on purpose: model ids such as
+    // "deepseek-r1-0528-qwen3-8b" are long too, and the reason must keep them readable.
+    $text = (string) preg_replace('/(?=[A-Za-z0-9_]*\d)[A-Za-z0-9_]{24,}/', '[hidden]', $text);
+    $text = trim($text);
+    return function_exists('mb_substr') ? mb_substr($text, 0, 190) : substr($text, 0, 190);
 }

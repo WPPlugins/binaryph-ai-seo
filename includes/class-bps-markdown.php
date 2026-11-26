@@ -60,7 +60,7 @@ class BPS_Markdown {
     }
 
     public static function head_link(): void {
-        if (!is_singular()) return;
+        if (!is_singular() || BPS_Native_Output::is_virtual_view()) return;
         $url = self::url_for(get_queried_object());
         if ($url) echo '<link rel="alternate" type="text/markdown" href="' . esc_url($url) . '">' . "\n";
     }
@@ -72,7 +72,7 @@ class BPS_Markdown {
      * negotiation on Accept: page caches that ignore Vary would hand Markdown to browsers.
      */
     public static function link_header(): void {
-        if (!is_singular() || headers_sent()) return;
+        if (!is_singular() || headers_sent() || BPS_Native_Output::is_virtual_view()) return;
         $url = self::url_for(get_queried_object());
         if ($url) header('Link: <' . esc_url_raw($url) . '>; rel="alternate"; type="text/markdown"', false);
     }
@@ -82,7 +82,8 @@ class BPS_Markdown {
         $format = isset($_GET['bps_format']) ? sanitize_key(wp_unslash($_GET['bps_format'])) : '';
         $post = null;
         if ($format === 'md') {
-            $post = is_singular() ? get_queried_object() : null;
+            // Not on another plugin's screen inside a host page: that URL is not this post.
+            $post = is_singular() && !BPS_Native_Output::is_virtual_view() ? get_queried_object() : null;
         } else {
             $uri  = isset($_SERVER['REQUEST_URI']) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])) : '';
             $path = (string) wp_parse_url($uri, PHP_URL_PATH);
@@ -150,7 +151,8 @@ class BPS_Markdown {
         foreach (get_object_taxonomies($post->post_type, 'objects') as $tax) {
             if (!$tax->public) continue;
             $names = wp_get_post_terms($post->ID, $tax->name, ['fields' => 'names']);
-            if (!is_wp_error($names)) $terms = array_merge($terms, $names);
+            // Term names are stored with HTML entities; Markdown front matter is plain text.
+            if (!is_wp_error($names)) $terms = array_merge($terms, array_map(['BPS_Schema', 'plain'], $names));
         }
 
         $out = "---\n";

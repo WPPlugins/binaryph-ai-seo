@@ -4,7 +4,7 @@ Tags: seo, ai, schema, sitemap, llms.txt
 Requires at least: 6.5
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 3.1.1
+Stable tag: 3.1.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -124,6 +124,20 @@ No. "AI search & assistants only" blocks crawlers that collect training data (GP
 Yes. Every change is recorded in the Audit Log with old and new values.
 
 == Changelog ==
+
+= 3.1.2 =
+See why an AI call failed, stop retrying providers that cannot work, and cleaner tags on forum, home and term pages.
+
+* New: the Audit Log page lists recent failed AI calls with the provider, the model and the reason the provider gave (for example "insufficient balance" or "rate limit exceeded"). Reasons are recorded from this version on; anything that looks like a key is hidden.
+* New: Settings → Links can hide a whole group of term pages (for example all tags) from search engines and leave it out of the sitemap. Off by default; hiding a single term in its own SEO box still works.
+* Change: "Failure rate" on the Audit Log page is now labelled "Failed attempts". It counts single attempts at single providers, including the ones a later provider in your list rescued.
+* Fix: a provider that fails again and again (no credit, no allowance, wrong key) now waits longer after each failure, up to two days, before it gets a first try again. Before, it was tried first again every night. It is still used as a last resort, one success clears the wait, and saving Settings → AI & Search gives every provider a fresh start.
+* Fix: when the scheduled run was nearly out of time and a provider could not answer in the few seconds left, that provider was marked as failing and pushed back. It is now logged as "run time budget" and the provider keeps its place.
+* Fix: the time a web search takes before an AI call now counts toward the run's time budget, so a slow search can no longer push a call past it.
+* Fix: on sites where a forum, community or membership plugin shows its own screens inside a WordPress page (wpForo, for example), every topic and member profile carried that page's title, description, structured data and a canonical link pointing back to it, which told search engines they were all copies of one page. BinaryPH now prints its tags only on the page's own address and leaves those screens to the plugin that draws them. Page numbers, comment pages and registered endpoints still count as the page itself. Developers: the bps_is_virtual_view filter overrides the detection.
+* Fix: the homepage's breadcrumb data read "Home > Home". A static front page no longer gets a breadcrumb.
+* Fix: a site title, tagline, category or tag containing "&" or a quote appeared as an HTML entity code instead of the character in structured data and in Markdown copies.
+* Fix: an author picture address without "https:" (some avatar plugins return one) is now a full URL in structured data.
 
 = 3.1.1 =
 Cleaner indexing reports, correct canonicals for block-theme post lists.
@@ -404,6 +418,9 @@ Install-and-forget release: a full audit of the four dashboard features (missing
 * WooCommerce, Yoast, and Rank Math optimization.
 
 == Upgrade Notice ==
+
+= 3.1.2 =
+The Audit Log page shows why AI calls failed, failing providers are tried less often, forum and member pages no longer inherit their host page's tags, and whole tag groups can be hidden from search.
 
 = 3.1.1 =
 Feeds are marked noindex, block-theme post lists keep correct canonicals on page 2 and later, and a host-provided llms.txt is detected.

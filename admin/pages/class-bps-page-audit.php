@@ -13,6 +13,7 @@ class BPS_Page_Audit {
         $total = BPS_Audit_Logger::count();
         $usage = self::ai_usage_summary();
         $providers = self::provider_breakdown();
+        $failures = self::recent_failures();
         $can_clear = current_user_can('manage_options');
         ?>
         <div class="wrap bps-page">
@@ -41,7 +42,7 @@ class BPS_Page_Audit {
                 <div class="bps-col-3">
                     <div class="bps-stat" data-state="<?php echo $usage['fail_rate'] > 0.2 ? 'warn' : 'ok'; ?>">
                         <div class="bps-stat-value"><?php echo esc_html(number_format($usage['fail_rate'] * 100, 1)); ?>%</div>
-                        <div class="bps-stat-label"><?php esc_html_e('Failure rate (30 days)', 'binaryph-ai-seo'); ?></div>
+                        <div class="bps-stat-label"><?php esc_html_e('Failed attempts (30 days)', 'binaryph-ai-seo'); ?></div>
                     </div>
                 </div>
             </div>
@@ -56,7 +57,7 @@ class BPS_Page_Audit {
                                 <th><?php esc_html_e('Provider', 'binaryph-ai-seo'); ?></th>
                                 <th><?php esc_html_e('Calls', 'binaryph-ai-seo'); ?></th>
                                 <th><?php esc_html_e('Est. cost', 'binaryph-ai-seo'); ?></th>
-                                <th><?php esc_html_e('Failure rate', 'binaryph-ai-seo'); ?></th>
+                                <th><?php esc_html_e('Failed attempts', 'binaryph-ai-seo'); ?></th>
                                 <th><?php esc_html_e('Last used', 'binaryph-ai-seo'); ?></th>
                             </tr>
                             </thead>
@@ -69,6 +70,35 @@ class BPS_Page_Audit {
                                     <td>$<?php echo esc_html(number_format((float) $p->cost / 100, 2)); ?></td>
                                     <td><span class="bps-pill" data-state="<?php echo $rate > 0.2 ? 'failed' : 'saved'; ?>"><?php echo esc_html(number_format($rate * 100, 1)); ?>%</span></td>
                                     <td><span title="<?php echo esc_attr($p->last_used); ?>"><?php echo esc_html(human_time_diff(strtotime($p->last_used), (int) current_time('timestamp'))); ?></span></td>
+                                </tr>
+                            <?php endforeach; ?>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            <?php endif; ?>
+
+            <?php if (!empty($failures)): ?>
+                <div class="bps-card" style="margin-bottom:24px">
+                    <h2><?php esc_html_e('Recent failed AI calls', 'binaryph-ai-seo'); ?></h2>
+                    <p class="bps-card-meta"><?php esc_html_e('Each row is one attempt at one provider. When an attempt fails the next provider in your list takes over, so a failed attempt does not mean the content was left empty. A provider that fails every time (no credit, no allowance, wrong key) is best switched off or fixed in Settings → AI & Search.', 'binaryph-ai-seo'); ?></p>
+                    <div class="bps-table-wrap">
+                        <table class="bps-table" id="bps-ai-failures">
+                            <thead>
+                            <tr>
+                                <th style="width:110px"><?php esc_html_e('When', 'binaryph-ai-seo'); ?></th>
+                                <th><?php esc_html_e('Provider', 'binaryph-ai-seo'); ?></th>
+                                <th><?php esc_html_e('Model', 'binaryph-ai-seo'); ?></th>
+                                <th><?php esc_html_e('Reason', 'binaryph-ai-seo'); ?></th>
+                            </tr>
+                            </thead>
+                            <tbody>
+                            <?php foreach ($failures as $f): ?>
+                                <tr>
+                                    <td><span title="<?php echo esc_attr($f->created_at); ?>"><?php echo esc_html(human_time_diff(strtotime($f->created_at), (int) current_time('timestamp'))); ?></span></td>
+                                    <td><span class="bps-pill"><?php echo esc_html(class_exists('BPS_Providers') ? BPS_Providers::label($f->provider) : $f->provider); ?></span></td>
+                                    <td><?php echo esc_html($f->model); ?></td>
+                                    <td><?php echo esc_html((string) ($f->error ?? '') !== '' ? $f->error : __('Not recorded (the call was made before version 3.1.2)', 'binaryph-ai-seo')); ?></td>
                                 </tr>
                             <?php endforeach; ?>
                             </tbody>
@@ -144,6 +174,22 @@ class BPS_Page_Audit {
             <?php endif; ?>
         </div>
         <?php
+    }
+
+    /**
+     * The latest failed provider attempts, newest first, with the reason each one gave.
+     * @return array<mixed>
+     */
+    private static function recent_failures(): array {
+        global $wpdb;
+        // The error column arrives with the 3.1.2 table upgrade; do not name it before then.
+        if (version_compare((string) get_option('bps_db_version', '0'), '3.1.2', '<')) return [];
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        return (array) $wpdb->get_results($wpdb->prepare(
+            'SELECT provider, model, error, created_at FROM %i WHERE success = 0 ORDER BY id DESC LIMIT %d',
+            $wpdb->prefix . 'bps_ai_calls',
+            25
+        ));
     }
 
     /**

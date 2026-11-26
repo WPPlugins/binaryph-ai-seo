@@ -353,6 +353,11 @@ class BPS_Page_Settings {
             self::save_checkbox('bps_noindex_date');
             self::save_checkbox('bps_noindex_search');
             self::save_checkbox('bps_noindex_paged');
+            // One switch per public taxonomy, posted as bps_noindex_taxonomies[<name>]=1; only
+            // names WordPress knows are stored.
+            $posted = isset($_POST['bps_noindex_taxonomies']) ? array_map('sanitize_key', (array) wp_unslash($_POST['bps_noindex_taxonomies'])) : [];
+            $hidden = array_map('sanitize_key', array_map('strval', array_keys(array_filter($posted))));
+            update_option('bps_noindex_taxonomies', array_values(array_intersect(self::archive_taxonomies(), $hidden)));
             // strip_category_base needs a rewrite-flush to take effect. Deferred to the next
             // request's init: the rules for the NEW value are only registered there (this
             // handler runs on admin_init with the old value's hooks already in place).
@@ -1302,5 +1307,36 @@ class BPS_Page_Settings {
             BPS_Admin_UI::feature_card($f[0], $f[1], $f[2], $f[3], get_option($f[3], $f[4]) === '1');
         }
         echo '</div>';
+
+        $taxes = self::archive_taxonomies();
+        if ($taxes) {
+            $hidden = BPS_Native_Output::noindex_taxonomies();
+            echo '<h3 style="margin-top:32px">' . esc_html__('Category, tag and other term pages', 'binaryph-ai-seo') . '</h3>';
+            echo '<p class="description" style="max-width:720px">' . esc_html__('Tick a group to hide all of its pages from search engines and leave them out of the sitemap. Useful for tags when most tag pages list only one or two posts. To hide a single term instead, use the SEO box on that term\'s edit screen.', 'binaryph-ai-seo') . '</p>';
+            echo '<div class="bps-feature-grid" id="bps_noindex_taxonomies">';
+            foreach ($taxes as $tax) {
+                $obj = get_taxonomy($tax);
+                if (!$obj) continue;
+                BPS_Admin_UI::feature_card(
+                    '🏷️',
+                    /* translators: %s: taxonomy name, for example "Tags" or "Product categories". */
+                    sprintf(__('Noindex %s', 'binaryph-ai-seo'), $obj->labels->name),
+                    /* translators: %s: taxonomy name, for example "Tags" or "Product categories". */
+                    sprintf(__('Hide every page under "%s" from search engines and the sitemap.', 'binaryph-ai-seo'), $obj->labels->name),
+                    'bps_noindex_taxonomies[' . $tax . ']',
+                    in_array($tax, $hidden, true)
+                );
+            }
+            echo '</div>';
+        }
+    }
+
+    /**
+     * Public taxonomies with their own archive pages, the ones a site can keep out of search.
+     *
+     * @return list<string>
+     */
+    private static function archive_taxonomies(): array {
+        return array_values(array_diff(get_taxonomies(['public' => true, 'rewrite' => true], 'names'), ['post_format']));
     }
 }

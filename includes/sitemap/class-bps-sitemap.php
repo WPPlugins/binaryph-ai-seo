@@ -176,6 +176,9 @@ class BPS_Sitemap {
      */
     public static function taxonomies(): array {
         $taxes = array_values(array_diff(get_taxonomies(['public' => true, 'rewrite' => true], 'names'), ['post_format']));
+        // A taxonomy the owner keeps out of search (Settings → Links) has no place in a sitemap:
+        // listing a noindex URL sends crawlers two opposite signals.
+        $taxes = array_values(array_diff($taxes, BPS_Native_Output::noindex_taxonomies()));
         $taxes = array_filter((array) apply_filters('bps_sitemap_taxonomies', $taxes), function ($t) {
             // The URL scheme routes on [a-z0-9_-]; anything else could never be fetched.
             return taxonomy_exists($t) && preg_match('/^[a-z0-9_-]+$/', $t);
@@ -460,6 +463,9 @@ XSL;
 }
 
 add_action('update_option_bps_sitemap_enabled', ['BPS_Sitemap', 'flush_rules']);
+// Hiding or showing a whole taxonomy changes which term sitemaps the index lists.
+add_action('add_option_bps_noindex_taxonomies', ['BPS_Sitemap', 'bust_cache']);
+add_action('update_option_bps_noindex_taxonomies', ['BPS_Sitemap', 'bust_cache']);
 
 // Publish/delete invalidates the cached index (autosaves/revisions must not thrash it).
 add_action('save_post', function ($post_id) {

@@ -42,6 +42,7 @@ class BPS_Settings_IO {
             'bps_external_nofollow', 'bps_external_newtab', 'bps_redirect_attachments',
             'bps_capitalize_titles', 'bps_strip_category_base',
             'bps_noindex_author', 'bps_noindex_date', 'bps_noindex_search', 'bps_noindex_paged',
+            'bps_noindex_taxonomies',
             // Schema toggles
             'bps_schema_faq_enabled', 'bps_schema_howto_enabled', 'bps_schema_product_enabled',
             'bps_schema_recipe_enabled', 'bps_schema_event_enabled', 'bps_schema_course_enabled',
@@ -137,7 +138,7 @@ class BPS_Settings_IO {
      * a malformed type that would break feature toggles or admin UI.
      * @param (int|string) $key
      * @param mixed $value
-     * @return array<string, int|list<array<string, bool|string>>|string>|int|string|null
+     * @return array<string, int|list<array<string, bool|string>>|string>|list<string>|int|string|null
      */
     private static function sanitize_imported_value($key, $value) {
         // Boolean-style toggles stored as '1' or '0' strings.
@@ -212,6 +213,18 @@ class BPS_Settings_IO {
                 'engines'  => $rows,
                 'results'  => max(1, min(10, (int) ($value['results'] ?? 5))),
             ];
+        }
+        // Taxonomies kept out of search: a list of taxonomy names. Names this site does not have
+        // are kept (the plugin that registers them may be activated later) but only as plain keys.
+        if ($key === 'bps_noindex_taxonomies') {
+            if (!is_array($value)) return null;
+            $names = [];
+            foreach ($value as $name) {
+                if (!is_string($name)) continue;
+                $name = sanitize_key($name);
+                if ($name !== '') $names[] = $name;
+            }
+            return array_values(array_unique($names));
         }
         // Constrained integer (only 1 or 3 are valid for autolink count).
         if ($key === 'bps_orphan_autolink_count') {

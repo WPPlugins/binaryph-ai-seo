@@ -36,6 +36,10 @@ class BPS_AI_Router {
     const OPT = 'bps_lb_ai';
     const CURSOR_OPT = 'bps_lb_ai_cursor';
     const COOLDOWN_PREFIX = 'bps_provider_cooldown_';
+    /** provider => failures in a row; a success or a settings save clears it. */
+    const STREAK_OPT = 'bps_lb_fail_streak';
+    /** Longest cooldown a failure streak can reach. */
+    const MAX_STREAK_COOLDOWN = 2 * DAY_IN_SECONDS;
 
     /**
      * Normalized config: every registry provider present, valid strategy.
@@ -186,6 +190,11 @@ class BPS_AI_Router {
     /**
      * Put a provider on cooldown after a failed call so subsequent chains de-prioritize
      * it. 429 responses can pass their Retry-After; otherwise the configured default.
+     *
+     * The cooldown doubles with every failure in a row, up to two days. A fixed cooldown of
+     * an hour or less is always over by the next nightly run, so a provider that cannot
+     * work (no credit, no allowance) took a first-attempt slot again every night. A
+     * cooling provider is still tried last, and one success clears the streak.
      * @param mixed $id
      * @param int $retry_after
      */
@@ -193,6 +202,14 @@ class BPS_AI_Router {
         $duration = (int) get_option('bps_lb_cooldown_secs', 300);
         $duration = max(30, min(3600, $duration));
         if ((int) $retry_after > 0) $duration = max($duration, min(3600, (int) $retry_after));
+
+        $streaks = get_option(self::STREAK_OPT, []);
+        if (!is_array($streaks)) $streaks = [];
+        $streak = min(50, (int) ($streaks[(string) $id] ?? 0) + 1);
+        $streaks[(string) $id] = $streak;
+        update_option(self::STREAK_OPT, $streaks, false);
+        $duration = (int) min(self::MAX_STREAK_COOLDOWN, $duration * (2 ** min(12, $streak - 1)));
+
         set_transient(self::COOLDOWN_PREFIX . $id, 1, $duration);
     }
 
@@ -201,6 +218,19 @@ class BPS_AI_Router {
      */
     public static function record_success($id): void {
         delete_transient(self::COOLDOWN_PREFIX . $id);
+        $streaks = get_option(self::STREAK_OPT, []);
+        if (is_array($streaks) && isset($streaks[(string) $id])) {
+            unset($streaks[(string) $id]);
+            update_option(self::STREAK_OPT, $streaks, false);
+        }
+    }
+
+    /** Fresh start for every provider: used when the routing settings are saved. */
+    public static function clear_cooldowns(): void {
+        foreach (BPS_Providers::ids() as $id) {
+            delete_transient(self::COOLDOWN_PREFIX . $id);
+        }
+        delete_option(self::STREAK_OPT);
     }
 
     /**
@@ -246,6 +276,9 @@ class BPS_AI_Router {
             update_option('bps_default_ai', $enabled[0]);
             update_option('bps_fallback_chain', implode(',', $enabled));
         }
+        // A saved configuration (new key, new model, a provider switched back on) gets a
+        // fresh start instead of waiting out a cooldown earned by the old one.
+        self::clear_cooldowns();
         // Bust the AI response cache - routing/search config changes what a prompt returns.
         update_option('bps_ai_cache_ver', (int) get_option('bps_ai_cache_ver', 1) + 1);
     }

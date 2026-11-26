@@ -38,7 +38,9 @@ class BPS_Schema {
         $graph = [];
 
         $org_enabled = get_option('bps_schema_org_enabled', '1') === '1';
-        $post = is_singular() ? get_queried_object() : null;
+        // On another plugin's screen inside a host page (forum topic, member profile) only the
+        // site-level nodes are true; the host page's WebPage, Article and breadcrumb are not.
+        $post = is_singular() && !BPS_Native_Output::is_virtual_view() ? get_queried_object() : null;
         if (!$post instanceof WP_Post) $post = null;
         $article_enabled = $post && in_array($post->post_type, self::article_types(), true) && get_option('bps_schema_article_enabled', '1') === '1';
 
@@ -98,7 +100,7 @@ class BPS_Schema {
      * @return array<mixed>
      */
     public static function organization(): array {
-        $name = get_option('bps_org_name', '') ?: get_bloginfo('name');
+        $name = self::plain(get_option('bps_org_name', '') ?: get_bloginfo('name'));
         $logo = get_option('bps_org_logo', '') ?: get_site_icon_url(512);
         $type = get_option('bps_org_type', 'Organization');
         $node = [
@@ -129,10 +131,10 @@ class BPS_Schema {
             '@type'      => 'WebSite',
             '@id'        => home_url('/#website'),
             'url'        => home_url('/'),
-            'name'       => get_bloginfo('name'),
+            'name'       => self::plain(get_bloginfo('name')),
             'inLanguage' => get_bloginfo('language'),
         ];
-        $desc = get_bloginfo('description');
+        $desc = self::plain(get_bloginfo('description'));
         if ($desc) $node['description'] = $desc;
         $org_name = get_option('bps_org_name', '');
         // alternateName helps Google pick the right site name in results.
@@ -175,11 +177,11 @@ class BPS_Schema {
             '@type'      => 'CollectionPage',
             '@id'        => $url . '#webpage',
             'url'        => $url,
-            'name'       => get_bloginfo('name'),
+            'name'       => self::plain(get_bloginfo('name')),
             'isPartOf'   => ['@id' => home_url('/#website')],
             'inLanguage' => get_bloginfo('language'),
         ];
-        $desc = get_bloginfo('description');
+        $desc = self::plain(get_bloginfo('description'));
         if ($desc) $node['description'] = $desc;
         return $node;
     }
@@ -233,9 +235,9 @@ class BPS_Schema {
         if ($post->post_author) $node['author'] = ['@id' => self::person_id((int) $post->post_author)];
         if ($image) $node['image'] = ['@id' => $image['@id']];
         $cats = get_the_category($post->ID);
-        if ($cats) $node['articleSection'] = wp_list_pluck($cats, 'name');
+        if ($cats) $node['articleSection'] = array_map([__CLASS__, 'plain'], wp_list_pluck($cats, 'name'));
         $tags = get_the_tags($post->ID);
-        if ($tags && !is_wp_error($tags)) $node['keywords'] = wp_list_pluck($tags, 'name');
+        if ($tags && !is_wp_error($tags)) $node['keywords'] = array_map([__CLASS__, 'plain'], wp_list_pluck($tags, 'name'));
         if ($post->post_password === '') {
             $words = str_word_count(wp_strip_all_tags(strip_shortcodes($post->post_content)));
             if ($words > 0) $node['wordCount'] = $words;
@@ -277,13 +279,40 @@ class BPS_Schema {
         if ($bio) $node['description'] = wp_strip_all_tags($bio);
         $job = get_user_meta($user_id, BPS_User_Profile::META_JOB, true);
         if ($job) $node['jobTitle'] = $job;
-        $avatar = get_avatar_url($user_id, ['size' => 256]);
+        $avatar = self::absolute_url((string) get_avatar_url($user_id, ['size' => 256]));
         if ($avatar) $node['image'] = ['@type' => 'ImageObject', 'url' => $avatar];
         $same = BPS_User_Profile::sameas($user_id);
         if ($user->user_url) array_unshift($same, $user->user_url);
         $same = array_values(array_unique(array_filter($same)));
         if ($same) $node['sameAs'] = $same;
         return $node;
+    }
+
+    /**
+     * Names as people read them. WordPress stores the site title, the tagline and term names
+     * with HTML entities ("Tools &amp; Tips"); JSON-LD is not HTML, so an entity would be shown
+     * to searchers as typed.
+     *
+     * @param mixed $text
+     */
+    public static function plain($text): string {
+        return html_entity_decode((string) $text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+
+    /**
+     * Schema URLs must be absolute. Some avatar and CDN plugins hand back a scheme-less
+     * ("//host/a.jpg") or root-relative ("/a.jpg") address.
+     */
+    private static function absolute_url(string $url): string {
+        if ($url === '') return '';
+        $scheme = wp_parse_url(home_url('/'), PHP_URL_SCHEME) === 'http' ? 'http' : 'https';
+        if (strpos($url, '//') === 0) return set_url_scheme($url, $scheme);
+        if ($url[0] === '/') {
+            $host = (string) wp_parse_url(home_url('/'), PHP_URL_HOST);
+            $port = wp_parse_url(home_url('/'), PHP_URL_PORT);
+            return $host === '' ? $url : $scheme . '://' . $host . ($port ? ':' . $port : '') . $url;
+        }
+        return $url;
     }
 
     /**
@@ -301,6 +330,8 @@ class BPS_Schema {
     public static function breadcrumb() {
         $post = get_queried_object();
         if (!$post instanceof WP_Post) return null;
+        // The front page is the top of every trail: "Home > Home" (one URL twice) is not one.
+        if (is_front_page()) return null;
         $items = [['@type' => 'ListItem', 'position' => 1, 'name' => __('Home', 'binaryph-ai-seo'), 'item' => home_url('/')]];
         $pos = 2;
 
@@ -316,7 +347,7 @@ class BPS_Schema {
                         if ((int) $c->term_id === $primary_id) { $cat = $c; break; }
                     }
                 }
-                $items[] = ['@type' => 'ListItem', 'position' => $pos++, 'name' => $cat->name, 'item' => get_category_link($cat->term_id)];
+                $items[] = ['@type' => 'ListItem', 'position' => $pos++, 'name' => self::plain($cat->name), 'item' => get_category_link($cat->term_id)];
             }
         } elseif (is_singular('product') && function_exists('wc_get_product')) {
             $terms = get_the_terms($post->ID, 'product_cat');
@@ -328,7 +359,7 @@ class BPS_Schema {
                         if ((int) $t->term_id === $primary_id) { $term = $t; break; }
                     }
                 }
-                $items[] = ['@type' => 'ListItem', 'position' => $pos++, 'name' => $term->name, 'item' => get_term_link($term)];
+                $items[] = ['@type' => 'ListItem', 'position' => $pos++, 'name' => self::plain($term->name), 'item' => get_term_link($term)];
             }
         } elseif (is_page() && $post->post_parent) {
             $ancestors = array_reverse(get_post_ancestors($post->ID));
